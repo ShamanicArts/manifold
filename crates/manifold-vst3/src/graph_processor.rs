@@ -174,6 +174,7 @@ impl GraphProcessor {
         };
         let (core, _project, _descriptors, _bank) =
             GraphHost::new(crate::graph_contract::default_project(), product, 64);
+        core.set_editor_definition(crate::product::editor());
         let instance = Self {
             core,
             audio_poisoned: AtomicBool::new(false),

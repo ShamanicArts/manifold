@@ -112,6 +112,7 @@ impl GuiState {
             instance.presentation()
         };
         if let Some(document) = document {
+            instance.push_remote_presentation(document.clone());
             self.link.send_state(document, crate::product::editor());
         }
     }

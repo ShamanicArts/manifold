@@ -1029,8 +1029,8 @@ pub struct GraphHost<E> {
     pub live_routes: RouteMailbox,
     pub live_parameters: ParameterMailbox,
     pub live_events: EventMailbox,
-    pub gui_midi: ArrayQueue<GuiMidiEvent>,
-    pub live_node_commands: ArrayQueue<LiveNodeCommand>,
+    pub gui_midi: Arc<ArrayQueue<GuiMidiEvent>>,
+    pub live_node_commands: Arc<ArrayQueue<LiveNodeCommand>>,
     pub retired: WaitFreeRetirementRing<usize>,
     pub active: AtomicBool,
     pub processing: AtomicBool,
@@ -1066,6 +1066,8 @@ pub struct GraphHost<E> {
     pub capture_window: Mutex<Option<CaptureWindow>>,
     pub descriptors: Mutex<HostSlots>,
     pub values: Mutex<Arc<ValueBank>>,
+    /// Compiled-in WebView editor definition (`document["device"]`) for remote Full Plugin UI.
+    editor_device: Mutex<Option<serde_json::Value>>,
     /// Custom node factories for every project this host parses or prepares.
     pub registry: Arc<NodeRegistry>,
 }
@@ -1109,6 +1111,8 @@ impl<E> GraphHost<E> {
         let quality_mode = Arc::new(AtomicU8::new(QualityMode::Auto.as_u8()));
         let offline_rendering = Arc::new(AtomicBool::new(false));
         let effective_quality_tier = Arc::new(AtomicU8::new(QualityTier::Studio.as_u8()));
+        let gui_midi = Arc::new(ArrayQueue::new(128));
+        let live_node_commands = Arc::new(ArrayQueue::new(256));
         let network = NetworkBridge::new(
             product.name,
             initial_network_catalog,
@@ -1116,7 +1120,10 @@ impl<E> GraphHost<E> {
             Arc::clone(&quality_mode),
             Arc::clone(&offline_rendering),
             Arc::clone(&effective_quality_tier),
+            Arc::clone(&gui_midi),
+            Arc::clone(&live_node_commands),
         );
+        network.set_full_ui_dir(crate::editor::discover_full_ui_dir(None));
         let host = Self {
             product,
             current: AtomicPtr::new(null_mut()),
@@ -1139,8 +1146,8 @@ impl<E> GraphHost<E> {
             live_routes: RouteMailbox::new(),
             live_parameters: ParameterMailbox::new(),
             live_events: EventMailbox::new(),
-            gui_midi: ArrayQueue::new(128),
-            live_node_commands: ArrayQueue::new(256),
+            gui_midi,
+            live_node_commands,
             retired: WaitFreeRetirementRing::new(retire_capacity.max(1)),
             active: AtomicBool::new(false),
             processing: AtomicBool::new(false),
@@ -1168,6 +1175,7 @@ impl<E> GraphHost<E> {
             capture_window: Mutex::new(None),
             descriptors: Mutex::new(descriptors.clone()),
             values: Mutex::new(Arc::clone(&bank)),
+            editor_device: Mutex::new(None),
             registry,
         };
         (host, project, descriptors, bank)
@@ -1196,11 +1204,88 @@ impl<E> GraphHost<E> {
         network::ParamCatalog::build(bytes.as_slice(), &descriptors, values, &self.registry)
     }
 
-    /// Configure or disable the opt-in off-audio OSC, OSCQuery, and Link bridge.
+    /// Register the plugin's authored web UI directory (`index.html`, `editor.js`, etc.)
+    /// so Remote Touch Surface can serve Full Plugin UI Remote Mode natively.
+    pub fn set_full_ui_dir(&self, dir: Option<std::path::PathBuf>) {
+        self.network.set_full_ui_dir(dir);
+    }
+
+    /// Register the compiled-in WebView editor definition JSON (`crate::product::editor()`)
+    /// so Remote Full Plugin UI snapshots include `document["device"]` even when no DAW
+    /// editor window has been opened yet.
+    pub fn set_editor_definition(&self, editor_json: &[u8]) {
+        if editor_json.is_empty() {
+            return;
+        }
+        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(editor_json)
+            && let Ok(mut slot) = self.editor_device.lock()
+        {
+            *slot = Some(parsed);
+        }
+    }
+
+    /// Push a full WebView presentation document to connected Remote Full Plugin UI clients
+    /// and cache it for newly connecting phones/tablets and MCP inspection tools.
+    pub fn push_remote_presentation(&self, mut document: serde_json::Value) {
+        if document.get("device").is_none()
+            && let Ok(slot) = self.editor_device.lock()
+            && let Some(device) = slot.as_ref()
+        {
+            document["device"] = device.clone();
+        }
+        self.network.push_remote_presentation(document);
+    }
+
+    /// Forward an off-audio `resource-result` ACK to connected Remote Full Plugin UI clients.
+    pub fn push_remote_resource_result(&self, result: serde_json::Value) {
+        self.network.push_remote_resource_result(result);
+    }
+
+    /// Pop one inbound WebView IPC message sent by a Remote Full Plugin UI client.
+    pub fn pop_remote_editor_ipc(&self) -> Option<serde_json::Value> {
+        self.network.pop_remote_editor_ipc()
+    }
+
+    /// Configure or disable the opt-in off-audio OSC, OSCQuery, Link, Remote Touch, and MCP bridge.
     ///
     /// Strictly off by default; passing a config with all services disabled tears
     /// down every socket and worker thread synchronously before returning.
     pub fn set_network_config(&self, config: NetworkConfig) -> NetworkStatus {
+        if config.remote_ui_enabled
+            && !self.network.has_full_ui_dir()
+            && let Some(dir) = crate::editor::discover_full_ui_dir(None)
+        {
+            self.network.set_full_ui_dir(Some(dir));
+        }
+        if config.remote_ui_enabled || config.mcp_enabled {
+            let bytes = self
+                .state
+                .lock()
+                .map(|state| Arc::clone(&state))
+                .unwrap_or_else(|_| Arc::new(Vec::new()));
+            let values = self
+                .values
+                .lock()
+                .map(|v| Arc::clone(&v))
+                .unwrap_or_else(|_| Arc::new(ValueBank::from_slots([])));
+            if let Ok(project) =
+                NativeProject::parse_with_registry(bytes.as_slice(), &self.registry)
+                && let Some(mut doc) =
+                    build_presentation(bytes.as_slice(), &project, self.product.exported)
+            {
+                if let Some(controls) = doc.get_mut("controls").and_then(|v| v.as_array_mut()) {
+                    for ctrl in controls {
+                        if let Some(id) = ctrl["id"].as_u64()
+                            && let Some(slot) = id.checked_sub(u64::from(HOST_SLOT_BASE))
+                        {
+                            ctrl["normalized"] = serde_json::json!(values.read_slot(slot as usize));
+                        }
+                    }
+                }
+                doc["quality"] = self.quality_status_json();
+                self.push_remote_presentation(doc);
+            }
+        }
         let catalog = self.build_network_catalog();
         self.network.configure(config, catalog)
     }

@@ -1003,6 +1003,10 @@ const FULL_UI_BRIDGE_TEMPLATE: &str = r##"<script>
   let reconnectMs = 400;
   let pillDot = null;
   let pillText = null;
+  let lastPresentation = null;
+  const controlsByPath = new Map();
+
+  window.__MANIFOLD_REMOTE_CLIENT__ = true;
 
   function setStatus(state, label) {
     if (pillDot) {
@@ -1031,12 +1035,53 @@ const FULL_UI_BRIDGE_TEMPLATE: &str = r##"<script>
     },
   };
 
+  function indexPresentation(doc) {
+    controlsByPath.clear();
+    if (!doc || typeof doc !== "object") return;
+    const controls = Array.isArray(doc.controls) ? doc.controls : [];
+    const endpoints = Array.isArray(doc.device && doc.device.endpoints)
+      ? doc.device.endpoints
+      : [];
+    const byNodeParam = new Map();
+    for (const c of controls) {
+      if (c && typeof c === "object") {
+        byNodeParam.set(`${c.nodeId}:${c.parameterId}`, c);
+      }
+    }
+    for (const ep of endpoints) {
+      if (!ep || typeof ep.path !== "string") continue;
+      const ctrl = byNodeParam.get(`${ep.nodeId}:${ep.id}`);
+      if (ctrl) {
+        controlsByPath.set(ep.path, ctrl);
+        if (!ep.path.startsWith("/")) {
+          controlsByPath.set(`/${ep.path}`, ctrl);
+        }
+      }
+    }
+  }
+
   function deliverDocument(doc) {
     if (!doc || typeof doc !== "object") return;
+    lastPresentation = doc;
+    indexPresentation(doc);
     if (typeof window.manifoldEditorReceive === "function") {
       window.manifoldEditorReceive(doc);
     } else {
       window.__manifoldPendingState = doc;
+    }
+  }
+
+  function applyLiveParameter(path, physical) {
+    if (!lastPresentation || typeof path !== "string" || !Number.isFinite(physical)) return;
+    const ctrl = controlsByPath.get(path) || controlsByPath.get(path.replace(/^\/+/, ""));
+    if (!ctrl || !Number.isFinite(ctrl.min) || !Number.isFinite(ctrl.max) || ctrl.max <= ctrl.min) {
+      return;
+    }
+    const norm = Math.max(0, Math.min(1, (physical - ctrl.min) / (ctrl.max - ctrl.min)));
+    if (Math.abs((ctrl.normalized ?? 0) - norm) <= 1e-6) return;
+    ctrl.normalized = norm;
+    if (typeof window.manifoldEditorReceive === "function") {
+      window.manifoldEditorReceive(lastPresentation);
     }
   }
 
@@ -1058,8 +1103,25 @@ const FULL_UI_BRIDGE_TEMPLATE: &str = r##"<script>
         deliverDocument(msg.document);
       } else if (msg.kind === "snapshot" && msg.presentation) {
         deliverDocument(msg.presentation);
-      } else if (msg.kind === "resource-result" && typeof window.manifoldEditorResourceResult === "function") {
-        window.manifoldEditorResourceResult(msg.result || msg);
+      } else if (msg.kind === "parameter") {
+        applyLiveParameter(msg.path, Number(msg.value));
+      } else if (msg.kind === "meters" && lastPresentation && msg.nodeMeters) {
+        lastPresentation.nodeMeters = msg.nodeMeters;
+        if (typeof window.manifoldEditorReceive === "function") {
+          window.manifoldEditorReceive(lastPresentation);
+        }
+      } else if (msg.kind === "quality" && lastPresentation) {
+        lastPresentation.quality = msg.quality || msg;
+        if (typeof window.manifoldEditorReceive === "function") {
+          window.manifoldEditorReceive(lastPresentation);
+        }
+      } else if (msg.kind === "resource-result") {
+        const res = msg.result || msg;
+        if (typeof window.manifoldResourceResult === "function") {
+          window.manifoldResourceResult(res);
+        } else if (typeof window.manifoldEditorResourceResult === "function") {
+          window.manifoldEditorResourceResult(res);
+        }
       }
     });
     ws.addEventListener("close", () => {

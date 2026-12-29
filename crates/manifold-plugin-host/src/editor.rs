@@ -1340,6 +1340,71 @@ pub fn native_editor_bundle(module: PathBuf, assets: PathBuf) -> Option<EditorBu
     })
 }
 
+/// Discover the plugin's authored web UI assets directory (`index.html`, `editor.js`,
+/// `editor.css`, `modules.json`) off the audio thread for native Full Plugin UI Remote Mode.
+///
+/// Checks `MANIFOLD_EDITOR_ASSETS_DIR` (runtime then compile-time) first, then probes
+/// standard CLAP/VST3 bundle layouts relative to `module_path` (or [`loaded_module_path`]):
+/// 1. `<bundle>/Contents/Resources/assets` (macOS `.clap` bundle directory),
+/// 2. `<bundle>/Contents/Resources/assets` from `Contents/<arch>/<plugin>` (VST3 & macOS),
+/// 3. `<dir>/assets` beside the plugin binary (Linux/Windows CLAP).
+pub fn discover_full_ui_dir(module_path: Option<&Path>) -> Option<PathBuf> {
+    discover_full_ui_dir_with_override(
+        module_path,
+        std::env::var_os("MANIFOLD_EDITOR_ASSETS_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+    )
+}
+
+fn discover_full_ui_dir_with_override(
+    module_path: Option<&Path>,
+    runtime_override: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let has_index = |dir: &Path| dir.join("index.html").is_file();
+    if let Some(dir) = runtime_override
+        && has_index(&dir)
+    {
+        return Some(dir);
+    }
+    if let Some(dir) = option_env!("MANIFOLD_EDITOR_ASSETS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        && has_index(&dir)
+    {
+        return Some(dir);
+    }
+    let resolved = module_path
+        .map(Path::to_path_buf)
+        .or_else(loaded_module_path)?;
+    let canonical = resolved.canonicalize().unwrap_or(resolved);
+    if canonical.is_dir() {
+        let bundle_assets = canonical.join("Contents").join("Resources").join("assets");
+        if has_index(&bundle_assets) {
+            return Some(bundle_assets);
+        }
+        let direct_assets = canonical.join("assets");
+        if has_index(&direct_assets) {
+            return Some(direct_assets);
+        }
+    }
+    if let Some(contents) = canonical.parent().and_then(Path::parent)
+        && contents.file_name().is_some_and(|name| name == "Contents")
+    {
+        let bundle_assets = contents.join("Resources").join("assets");
+        if has_index(&bundle_assets) {
+            return Some(bundle_assets);
+        }
+    }
+    if let Some(parent) = canonical.parent() {
+        let sibling_assets = parent.join("assets");
+        if has_index(&sibling_assets) {
+            return Some(sibling_assets);
+        }
+    }
+    None
+}
+
 /// Which editor implementation draws a plug-in's window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorBackend {
@@ -2248,6 +2313,55 @@ mod tests {
         assert_eq!(classic.assets, sibling_assets);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn discover_full_ui_dir_resolves_vst3_macos_clap_and_sibling_layouts() {
+        let root = std::env::temp_dir().join(format!(
+            "manifold-full-ui-dir-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        // 1. VST3 layout: Plugin.vst3/Contents/x86_64-linux/Plugin.so + Contents/Resources/assets/index.html
+        let vst_bin_dir = root.join("Synth.vst3/Contents/x86_64-linux");
+        let vst_assets = root.join("Synth.vst3/Contents/Resources/assets");
+        std::fs::create_dir_all(&vst_bin_dir).unwrap();
+        std::fs::create_dir_all(&vst_assets).unwrap();
+        let vst_so = vst_bin_dir.join("Synth.so");
+        std::fs::write(&vst_so, b"elf").unwrap();
+        std::fs::write(vst_assets.join("index.html"), b"<html></html>").unwrap();
+        assert_eq!(
+            discover_full_ui_dir_with_override(Some(&vst_so), None),
+            Some(vst_assets.canonicalize().unwrap())
+        );
+
+        // 2. macOS CLAP bundle directory: Synth.clap/Contents/Resources/assets/index.html
+        let mac_clap = root.join("Synth.clap");
+        let mac_assets = mac_clap.join("Contents/Resources/assets");
+        std::fs::create_dir_all(&mac_assets).unwrap();
+        std::fs::write(mac_assets.join("index.html"), b"<html></html>").unwrap();
+        assert_eq!(
+            discover_full_ui_dir_with_override(Some(&mac_clap), None),
+            Some(mac_assets.canonicalize().unwrap())
+        );
+
+        // 3. Linux/Windows CLAP sibling: dir/Synth.clap + dir/assets/index.html
+        let lin_dir = root.join("linux-clap");
+        let lin_assets = lin_dir.join("assets");
+        std::fs::create_dir_all(&lin_assets).unwrap();
+        let lin_clap = lin_dir.join("Synth.clap");
+        std::fs::write(&lin_clap, b"elf").unwrap();
+        std::fs::write(lin_assets.join("index.html"), b"<html></html>").unwrap();
+        assert_eq!(
+            discover_full_ui_dir_with_override(Some(&lin_clap), None),
+            Some(lin_assets.canonicalize().unwrap())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

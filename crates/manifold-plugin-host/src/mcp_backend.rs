@@ -583,12 +583,11 @@ impl McpBackend for HostMcpBackend {
             }
             "audition_notes" => {
                 if arguments.get("panic").and_then(Value::as_bool) == Some(true) {
-                    for note in 0..128u64 {
-                        push_overwrite(
-                            &self.shared.pending_editor_ipc,
-                            json!({ "kind": "midi-note", "on": false, "note": note, "velocity": 0 }),
-                        );
-                    }
+                    push_overwrite(&self.shared.gui_midi, crate::GuiMidiEvent::Panic);
+                    push_overwrite(
+                        &self.shared.pending_editor_ipc,
+                        json!({ "kind": "midi-panic" }),
+                    );
                     return Ok(json!({ "panic": true }));
                 }
                 let on = arguments.get("on").and_then(Value::as_bool).unwrap_or(true);
@@ -614,6 +613,15 @@ impl McpBackend for HostMcpBackend {
                     );
                 }
                 for &note in &notes {
+                    let midi_ev = if on {
+                        crate::GuiMidiEvent::NoteOn {
+                            note: note as u8,
+                            velocity: velocity as u8,
+                        }
+                    } else {
+                        crate::GuiMidiEvent::NoteOff { note: note as u8 }
+                    };
+                    push_overwrite(&self.shared.gui_midi, midi_ev);
                     push_overwrite(
                         &self.shared.pending_editor_ipc,
                         json!({

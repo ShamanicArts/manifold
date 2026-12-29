@@ -158,6 +158,12 @@ impl Instance {
             exported: crate::product::exported(),
         };
         let (core, parsed, descriptors, _bank) = GraphHost::new(default_graph(), product, 1);
+        core.set_editor_definition(crate::product::editor());
+        if let Some(dir) = manifold_plugin_host::editor::discover_full_ui_dir(
+            crate::PLUGIN_PATH.get().map(std::path::PathBuf::as_path),
+        ) {
+            core.set_full_ui_dir(Some(dir));
+        }
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let presentation =
             build_presentation(default_graph(), &parsed).expect("authored graph presentation");

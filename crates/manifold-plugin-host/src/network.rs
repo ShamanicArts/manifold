@@ -30,7 +30,7 @@ use crossbeam_queue::ArrayQueue;
 use manifold_core::TransportState;
 use manifold_core::custom_node::{NodeRegistry, QualityMode, QualityTier};
 use manifold_native::host_values::ValueBank;
-use manifold_native::parameters::{HostSlots, host_parameter_displays};
+use manifold_native::parameters::{HOST_SLOT_BASE, HostSlots, host_parameter_displays};
 use manifold_native::project::NativeProject;
 use manifold_services::remote_ui::{
     RemoteUiCommand, RemoteUiMeters, RemoteUiOptions, RemoteUiParam, RemoteUiServer,
@@ -39,8 +39,8 @@ use manifold_services::remote_ui::{
 use manifold_services::{McpHttpServer, McpServerOptions, ServiceSession};
 use serde_json::{Value, json};
 
-use crate::NodeMetersMailbox;
 use crate::mcp_backend::HostMcpBackend;
+use crate::{GuiMidiEvent, LiveNodeCommand, NodeMetersMailbox};
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const FEEDBACK_THROTTLE: Duration = Duration::from_millis(20);
@@ -779,6 +779,8 @@ pub(crate) struct NetworkShared {
     pub(crate) pending_inbound: ArrayQueue<NetworkInbound>,
     pub(crate) applied_host_events: ArrayQueue<NetworkHostEvent>,
     pub(crate) pending_editor_ipc: ArrayQueue<Value>,
+    pub(crate) gui_midi: Arc<ArrayQueue<GuiMidiEvent>>,
+    pub(crate) live_node_commands: Arc<ArrayQueue<LiveNodeCommand>>,
     pub(crate) audio_active: AtomicBool,
     graph_swap_epoch: AtomicU64,
     remote_clients: Arc<AtomicUsize>,
@@ -905,6 +907,7 @@ pub struct NetworkBridge {
 }
 
 impl NetworkBridge {
+    #[allow(clippy::too_many_arguments)] // Internal constructor wiring shared host mailboxes.
     pub(crate) fn new(
         product_name: &'static str,
         initial_catalog: ParamCatalog,
@@ -912,6 +915,8 @@ impl NetworkBridge {
         quality_mode: Arc<AtomicU8>,
         offline_rendering: Arc<AtomicBool>,
         effective_quality_tier: Arc<AtomicU8>,
+        gui_midi: Arc<ArrayQueue<GuiMidiEvent>>,
+        live_node_commands: Arc<ArrayQueue<LiveNodeCommand>>,
     ) -> Self {
         Self {
             product_name,
@@ -919,6 +924,8 @@ impl NetworkBridge {
                 pending_inbound: ArrayQueue::new(PARAM_QUEUE_CAPACITY),
                 applied_host_events: ArrayQueue::new(PARAM_QUEUE_CAPACITY),
                 pending_editor_ipc: ArrayQueue::new(64),
+                gui_midi,
+                live_node_commands,
                 audio_active: AtomicBool::new(false),
                 graph_swap_epoch: AtomicU64::new(0),
                 remote_clients: Arc::new(AtomicUsize::new(0)),
@@ -948,6 +955,16 @@ impl NetworkBridge {
         if let Ok(mut slot) = self.shared.full_ui_dir.lock() {
             *slot = dir;
         }
+    }
+
+    /// Returns `true` when an authored Full Plugin UI directory is currently registered.
+    pub fn has_full_ui_dir(&self) -> bool {
+        self.shared
+            .full_ui_dir
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .is_some_and(|dir| dir.join("index.html").is_file())
     }
 
     /// Push a full WebView presentation document to connected Remote Full Plugin UI clients
@@ -1388,6 +1405,158 @@ fn apply_inbound_param(
     Some((index, physical))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn handle_remote_editor_ipc(
+    message: &Value,
+    catalog: &ParamCatalog,
+    shared: &NetworkShared,
+    server: &RemoteUiServer,
+    fallback_values: &mut [f32],
+    last_feedback_values: &mut [f32],
+    last_remote_values: &mut [f32],
+    pending_inbound_until: &mut [Option<(f32, Instant)>],
+    last_quality_json: &mut Value,
+) -> bool {
+    let Some(kind) = message["kind"].as_str() else {
+        return false;
+    };
+    match kind {
+        "editor-ready" => {
+            if let Ok(guard) = shared.last_presentation.lock()
+                && let Some(doc) = guard.as_ref()
+            {
+                server.update_presentation(doc.clone());
+            }
+            false
+        }
+        "gesture-begin" | "gesture-end" => {
+            let begin = kind == "gesture-begin";
+            if let Some(id) = message["id"].as_u64()
+                && let Some(slot) = id.checked_sub(u64::from(HOST_SLOT_BASE))
+                && catalog.params.iter().any(|p| p.slot == Some(slot as usize))
+            {
+                let slot = slot as usize;
+                push_overwrite(
+                    &shared.pending_inbound,
+                    NetworkInbound::Gesture { slot, begin },
+                );
+                if !shared.audio_active.load(Ordering::Acquire) {
+                    push_overwrite(
+                        &shared.applied_host_events,
+                        if begin {
+                            NetworkHostEvent::GestureBegin { slot }
+                        } else {
+                            NetworkHostEvent::GestureEnd { slot }
+                        },
+                    );
+                }
+            }
+            false
+        }
+        "parameter" => {
+            let Some(id) = message["id"].as_u64() else {
+                return false;
+            };
+            let Some(slot) = id.checked_sub(u64::from(HOST_SLOT_BASE)) else {
+                return false;
+            };
+            let Some(norm) = message["value"].as_f64() else {
+                return false;
+            };
+            if !norm.is_finite() {
+                return false;
+            }
+            let Some(param) = catalog
+                .params
+                .iter()
+                .find(|p| p.slot == Some(slot as usize))
+            else {
+                return false;
+            };
+            let physical = f64::from(param.physical_from_normalized(norm.clamp(0.0, 1.0) as f32));
+            let path = param.path.clone();
+            if let Some((_index, applied_phys)) = apply_inbound_param(
+                &path,
+                physical,
+                catalog,
+                shared,
+                fallback_values,
+                last_feedback_values,
+                last_remote_values,
+                pending_inbound_until,
+                false,
+            ) {
+                server.broadcast_parameter(&path, f64::from(applied_phys));
+                return true;
+            }
+            false
+        }
+        "midi-note" => {
+            let Some(note) = message["note"].as_u64() else {
+                return false;
+            };
+            if note > 127 {
+                return false;
+            }
+            let on = message["on"].as_bool().unwrap_or(true);
+            let velocity = message["velocity"]
+                .as_u64()
+                .unwrap_or(if on { 100 } else { 0 })
+                .min(127) as u8;
+            let event = if on {
+                GuiMidiEvent::NoteOn {
+                    note: note as u8,
+                    velocity,
+                }
+            } else {
+                GuiMidiEvent::NoteOff { note: note as u8 }
+            };
+            push_overwrite(&shared.gui_midi, event);
+            false
+        }
+        "midi-panic" => {
+            push_overwrite(&shared.gui_midi, GuiMidiEvent::Panic);
+            false
+        }
+        "quality-set-mode" => {
+            if let Some(mode) = message["mode"].as_str()
+                && let Some(parsed) = parse_quality_mode_str(mode)
+            {
+                shared.set_quality_mode(parsed);
+                let q = shared.quality_status_json();
+                *last_quality_json = q.clone();
+                server.update_quality(q);
+            }
+            false
+        }
+        "node-command" => {
+            let Some(op) = message["op"].as_u64().and_then(|v| u32::try_from(v).ok()) else {
+                return false;
+            };
+            let Some(node_ids) = message["nodeIds"].as_array() else {
+                return false;
+            };
+            let args: Vec<f32> = message["args"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_f64().map(|x| x as f32))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for id_val in node_ids {
+                if let Some(node_id) = id_val.as_u64()
+                    && let Some(cmd) = LiveNodeCommand::apply(node_id, op, &args)
+                {
+                    push_overwrite(&shared.live_node_commands, cmd);
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // Worker thread owns its session startup and loop state cleanly in one function.
 fn run_worker(
     config: NetworkConfig,
@@ -1534,13 +1703,18 @@ fn run_worker(
             mcp_instance_id: None,
             error: None,
         };
-        let initial_snapshot = catalog.remote_snapshot(
+        let mut initial_snapshot = catalog.remote_snapshot(
             product_name,
             &current_values,
             Some(shared.snapshot_remote_meters()),
             last_quality_json.clone(),
             prelim_status.to_json(),
         );
+        if let Ok(guard) = shared.last_presentation.lock()
+            && let Some(ref doc) = *guard
+        {
+            initial_snapshot.presentation = Some(doc.clone());
+        }
         match RemoteUiServer::start_with_options(
             remote_bind_ip,
             target_port,
@@ -1897,6 +2071,19 @@ fn run_worker(
                         }
                     }
                     RemoteUiCommand::EditorIpc { message } => {
+                        if handle_remote_editor_ipc(
+                            &message,
+                            &catalog,
+                            &shared,
+                            server,
+                            &mut fallback_values,
+                            &mut last_feedback_values,
+                            &mut last_remote_values,
+                            &mut pending_inbound_until,
+                            &mut last_quality_json,
+                        ) {
+                            inbound_dirty = true;
+                        }
                         push_overwrite(&shared.pending_editor_ipc, message);
                     }
                     RemoteUiCommand::AppMessage { payload } => {
@@ -2152,6 +2339,8 @@ mod tests {
             Arc::new(AtomicU8::new(0)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicU8::new(0)),
+            Arc::new(ArrayQueue::new(128)),
+            Arc::new(ArrayQueue::new(256)),
         );
         (bridge, catalog2, values)
     }

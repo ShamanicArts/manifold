@@ -762,3 +762,144 @@ fn opt_in_remote_touch_surface_serves_html_ws_edits_gestures_quality_resync_and_
         "expected remote UI WebSocket listener closed on GraphHost Drop"
     );
 }
+
+#[test]
+fn remote_full_ui_serves_authored_bundle_and_bridges_editor_ipc() {
+    let ui_dir = std::env::temp_dir().join(format!(
+        "manifold-full-ui-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&ui_dir).expect("create temp full UI dir");
+    std::fs::write(
+        ui_dir.join("index.html"),
+        "<!doctype html><html><head><title>CustomFace</title></head><body><div id=\"face\"></div></body></html>",
+    )
+    .expect("write index.html");
+    std::fs::write(
+        ui_dir.join("editor.js"),
+        "window.__customFaceLoaded = true;",
+    )
+    .expect("write editor.js");
+
+    let bytes = filter_project_bytes();
+    let (host, _project, descriptors, bank) = GraphHost::<()>::new(&bytes, test_product(), 16);
+    host.set_full_ui_dir(Some(ui_dir.clone()));
+    host.set_editor_definition(
+        br#"{"name":"NetFilter","endpoints":[{"path":"/outputGain","nodeId":5,"id":0}]}"#,
+    );
+
+    let gain_slot = descriptors
+        .iter()
+        .find_map(|(&slot, d)| d.filter(|d| d.node == 5 && d.local_id == 0).map(|_| slot))
+        .expect("gain slot");
+    let gain_param_id = manifold_native::parameters::HOST_SLOT_BASE + gain_slot as u32;
+
+    let status = host.set_network_config(NetworkConfig {
+        remote_ui_enabled: true,
+        remote_ui_port: 0,
+        ..Default::default()
+    });
+    assert!(status.active, "expected active remote UI: {status:?}");
+    assert!(status.has_full_ui, "expected has_full_ui=true: {status:?}");
+    let http_url = status.remote_ui_url.clone().expect("remote_ui_url");
+    let ws_url = status.remote_ws_url.clone().expect("remote_ws_url");
+    let token = http_url
+        .split("token=")
+        .nth(1)
+        .expect("token query")
+        .to_owned();
+    let http_authority = http_url
+        .strip_prefix("http://")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // 1. Default root serves the real authored index.html with the injected window.ipc bridge.
+    let (full_status, _, full_body) = http_get(&http_url, "/");
+    assert_eq!(full_status, 200);
+    assert!(full_body.contains("<div id=\"face\"></div>"));
+    assert!(full_body.contains("window.ipc = {"));
+    assert!(full_body.contains("window.__MANIFOLD_REMOTE_CLIENT__ = true"));
+
+    // 2. Explicit ?mode=compact still serves the compact fallback sheet.
+    let (compact_status, _, compact_body) =
+        http_get(&http_url, &format!("/?mode=compact&token={token}"));
+    assert_eq!(compact_status, 200);
+    assert!(compact_body.contains("Manifold Remote"));
+
+    // 3. /api/state exposes the live presentation document with device + normalized values
+    // even when no DAW editor window has ever been opened.
+    let (state_status, snap) = http_get_json(&http_url, "/api/state");
+    assert_eq!(state_status, 200);
+    assert_eq!(snap["connect"]["hasFullUi"], json!(true));
+    assert_eq!(snap["network"]["hasFullUi"], json!(true));
+    assert_eq!(snap["presentation"]["device"]["name"], json!("NetFilter"));
+
+    // 4. WebSocket editor-ipc parameter + MIDI commands from the remote Full Plugin UI
+    // flow straight into ValueBank / gui_midi with zero DAW editor open.
+    let mut ws_req = tungstenite::client::IntoClientRequest::into_client_request(ws_url.as_str())
+        .expect("ws request");
+    ws_req.headers_mut().insert(
+        "Origin",
+        format!("http://{http_authority}").parse().unwrap(),
+    );
+    let (mut ws, _) = tungstenite::connect(ws_req).expect("ws connect");
+    let _initial = ws.read().expect("initial snapshot");
+
+    ws.send(tungstenite::Message::Text(
+        json!({
+            "kind": "editor-ipc",
+            "message": { "kind": "parameter", "id": gain_param_id, "value": 0.625 }
+        })
+        .to_string()
+        .into(),
+    ))
+    .expect("send editor-ipc parameter");
+    ws.send(tungstenite::Message::Text(
+        json!({
+            "kind": "editor-ipc",
+            "message": { "kind": "midi-note", "on": true, "note": 60, "velocity": 100 }
+        })
+        .to_string()
+        .into(),
+    ))
+    .expect("send editor-ipc midi-note");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_midi = false;
+    while Instant::now() < deadline {
+        if let Some(ev) = host.gui_midi.pop() {
+            assert_eq!(
+                ev,
+                manifold_plugin_host::GuiMidiEvent::NoteOn {
+                    note: 60,
+                    velocity: 100
+                }
+            );
+            saw_midi = true;
+        }
+        if (bank.read_slot(gain_slot) - 0.625).abs() < 1e-3 && saw_midi {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        (bank.read_slot(gain_slot) - 0.625).abs() < 1e-3,
+        "expected editor-ipc parameter write to update ValueBank, got {}",
+        bank.read_slot(gain_slot)
+    );
+    assert!(
+        saw_midi,
+        "expected editor-ipc midi-note in GraphHost::gui_midi"
+    );
+
+    let _ = ws.close(None);
+    let _ = host.set_network_config(NetworkConfig::default());
+    let _ = std::fs::remove_dir_all(&ui_dir);
+}
