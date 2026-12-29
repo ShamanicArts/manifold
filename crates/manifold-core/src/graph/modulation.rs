@@ -1000,8 +1000,13 @@ impl ModulationTable {
                 if args.is_empty() || !args[0].is_finite() {
                     return ModCommandOutcome::Rejected;
                 }
-                self.telemetry_active = args[0] >= 0.5;
-                ModCommandOutcome::TopologyChanged
+                let next = args[0] >= 0.5;
+                if self.telemetry_active == next {
+                    ModCommandOutcome::DepthOnly
+                } else {
+                    self.telemetry_active = next;
+                    ModCommandOutcome::TopologyChanged
+                }
             }
             _ => ModCommandOutcome::Rejected,
         }

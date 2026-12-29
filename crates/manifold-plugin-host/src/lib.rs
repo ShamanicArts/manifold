@@ -1671,7 +1671,7 @@ impl<E> GraphHost<E> {
             .prepared
             .processor
             .set_mod_telemetry_active(ui_active);
-        if ui_active && (editor_open || runtime.prepared.processor.mod_route_count() > 0) {
+        if ui_active || runtime.prepared.processor.mod_route_count() > 0 {
             let mut meta = [0.0f32; 4];
             if let Some((meta_len, _)) = runtime
                 .prepared

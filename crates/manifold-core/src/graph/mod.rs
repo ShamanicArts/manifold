@@ -1527,8 +1527,10 @@ impl ExecutionPlan {
 
     /// Keep non-voice registered modulation sources awake under `idle_sleep` for live UI telemetry.
     pub fn set_mod_telemetry_active(&mut self, active: bool) {
-        self.modulation.telemetry_active = active;
-        self.demand_dirty.store(true, Ordering::Relaxed);
+        if self.modulation.telemetry_active != active {
+            self.modulation.telemetry_active = active;
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Read the most recently reduced scalar value for a registered modulation source slot.
