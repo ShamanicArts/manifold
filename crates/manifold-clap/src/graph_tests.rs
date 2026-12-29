@@ -654,7 +654,7 @@ fn live_state_saves_keep_automated_controls_from_one_block() {
 }
 
 #[test]
-fn host_save_waits_for_published_graph_generation() {
+fn host_save_preserves_staged_restore_before_first_process_block() {
     let instance = Instance::new(null(), crate::graph_descriptor());
     *instance.configuration.lock().unwrap() = Some((48_000., 128));
     instance.active.store(true, Ordering::Release);
@@ -671,25 +671,22 @@ fn host_save_waits_for_published_graph_generation() {
         ),
         Ordering::Release,
     );
-    let saved = instance.published_state_bytes().unwrap();
+    let initial = instance.published_state_bytes().unwrap();
     let tone = include_bytes!("../../../projects/graph-workspace/tone-texture.json");
     assert!(instance.restore(tone.to_vec()));
-    assert_eq!(instance.published_state_bytes().unwrap(), saved);
+
+    // Host state->save() immediately after state->load() (before any process() call)
+    // must preserve the loaded state rather than wiping back to factory defaults.
+    let staged = instance.published_state_bytes().unwrap();
+    assert_ne!(staged, initial);
     let mut host_saved = Vec::new();
     let stream = clap_ostream {
         ctx: (&mut host_saved as *mut Vec<u8>).cast(),
         write: Some(write),
     };
     assert!(unsafe { save(&instance.plugin, &stream) });
-    assert_eq!(host_saved, saved);
-    assert!(!instance.restore(b"{broken".to_vec()));
-    assert_eq!(instance.published_state_bytes().unwrap(), saved);
-    instance.publish();
-    let published = instance.published_state_bytes().unwrap();
-    host_saved.clear();
-    assert!(unsafe { save(&instance.plugin, &stream) });
-    assert_eq!(host_saved, published);
-    let document: serde_json::Value = serde_json::from_slice(&published).unwrap();
+    assert_eq!(host_saved, staged);
+    let document: serde_json::Value = serde_json::from_slice(&staged).unwrap();
     assert!(
         document["signal"]["nodes"]
             .as_array()
@@ -697,11 +694,25 @@ fn host_save_waits_for_published_graph_generation() {
             .iter()
             .any(|node| node["type"] == "oscillator")
     );
-    assert_eq!(instance.published_state_bytes().unwrap(), published);
+
+    // Malformed restores never clobber the staged state.
+    assert!(!instance.restore(b"{broken".to_vec()));
+    assert_eq!(instance.published_state_bytes().unwrap(), staged);
+
+    // Audio-thread publication adopts the same staged snapshot cleanly.
+    instance.publish();
+    let published = instance.published_state_bytes().unwrap();
+    host_saved.clear();
+    assert!(unsafe { save(&instance.plugin, &stream) });
+    assert_eq!(host_saved, published);
+    assert_eq!(published, staged);
+
+    // A second restore before the next process() also supersedes and saves cleanly.
     assert!(instance.restore(default_graph().to_vec()));
-    assert_eq!(instance.published_state_bytes().unwrap(), published);
+    let restored_default = instance.published_state_bytes().unwrap();
+    assert_eq!(restored_default, initial);
     instance.deactivate();
-    assert_eq!(instance.published_state_bytes().unwrap(), saved);
+    assert_eq!(instance.published_state_bytes().unwrap(), initial);
 }
 
 #[test]
@@ -1877,7 +1888,8 @@ fn legacy_authored_graph_and_fx_swap_publish_while_clap_audio_runs() {
         4
     );
     assert!(instance.restore(bypass));
-    assert_eq!(instance.published_state_bytes().unwrap(), published);
+    let staged_bypass = instance.published_state_bytes().unwrap();
+    assert_ne!(staged_bypass, published);
     assert_eq!(
         unsafe { process(&instance.plugin, &block) },
         CLAP_PROCESS_CONTINUE
@@ -1910,7 +1922,7 @@ fn legacy_authored_graph_and_fx_swap_publish_while_clap_audio_runs() {
     assert_eq!(gain_state["signal"]["nodes"].as_array().unwrap().len(), 10);
     assert_eq!(gain_state["controls"].as_array().unwrap().len(), 6);
     assert!(instance.restore(width_slot.to_vec()));
-    assert_eq!(instance.published_state_bytes().unwrap(), gain_published);
+    assert_ne!(instance.published_state_bytes().unwrap(), gain_published);
     for _ in 0..12 {
         assert_eq!(
             unsafe { process(&instance.plugin, &block) },

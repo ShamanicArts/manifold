@@ -774,7 +774,9 @@ mod tests {
             processor.restore_bytes_admission(ARBITRARY_IO.to_vec(), Some(0)),
             kResultOk
         );
-        assert_eq!(processor.host_state_bytes().unwrap(), before);
+        // Host getState() preserves the newly admitted state immediately even before stop,
+        // while audio publication still waits for setActive(0) + bus renegotiation.
+        assert_ne!(processor.host_state_bytes().unwrap(), before);
         let mut data: ProcessData = unsafe { std::mem::zeroed() };
         assert_eq!(
             callback_heap::measure(|| unsafe { processor.process(&mut data) }),

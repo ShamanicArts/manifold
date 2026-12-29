@@ -395,8 +395,11 @@ impl ModDelay {
         let mut flutter_phasor = QuadraturePhasor::new(self.flutter_phase, flutter_inc);
 
         let mut sat_drive = 1.0 + self.saturation * 3.5;
+        // Unity small-signal gain (`d/dx [tanh(drive * x) / drive]|_{x=0} = 1.0`) so
+        // tape saturation compresses hot peaks without boosting quiet feedback tails
+        // above the nominal feedback ratio.
         let mut sat_norm = if self.saturation > 1e-4 {
-            1.0 / fast_tanh(sat_drive)
+            1.0 / sat_drive
         } else {
             1.0
         };
@@ -661,7 +664,7 @@ impl ModDelay {
                 self.drift += (self.target[16] - self.drift) * self.param_smooth;
                 if self.saturation > 1e-4 {
                     sat_drive = 1.0 + self.saturation * 3.5;
-                    sat_norm = 1.0 / fast_tanh(sat_drive);
+                    sat_norm = 1.0 / sat_drive;
                 }
             }
 
@@ -1065,5 +1068,50 @@ mod tests {
                 "ModDelay should still sustain self-oscillation at sr={sample_rate}: peak={peak:.2}"
             );
         }
+    }
+
+    #[test]
+    fn dub_delay_high_saturation_decays_cleanly_without_runaway_ringing() {
+        let mut delay = ModDelay::new(48_000.0, 2000.0, DEFAULTS);
+        assert!(delay.set_parameter(0, 120.0)); // timeLeft = 120 ms
+        assert!(delay.set_parameter(1, 140.0)); // timeRight = 140 ms
+        assert!(delay.set_parameter(2, 0.44)); // feedback < 1.0 (Crate Demon dubDelay)
+        assert!(delay.set_parameter(7, 260.0)); // lowCut = 260 Hz
+        assert!(delay.set_parameter(8, 2900.0)); // highCut = 2900 Hz
+        assert!(delay.set_parameter(9, 0.62)); // saturation = 0.62
+        assert!(delay.set_parameter(14, 1.0)); // 100% wet
+        delay.reset();
+
+        let zeros = [0.0_f32; 128];
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+
+        // Excite with 200 ms of 440 Hz tone, then feed silence for 5 seconds.
+        let mut phase = 0.0_f32;
+        for _ in 0..75 {
+            let mut in_l = [0.0_f32; 128];
+            for sample in &mut in_l {
+                *sample = (phase * std::f32::consts::TAU).sin() * 0.5;
+                phase = (phase + 440.0 / 48_000.0).fract();
+            }
+            delay.process_planar([&in_l, &in_l], None, [&mut out_l, &mut out_r], None);
+        }
+
+        let mut rms_at_1s = 0.0_f32;
+        let mut rms_at_5s = 0.0_f32;
+        for block in 0..1875 {
+            delay.process_planar([&zeros, &zeros], None, [&mut out_l, &mut out_r], None);
+            let block_rms = (out_l.iter().chain(&out_r).map(|s| s * s).sum::<f32>() / 256.0).sqrt();
+            if block == 375 {
+                rms_at_1s = block_rms;
+            }
+            if block >= 1800 {
+                rms_at_5s = rms_at_5s.max(block_rms);
+            }
+        }
+        assert!(
+            rms_at_5s < 1e-4 && rms_at_5s < rms_at_1s * 0.1 + 1e-5,
+            "saturated dub delay must decay cleanly once input stops: rms@1s={rms_at_1s:.6}, rms@5s={rms_at_5s:.6}"
+        );
     }
 }

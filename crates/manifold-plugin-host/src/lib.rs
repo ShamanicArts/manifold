@@ -2588,7 +2588,20 @@ impl<E> GraphHost<E> {
         let mut publication = self.publication.lock().ok()?;
         let generation = self.published_generation.load(Ordering::Acquire);
         publication.acknowledge(generation);
-        let snapshot = &mut publication.committed;
+        // When a full state restore succeeded while active but the audio thread has not
+        // yet run a process() block (e.g. host project open -> save while stopped/muted),
+        // prefer the validated staged snapshot over the stale committed baseline.
+        // Unacknowledged live route/parameter edits still wait for audio-thread adoption.
+        let pub_ref = &mut *publication;
+        let snapshot = if !pub_ref.has_live_edit() {
+            pub_ref
+                .staged
+                .last_mut()
+                .map(|(_, staged)| staged)
+                .unwrap_or(&mut pub_ref.committed)
+        } else {
+            &mut pub_ref.committed
+        };
         if let Some(cache) = snapshot.loop_cache.as_mut() {
             let refreshed = cache.refresh(snapshot.bytes.as_slice())?;
             snapshot.bytes = Arc::new(refreshed);

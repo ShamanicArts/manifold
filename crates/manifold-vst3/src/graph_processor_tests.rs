@@ -897,7 +897,7 @@ impl IEventListTrait for TestEvents {
 }
 
 #[test]
-fn host_save_waits_for_published_graph_generation() {
+fn host_save_preserves_staged_restore_before_first_process_block() {
     let component = GraphProcessor::new();
     let mut setup = ProcessSetup {
         processMode: 0,
@@ -907,17 +907,20 @@ fn host_save_waits_for_published_graph_generation() {
     };
     assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
     assert_eq!(unsafe { component.setActive(1) }, kResultOk);
-    let saved = component.capture_published_state().unwrap();
+    let initial = component.capture_published_state().unwrap();
     let tone = include_bytes!("../../../projects/graph-workspace/tone-texture.json");
     assert_eq!(component.restore_bytes(tone.to_vec()), kResultOk);
-    assert_eq!(component.capture_published_state().unwrap(), saved);
+    let staged_tone = component.capture_published_state().unwrap();
+    assert_ne!(staged_tone, initial);
     assert_eq!(component.restore_bytes(DEFAULT_PROJECT.to_vec()), kResultOk);
+    assert_eq!(component.capture_published_state().unwrap(), initial);
     assert_eq!(component.restore_bytes(tone.to_vec()), kResultOk);
-    assert_eq!(component.capture_published_state().unwrap(), saved);
+    assert_eq!(component.capture_published_state().unwrap(), staged_tone);
     assert_eq!(component.restore_bytes(b"{broken".to_vec()), kResultFalse);
-    assert_eq!(component.capture_published_state().unwrap(), saved);
+    assert_eq!(component.capture_published_state().unwrap(), staged_tone);
     component.publish_pending();
     let published = component.capture_published_state().unwrap();
+    assert_eq!(published, staged_tone);
     let document: serde_json::Value = serde_json::from_slice(&published).unwrap();
     assert!(
         document["signal"]["nodes"]
@@ -926,11 +929,10 @@ fn host_save_waits_for_published_graph_generation() {
             .iter()
             .any(|node| node["type"] == "oscillator")
     );
-    assert_eq!(component.capture_published_state().unwrap(), published);
     assert_eq!(component.restore_bytes(DEFAULT_PROJECT.to_vec()), kResultOk);
-    assert_eq!(component.capture_published_state().unwrap(), published);
+    assert_eq!(component.capture_published_state().unwrap(), initial);
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);
-    assert_eq!(component.capture_published_state().unwrap(), saved);
+    assert_eq!(component.capture_published_state().unwrap(), initial);
 }
 
 #[test]
@@ -1394,7 +1396,8 @@ fn legacy_graph_bypass_and_fx_swap_publish_during_vst3_audio() {
         4
     );
     assert_eq!(send_import(&bypass), kResultOk);
-    assert_eq!(component.capture_published_state().unwrap(), published);
+    let staged_bypass = component.capture_published_state().unwrap();
+    assert_ne!(staged_bypass, published);
     assert_eq!(unsafe { component.process(&mut data) }, kResultOk);
     assert!(left.iter().zip(wet).any(|(a, b)| (a - b).abs() > 0.05));
     let saved: serde_json::Value =
@@ -1421,7 +1424,7 @@ fn legacy_graph_bypass_and_fx_swap_publish_during_vst3_audio() {
     assert_eq!(gain_state["signal"]["nodes"].as_array().unwrap().len(), 10);
     assert_eq!(gain_state["controls"].as_array().unwrap().len(), 6);
     assert_eq!(send_import(width_slot), kResultOk);
-    assert_eq!(component.capture_published_state().unwrap(), gain_published);
+    assert_ne!(component.capture_published_state().unwrap(), gain_published);
     for _ in 0..12 {
         assert_eq!(unsafe { component.process(&mut data) }, kResultOk);
     }
@@ -3365,18 +3368,19 @@ fn program_selector_survives_component_recall_without_reapplying_the_preset() {
     check_values(save(&reopened), 1., 0.875);
 
     // Simulate the old callback finishing *after* setState admitted a new
-    // bank. Only the outgoing snapshot can see that late program change.
+    // bank. Host getState() immediately preserves the newly loaded state and
+    // is immune to late writes from the retired audio bank.
     let outgoing = Arc::clone(&reopened.values.lock().unwrap());
     let mut next: serde_json::Value = serde_json::from_slice(&saved).unwrap();
     next["vst3Program"] = 2.into();
     load(serde_json::to_vec(&next).unwrap());
-    check_values(save(&reopened), 1., 0.875);
+    check(save(&reopened), 1.);
     callback_heap::measure(|| outgoing.write_slots_and_program([(0, 0.125)], Some(0)));
-    check_values(save(&reopened), 0., 0.125);
+    check(save(&reopened), 1.);
     callback_heap::measure(|| render_package_block(&reopened));
     check(save(&reopened), 1.);
     load(saved.clone());
-    check(save(&reopened), 1.);
+    check(save(&reopened), 0.5);
     assert_eq!(unsafe { reopened.setActive(0) }, kResultOk);
     check(save(&reopened), 0.5);
 

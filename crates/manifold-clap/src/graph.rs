@@ -660,9 +660,6 @@ impl Instance {
         } else {
             None
         };
-        if prepared.is_some() && !self.pending.load(Ordering::Acquire).is_null() {
-            return false;
-        }
         let Ok(mut ports) = self.ports.lock() else {
             return false;
         };
@@ -680,7 +677,7 @@ impl Instance {
             return false;
         };
         publication.acknowledge(self.published_generation.load(Ordering::Acquire));
-        if publication.has_live_edit() || !publication.staged.is_empty() {
+        if publication.has_live_edit() {
             return false;
         }
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
@@ -721,8 +718,13 @@ impl Instance {
         if let Some((mut prepared, _)) = prepared {
             prepared.generation = generation;
             publication.staged.push((generation, snapshot));
-            self.pending
-                .store(Box::into_raw(prepared), Ordering::Release);
+            let previous = self.pending.swap(Box::into_raw(prepared), Ordering::AcqRel);
+            if !previous.is_null() {
+                publication
+                    .staged
+                    .retain(|(id, _)| *id != unsafe { (*previous).generation });
+                unsafe { drop(Box::from_raw(previous)) };
+            }
         } else {
             publication.committed = snapshot;
             publication.staged.clear();
