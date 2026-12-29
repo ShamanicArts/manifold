@@ -200,6 +200,12 @@ impl FmOperator {
         self.target.get(id as usize).copied()
     }
 
+    /// Whether audio input port 0 (`pm`) currently affects output (`pmIndex > 0`).
+    #[inline]
+    pub fn uses_pm_input(&self) -> bool {
+        self.pm_index > 1e-6 || self.target[7] > 1e-6
+    }
+
     pub fn reset(&mut self) {
         self.phase = 0.0;
         self.fb_prev1 = [0.0; 2];

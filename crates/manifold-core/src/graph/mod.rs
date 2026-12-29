@@ -89,6 +89,13 @@ pub const CONTROL_SUB_BLOCK: usize = 32;
 /// CC streams do not split the graph on every distinct event offset.
 pub const CONTROL_EVENT_QUANTUM: usize = 32;
 
+/// Per-node sleep state distinguishing demand-liveness sleep (which resets FX
+/// history on wake) from finite-tail input-silence sleep (which stays asleep
+/// across silent blocks without waking or resetting buffers).
+pub(super) const SLEEP_AWAKE: u8 = 0;
+pub(super) const SLEEP_DEMAND: u8 = 1;
+pub(super) const SLEEP_IDLE_TAIL: u8 = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MidiTraceEntry {
     pub sequence: u32,
@@ -1217,6 +1224,8 @@ struct CompiledNode {
     /// Optional `(allocator_node_index, voice_index)` when this node belongs
     /// exclusively to one polyphonic voice lane and can sleep when that lane is idle.
     voice_owner: Option<(usize, usize)>,
+    /// Index into `ExecutionPlan::voice_sleep_masks` matching `voice_owner.0`, or `u16::MAX`.
+    voice_alloc_slot: u16,
     /// True when this voice-owned node has no independent post-envelope tail and
     /// may also sleep once its voice's `level` feedback decays to silence.
     voice_sleep_post_release: bool,
@@ -1225,6 +1234,12 @@ struct CompiledNode {
     is_audio_fx: bool,
     /// Optional finite tail length in samples after audio inputs go silent.
     idle_tail_samples: Option<u32>,
+    /// True when this node's audio output is checked by `idle_tail_samples` or is
+    /// a graph output (gates per-sample silence scans off interior voice nodes).
+    feeds_idle_tail_fx: bool,
+    /// True when a `Kernel::Custom` node exposes demand-gating parameters
+    /// (`CustomNode::param_affects_demand`).
+    has_custom_demand_gates: bool,
     /// True when this node's control output reaches a demand-gating parameter
     /// port (`LinearBlend`, `Gain`, `Crossfader`, `AudioSwitch`, `Mixer`, etc.),
     /// so `set_parameter()` knows when `demand_dirty` must be raised.
@@ -1361,6 +1376,19 @@ pub struct ExecutionPlan {
     demand_active: Vec<bool>,
     /// Preallocated per-node sleep flag (tracks sleep->wake transitions).
     node_sleeping: Vec<bool>,
+    /// Distinguishes awake (`0`), demand-sleep (`1`), and idle-tail sleep (`2`).
+    node_sleep_state: Vec<u8>,
+    /// Compiled node indices of all `Kernel::VoiceAllocator` nodes.
+    voice_allocators: Vec<usize>,
+    /// Per-allocator hoisted sleeping voice bitmasks: `(strict_mask, post_release_mask)`.
+    voice_sleep_masks: Vec<(u64, u64)>,
+    /// Compiled node indices of active nodes reading external audio input.
+    external_audio_inputs: Vec<usize>,
+    /// Compiled node indices of active nodes that can emit spontaneous MIDI
+    /// (`MidiArpeggiator` or custom MIDI sequencers; excludes passive MIDI filters).
+    autonomous_midi_producers: Vec<usize>,
+    /// True when any active node is marked `always_active`.
+    has_always_active_nodes: bool,
     /// Preallocated per-node flag tracking whether a sleeping node's non-aliased
     /// scratch buffers have already been zeroed since its last active execution.
     node_scratch_zeroed: Vec<bool>,
@@ -1750,6 +1778,7 @@ impl ExecutionPlan {
         if !enabled {
             self.demand_active.fill(true);
             self.node_sleeping.fill(false);
+            self.node_sleep_state.fill(SLEEP_AWAKE);
             self.node_scratch_zeroed.fill(false);
             self.node_cv_zero_state.fill(0);
             self.node_output_silent.fill(false);

@@ -1130,6 +1130,27 @@ pub trait CustomNode: Send + 'static {
 
     fn reset(&mut self) {}
 
+    /// Whether signal input `port` currently affects audio output.
+    ///
+    /// Returning `false` allows the graph engine's demand-liveness pass to sleep
+    /// upstream audio branches feeding disabled modulation/FM/sidechain inputs
+    /// (for example a `pm` input while `pmIndex == 0` or an `fm` input while
+    /// `fmDepth == 0`). Must be O(1), lock-free, and zero-allocation.
+    /// Default: `true`.
+    fn input_port_demanded(&self, _port: usize) -> bool {
+        true
+    }
+
+    /// Whether changing parameter `id` can change [`Self::input_port_demanded`].
+    ///
+    /// Used by the graph engine to mark upstream control ancestors as
+    /// demand-gating and raise `demand_dirty` only on gating parameters (never on
+    /// ordinary DSP sweeps). Must be O(1), lock-free, and zero-allocation.
+    /// Default: `false`.
+    fn param_affects_demand(&self, _id: u32) -> bool {
+        false
+    }
+
     /// Algorithmic processing latency in samples reported to hosts for Plugin
     /// Delay Compensation (PDC) and internal parallel-branch alignment.
     /// Must be deterministic and lock-free (never allocate). Default: `0`.

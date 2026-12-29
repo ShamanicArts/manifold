@@ -2635,6 +2635,18 @@ impl WavetableOsc {
         };
     }
 
+    /// Whether audio input port 0 (`pm`) currently affects output (either via
+    /// phase modulation `pmIndex > 0` or AM warp mode `warpMode == AM && |warp| > 0`).
+    #[inline]
+    pub fn uses_pm_input(&self) -> bool {
+        let warp_mode = (self.target[3].round() as usize).min(NUM_WARP_MODES - 1);
+        if warp_mode == WARP_MODE_AM {
+            self.warp.abs() > 1e-4 || self.target[4].abs() > 1e-4
+        } else {
+            self.pm_index > 1e-4 || self.target[9] > 1e-4
+        }
+    }
+
     /// Resolve the active oversampling factor (`1`, `2`, or `4`) for the current parameters
     /// and PM connection state, completely invariant across `QualityTier`.
     #[inline]

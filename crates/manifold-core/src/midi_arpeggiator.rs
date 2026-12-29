@@ -580,6 +580,11 @@ impl MidiArpeggiator {
         }
     }
 
+    #[inline]
+    pub fn has_active_sequence(&self) -> bool {
+        self.sequence_len > 0 || self.base_len > 0
+    }
+
     pub fn next_deadline(&self) -> Option<u64> {
         if self.pending_param_count > 0 {
             return Some(self.last_known_frame);

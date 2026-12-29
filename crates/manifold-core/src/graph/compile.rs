@@ -534,9 +534,12 @@ impl GraphDescription {
                     }
                 },
                 voice_owner: None,
+                voice_alloc_slot: u16::MAX,
                 voice_sleep_post_release: false,
                 is_audio_fx,
                 idle_tail_samples,
+                feeds_idle_tail_fx: false,
+                has_custom_demand_gates: false,
                 feeds_demand_gate: false,
             });
         }
@@ -783,6 +786,12 @@ impl GraphDescription {
             idle_sleep: false,
             demand_active: vec![true; node_count],
             node_sleeping: vec![false; node_count],
+            node_sleep_state: vec![SLEEP_AWAKE; node_count],
+            voice_allocators: Vec::new(),
+            voice_sleep_masks: Vec::new(),
+            external_audio_inputs: Vec::new(),
+            autonomous_midi_producers: Vec::new(),
+            has_always_active_nodes: false,
             node_scratch_zeroed: vec![false; node_count],
             node_cv_zero_state: vec![u32::MAX; node_count],
             demand_dirty: AtomicBool::new(true),
@@ -804,6 +813,7 @@ impl GraphDescription {
             #[cfg(test)]
             scratch_zero_count: AtomicUsize::new(0),
         };
+        plan.refresh_fast_dispatch_metadata();
         plan.seed_initial_static_control_currents();
         Ok(plan)
     }
@@ -1152,21 +1162,29 @@ pub(super) fn refresh_voice_owners_and_sub_block(
     };
     for node in nodes.iter_mut() {
         node.feeds_demand_gate = false;
+        node.has_custom_demand_gates = match &node.kernel {
+            Kernel::Custom { node: custom, .. } => node
+                .parameter_ports
+                .iter()
+                .any(|&(id, _)| custom.param_affects_demand(id)),
+            _ => false,
+        };
     }
     for idx in (0..nodes.len()).rev() {
-        let is_gate = matches!(
-            nodes[idx].kernel,
-            Kernel::LinearBlend { .. }
-                | Kernel::AudioSwitch(_)
-                | Kernel::Crossfader(_)
-                | Kernel::Gain { .. }
-                | Kernel::FixedGain { .. }
-                | Kernel::Sum2 { .. }
-                | Kernel::Mixer(_)
-                | Kernel::ModulatedGain { .. }
-                | Kernel::CvSelect(_)
-                | Kernel::CvMath(_)
-        );
+        let is_gate = nodes[idx].has_custom_demand_gates
+            || matches!(
+                nodes[idx].kernel,
+                Kernel::LinearBlend { .. }
+                    | Kernel::AudioSwitch(_)
+                    | Kernel::Crossfader(_)
+                    | Kernel::Gain { .. }
+                    | Kernel::FixedGain { .. }
+                    | Kernel::Sum2 { .. }
+                    | Kernel::Mixer(_)
+                    | Kernel::ModulatedGain { .. }
+                    | Kernel::CvSelect(_)
+                    | Kernel::CvMath(_)
+            );
         let propagate_all = nodes[idx].feeds_demand_gate;
         if is_gate {
             let sig_in = nodes[idx].signal_inputs;
@@ -1175,6 +1193,15 @@ pub(super) fn refresh_voice_owners_and_sub_block(
                     && src < idx
                     && is_control_analyzable(&nodes[src].kernel)
                 {
+                    if nodes[idx].has_custom_demand_gates
+                        && let Kernel::Custom { node: custom, .. } = &nodes[idx].kernel
+                    {
+                        let param_slot = port - sig_in;
+                        let param_id = nodes[idx].parameter_ports[param_slot].0;
+                        if !custom.param_affects_demand(param_id) {
+                            continue;
+                        }
+                    }
                     nodes[src].feeds_demand_gate = true;
                 }
             }

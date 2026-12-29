@@ -320,6 +320,12 @@ impl AnalogFilter {
         self.mix <= 1e-6 && self.target[7] <= 1e-6
     }
 
+    /// Whether audio input port 1 (`fm`) currently affects filter output.
+    #[inline]
+    pub fn uses_fm_input(&self) -> bool {
+        !self.is_bypassed() && (self.fm_depth.abs() > 1e-5 || self.target[6].abs() > 1e-5)
+    }
+
     pub fn snap_bypassed(&mut self) {
         self.cutoff_hz = self.target[1];
         self.resonance = self.target[2];

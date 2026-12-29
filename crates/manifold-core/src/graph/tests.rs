@@ -5066,3 +5066,507 @@ fn midi_arpeggiator_cv_modulated_parameters_update_timing_and_flush_note_off() {
         "dropping enabled CV to 0.0 must flush NoteOff for sounding note {expected_off}"
     );
 }
+
+#[test]
+fn idle_tail_fx_stays_asleep_without_reset_thrash_and_sleeping_voice_enables_full_block() {
+    use crate::custom_node::{CustomNodeFactory, CustomPortSpec};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    struct CountingSeriesFx {
+        process_calls: Arc<AtomicUsize>,
+        reset_calls: Arc<AtomicUsize>,
+    }
+    impl CustomNode for CountingSeriesFx {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            self.process_calls.fetch_add(1, Ordering::Relaxed);
+            if let (Some([il, ir]), Some([ol, or])) = (ctx.input_audio(0), ctx.output_audio(0)) {
+                ol.copy_from_slice(il);
+                or.copy_from_slice(ir);
+            }
+        }
+        fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+            false
+        }
+        fn parameter_target(&self, _id: u32) -> Option<f32> {
+            None
+        }
+        fn reset(&mut self) {
+            self.reset_calls.fetch_add(1, Ordering::Relaxed);
+        }
+        fn tail_samples(&self) -> Option<u32> {
+            Some(64)
+        }
+    }
+    struct CountingSeriesFxFactory {
+        spec: CustomNodeSpec,
+        process_calls: Arc<AtomicUsize>,
+        reset_calls: Arc<AtomicUsize>,
+    }
+    impl CustomNodeFactory for CountingSeriesFxFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.spec
+        }
+        fn prepare(
+            &self,
+            _config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(CountingSeriesFx {
+                process_calls: Arc::clone(&self.process_calls),
+                reset_calls: Arc::clone(&self.reset_calls),
+            }))
+        }
+    }
+
+    let fx_proc = Arc::new(AtomicUsize::new(0));
+    let fx_resets = Arc::new(AtomicUsize::new(0));
+    let fx_spec = CustomNodeSpec {
+        type_id: "test/counting-series-fx".to_string(),
+        display_name: "Counting Series FX".to_string(),
+        version: "1.0.0".to_string(),
+        inputs: vec![CustomPortSpec::audio("in")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![],
+    };
+    let mut registry = NodeRegistry::new();
+    registry
+        .register(CountingSeriesFxFactory {
+            spec: fx_spec.clone(),
+            process_calls: Arc::clone(&fx_proc),
+            reset_calls: Arc::clone(&fx_resets),
+        })
+        .unwrap();
+
+    let osc_kind = NodeKind::Oscillator {
+        frequency: 220.0,
+        amplitude: 0.5,
+        waveform: 0,
+    };
+    let frequency_port = osc_kind.signal_input_count()
+        + osc_kind
+            .parameter_port_ids()
+            .iter()
+            .position(|id| *id == 1)
+            .unwrap();
+    let gate_port = NodeKind::AdsrEnvelope.signal_input_count()
+        + NodeKind::AdsrEnvelope
+            .parameter_port_ids()
+            .iter()
+            .position(|id| *id == 4)
+            .unwrap();
+    let decay_port = NodeKind::AdsrEnvelope.signal_input_count()
+        + NodeKind::AdsrEnvelope
+            .parameter_port_ids()
+            .iter()
+            .position(|id| *id == 1)
+            .unwrap();
+
+    // Polyphonic synth with an unused InputRaw, an idle MidiArpeggiator, an LFO
+    // modulating a voice ADSR decay, and a series FX with finite tail on the master bus.
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::InputRaw),
+            node(2, NodeKind::MidiInput),
+            node(
+                3,
+                NodeKind::MidiArpeggiator {
+                    rate: 8.0,
+                    mode: 0.0,
+                },
+            ),
+            node(4, NodeKind::VoiceAllocator { voices: 2 }),
+            node(5, osc_kind),
+            node(6, NodeKind::AdsrEnvelope),
+            node(
+                7,
+                NodeKind::ModulatedGain {
+                    base: 0.0,
+                    depth: 1.0,
+                },
+            ),
+            node(
+                8,
+                NodeKind::Lfo {
+                    waveform: 0,
+                    rate: 2.0,
+                },
+            ),
+            node(
+                9,
+                NodeKind::Custom {
+                    spec: fx_spec.into(),
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(10, NodeKind::Output),
+            node(11, NodeKind::CvFeedback),
+        ],
+        connections: vec![
+            Connection {
+                from: 2,
+                output_port: 0,
+                to: 3,
+                input_port: 0,
+            },
+            Connection {
+                from: 3,
+                output_port: 0,
+                to: 4,
+                input_port: 0,
+            },
+            // Voice 0 gate (port 0) -> ADSR gate, ADSR level (port 1) -> ModulatedGain CV & CvFeedback -> VoiceAllocator level-0
+            Connection {
+                from: 4,
+                output_port: 0,
+                to: 6,
+                input_port: gate_port,
+            },
+            Connection {
+                from: 6,
+                output_port: 1,
+                to: 7,
+                input_port: 1,
+            },
+            Connection {
+                from: 6,
+                output_port: 1,
+                to: 11,
+                input_port: 0,
+            },
+            Connection {
+                from: 11,
+                output_port: 0,
+                to: 4,
+                input_port: 1,
+            },
+            Connection {
+                from: 5,
+                output_port: 0,
+                to: 7,
+                input_port: 0,
+            },
+            Connection {
+                from: 4,
+                output_port: 2,
+                to: 5,
+                input_port: frequency_port,
+            },
+            Connection {
+                from: 8,
+                output_port: 2,
+                to: 6,
+                input_port: decay_port,
+            },
+            Connection {
+                from: 7,
+                output_port: 0,
+                to: 9,
+                input_port: 0,
+            },
+            Connection {
+                from: 9,
+                output_port: 0,
+                to: 10,
+                input_port: 0,
+            },
+        ],
+    };
+
+    let mut plan = graph
+        .compile_with_registry(48_000.0, 256, false, None, &registry)
+        .unwrap();
+    plan.set_idle_sleep(true);
+    // Bypass arp so notes pass directly to VoiceAllocator; fast ADSR release.
+    assert!(plan.set_parameter(3, 9, 0.0));
+    assert!(plan.set_parameter(6, 0, 0.001));
+    assert!(plan.set_parameter(6, 1, 0.001));
+    assert!(plan.set_parameter(6, 2, 1.0));
+    assert!(plan.set_parameter(6, 3, 0.002));
+
+    let silence = [0.0f32; 256];
+    let mut left = [0.0f32; 256];
+    let mut right = [0.0f32; 256];
+
+    // Play a note, then release it and let the voice + FX tail settle to silence.
+    let note_on = [TimedEvent {
+        offset: 0,
+        node: 2,
+        kind: EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 100,
+        },
+    }];
+    plan.process_with_events([&silence, &silence], [&mut left, &mut right], &note_on)
+        .unwrap();
+    let active_peak = left.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+    assert!(
+        active_peak > 0.1,
+        "expected audible note, peak={active_peak}"
+    );
+
+    let note_off = [TimedEvent {
+        offset: 0,
+        node: 2,
+        kind: EventKind::NoteOff {
+            channel: 0,
+            note: 60,
+        },
+    }];
+    plan.process_with_events([&silence, &silence], [&mut left, &mut right], &note_off)
+        .unwrap();
+    for _ in 0..16 {
+        plan.process([&silence, &silence], [&mut left, &mut right]);
+    }
+
+    // After release + tail, series FX must be asleep and idle full-block must be active.
+    let fx_idx = plan.find_node(9).unwrap();
+    assert!(
+        plan.node_sleeping[fx_idx],
+        "series FX should enter idle-tail sleep after voice finishes"
+    );
+    assert!(
+        plan.can_use_idle_full_block(),
+        "idle poly synth with silent output, unused InputRaw, and idle arp must use full-block spans"
+    );
+
+    let proc_before = fx_proc.load(Ordering::Relaxed);
+    let resets_before = fx_resets.load(Ordering::Relaxed);
+    for _ in 0..40 {
+        plan.process([&silence, &silence], [&mut left, &mut right]);
+    }
+    assert_eq!(
+        fx_proc.load(Ordering::Relaxed),
+        proc_before,
+        "idle-tail sleeping series FX must not wake/thrash on silent blocks"
+    );
+    assert_eq!(
+        fx_resets.load(Ordering::Relaxed),
+        resets_before,
+        "idle-tail sleeping series FX must never thrash reset_processing()"
+    );
+
+    // Next NoteOn must wake the series FX on sample 0 with real audio and no reset spike.
+    plan.process_with_events([&silence, &silence], [&mut left, &mut right], &note_on)
+        .unwrap();
+    let wake_peak = left.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+    assert!(
+        wake_peak > 0.1,
+        "woken note must pass through FX, peak={wake_peak}"
+    );
+    assert_eq!(
+        fx_resets.load(Ordering::Relaxed),
+        resets_before,
+        "waking from idle-tail sleep must not call reset_processing()"
+    );
+}
+
+#[test]
+fn custom_node_input_port_demanded_sleeps_and_wakes_fm_source() {
+    use crate::custom_node::{CustomNodeFactory, CustomParamSpec, CustomPortSpec};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    struct CountingModSource {
+        calls: Arc<AtomicUsize>,
+    }
+    impl CustomNode for CountingModSource {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if let Some([ol, or]) = ctx.output_audio(0) {
+                ol.fill(0.5);
+                or.fill(0.5);
+            }
+        }
+        fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+            false
+        }
+        fn parameter_target(&self, _id: u32) -> Option<f32> {
+            None
+        }
+    }
+    struct CountingModSourceFactory {
+        spec: CustomNodeSpec,
+        calls: Arc<AtomicUsize>,
+    }
+    impl CustomNodeFactory for CountingModSourceFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.spec
+        }
+        fn prepare(
+            &self,
+            _config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(CountingModSource {
+                calls: Arc::clone(&self.calls),
+            }))
+        }
+    }
+
+    struct PmCarrier {
+        pm_index: f32,
+    }
+    impl CustomNode for PmCarrier {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            let pm = ctx.input_audio(0);
+            if let Some([ol, or]) = ctx.output_audio(0) {
+                for i in 0..ol.len() {
+                    let m = pm.map_or(0.0, |[l, _]| l[i]);
+                    let v = 0.25 + m * self.pm_index;
+                    ol[i] = v;
+                    or[i] = v;
+                }
+            }
+        }
+        fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+            if id == 0 && value.is_finite() {
+                self.pm_index = value.clamp(0.0, 4.0);
+                true
+            } else {
+                false
+            }
+        }
+        fn parameter_target(&self, id: u32) -> Option<f32> {
+            (id == 0).then_some(self.pm_index)
+        }
+        fn input_port_demanded(&self, port: usize) -> bool {
+            if port == 0 {
+                self.pm_index > 1e-4
+            } else {
+                true
+            }
+        }
+        fn param_affects_demand(&self, id: u32) -> bool {
+            id == 0
+        }
+    }
+    struct PmCarrierFactory(CustomNodeSpec);
+    impl CustomNodeFactory for PmCarrierFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.0
+        }
+        fn prepare(
+            &self,
+            _config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(PmCarrier { pm_index: 0.0 }))
+        }
+    }
+
+    let mod_calls = Arc::new(AtomicUsize::new(0));
+    let mod_spec = CustomNodeSpec {
+        type_id: "test/fm-mod".to_string(),
+        display_name: "FM Mod".to_string(),
+        version: "1.0.0".to_string(),
+        inputs: vec![],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![],
+    };
+    let carrier_spec = CustomNodeSpec {
+        type_id: "test/pm-carrier".to_string(),
+        display_name: "PM Carrier".to_string(),
+        version: "1.0.0".to_string(),
+        inputs: vec![CustomPortSpec::audio("pm")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![CustomParamSpec::float(
+            0, "pmIndex", "PM Index", 0.0, 4.0, 0.0, "",
+        )],
+    };
+    let mut registry = NodeRegistry::new();
+    registry
+        .register(CountingModSourceFactory {
+            spec: mod_spec.clone(),
+            calls: Arc::clone(&mod_calls),
+        })
+        .unwrap();
+    registry
+        .register(PmCarrierFactory(carrier_spec.clone()))
+        .unwrap();
+
+    // ControlValue (id 1) -> PmCarrier.pmIndex (param port 1); FmMod (id 2) -> PmCarrier.pm (audio port 0).
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::ControlValue { value: 0.0 }),
+            node(
+                2,
+                NodeKind::Custom {
+                    spec: mod_spec.into(),
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(
+                3,
+                NodeKind::Custom {
+                    spec: carrier_spec.into(),
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(4, NodeKind::Output),
+        ],
+        connections: vec![
+            Connection {
+                from: 2,
+                output_port: 0,
+                to: 3,
+                input_port: 0,
+            },
+            Connection {
+                from: 1,
+                output_port: 0,
+                to: 3,
+                input_port: 1,
+            },
+            Connection {
+                from: 3,
+                output_port: 0,
+                to: 4,
+                input_port: 0,
+            },
+        ],
+    };
+
+    let mut plan = graph
+        .compile_with_registry(48_000.0, 128, false, None, &registry)
+        .unwrap();
+    plan.set_idle_sleep(true);
+
+    let silence = [0.0f32; 128];
+    let mut left = [0.0f32; 128];
+    let mut right = [0.0f32; 128];
+
+    // With pmIndex == 0, FM modulator must never execute.
+    for _ in 0..8 {
+        plan.process([&silence, &silence], [&mut left, &mut right]);
+    }
+    assert_eq!(mod_calls.load(Ordering::Relaxed), 0);
+    assert!((left[0] - 0.25).abs() < 1e-6);
+
+    // Raising ControlValue -> pmIndex = 1.0 wakes FM modulator on sample 0 of that very block!
+    assert!(plan.set_parameter(1, 0, 1.0));
+    plan.process([&silence, &silence], [&mut left, &mut right]);
+    assert!(mod_calls.load(Ordering::Relaxed) >= 1);
+    assert!(
+        (left[0] - 0.75).abs() < 1e-5,
+        "woken FM modulator must contribute on sample 0, got {}",
+        left[0]
+    );
+
+    // Returning ControlValue -> pmIndex = 0.0 puts FM modulator back to sleep.
+    assert!(plan.set_parameter(1, 0, 0.0));
+    plan.process([&silence, &silence], [&mut left, &mut right]);
+    let settled = mod_calls.load(Ordering::Relaxed);
+    for _ in 0..8 {
+        plan.process([&silence, &silence], [&mut left, &mut right]);
+    }
+    assert_eq!(
+        mod_calls.load(Ordering::Relaxed),
+        settled,
+        "FM modulator must go back to sleep once pmIndex returns to 0"
+    );
+}

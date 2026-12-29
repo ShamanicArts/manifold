@@ -20,6 +20,7 @@ struct SpanContext<'a, 'b, 'c, 'd> {
     feedback_buses: *mut FeedbackBus,
     feedback_bus_count: usize,
     node_sleeping: *mut bool,
+    node_sleep_state: *mut u8,
     node_scratch_zeroed: *mut bool,
     node_cv_zero_state: *mut u32,
     demand_dirty: *const AtomicBool,
@@ -206,14 +207,16 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
         if span.idle_sleep {
             if !*span.demand_active.add(index) {
                 mark_sleeping_node_zeroed(span, index);
-                if !*span.node_sleeping.add(index) {
+                if *span.node_sleep_state.add(index) != SLEEP_DEMAND {
+                    *span.node_sleep_state.add(index) = SLEEP_DEMAND;
                     *span.node_sleeping.add(index) = true;
                     *span.node_output_silent.add(index) = true;
                     *span.node_silent_samples.add(index) = 0;
                 }
                 return;
             }
-            if *span.node_sleeping.add(index) {
+            if *span.node_sleep_state.add(index) == SLEEP_DEMAND {
+                *span.node_sleep_state.add(index) = SLEEP_AWAKE;
                 *span.node_sleeping.add(index) = false;
                 *span.node_silent_samples.add(index) = 0;
                 *span.node_output_silent.add(index) = false;
@@ -240,10 +243,17 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     }
                 }
                 if all_audio_silent {
+                    if *span.node_sleep_state.add(index) == SLEEP_IDLE_TAIL {
+                        *span.node_output_silent.add(index) = true;
+                        mark_sleeping_node_zeroed(span, index);
+                        return;
+                    }
                     if *span.node_output_silent.add(index)
                         && *span.node_silent_samples.add(index) >= tail
                     {
+                        *span.node_sleep_state.add(index) = SLEEP_IDLE_TAIL;
                         *span.node_sleeping.add(index) = true;
+                        *span.node_output_silent.add(index) = true;
                         mark_sleeping_node_zeroed(span, index);
                         return;
                     }
@@ -251,6 +261,12 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         (*span.node_silent_samples.add(index)).saturating_add(frames as u32);
                 } else {
                     *span.node_silent_samples.add(index) = 0;
+                    if *span.node_sleep_state.add(index) == SLEEP_IDLE_TAIL {
+                        *span.node_sleep_state.add(index) = SLEEP_AWAKE;
+                        *span.node_sleeping.add(index) = false;
+                        *span.node_output_silent.add(index) = false;
+                        (*nodes.add(index)).invalidate_modulated_cache();
+                    }
                 }
             }
         }
@@ -271,6 +287,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 _ => false,
             };
             if sleeping {
+                *span.node_output_silent.add(index) = true;
                 mark_sleeping_node_zeroed(span, index);
                 return;
             }
@@ -469,6 +486,13 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         current.kernel.set_parameter_stereo(id, eff_l, eff_r);
                     } else {
                         current.kernel.set_parameter(id, eff_l);
+                    }
+                    if span.idle_sleep
+                        && current.has_custom_demand_gates
+                        && let Kernel::Custom { node, .. } = &current.kernel
+                        && node.param_affects_demand(id)
+                    {
+                        (*span.demand_dirty).store(true, Ordering::Relaxed);
                     }
                     cache.eff_l_bits = l_bits;
                     cache.eff_r_bits = r_bits;
@@ -1689,7 +1713,30 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         let mod_buf = source(current.signal_inputs + port_index, 0);
                         ctx.push_param_audio(param_id, mod_buf);
                     }
+                    let custom_demand_ports = if span.idle_sleep && current.has_custom_demand_gates
+                    {
+                        current.signal_inputs.min(32)
+                    } else {
+                        0
+                    };
+                    let mut pre_demand_mask = 0u32;
+                    for p in 0..custom_demand_ports {
+                        if node.input_port_demanded(p) {
+                            pre_demand_mask |= 1u32 << p;
+                        }
+                    }
                     node.process(&mut ctx);
+                    if custom_demand_ports > 0 {
+                        let mut post_demand_mask = 0u32;
+                        for p in 0..custom_demand_ports {
+                            if node.input_port_demanded(p) {
+                                post_demand_mask |= 1u32 << p;
+                            }
+                        }
+                        if post_demand_mask != pre_demand_mask {
+                            (*span.demand_dirty).store(true, Ordering::Relaxed);
+                        }
+                    }
                     if output_signals[..out_count].contains(&SignalKind::Midi) {
                         custom_midi_count = node
                             .drain_midi_output_timed(&mut midi_out.events)
@@ -1716,7 +1763,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         cr[..frames].copy_from_slice(&cl[..frames]);
                     }
                 }
-                if span.idle_sleep {
+                if span.idle_sleep && current.feeds_idle_tail_fx {
                     let out_is_audio = current
                         .output_signals
                         .first()
@@ -1739,11 +1786,12 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
             }
         }
         write_cv_latch_outputs(span, index, left, &current.additional_outputs, frames);
-        if span.idle_sleep {
-            let out_is_audio = current
-                .output_signals
-                .first()
-                .is_some_and(|s| *s == SignalKind::Audio);
+        if span.idle_sleep && current.feeds_idle_tail_fx {
+            let out_is_audio = matches!(current.kernel, Kernel::Output)
+                || current
+                    .output_signals
+                    .first()
+                    .is_some_and(|s| *s == SignalKind::Audio);
             if out_is_audio {
                 let silent = left[..frames].iter().all(|&v| v.abs() <= 1e-6)
                     && right[..frames].iter().all(|&v| v.abs() <= 1e-6);
@@ -1866,6 +1914,7 @@ impl ExecutionPlan {
                 1 => (math.target_parameter(0).unwrap_or(0.0).round() as u32) == 2,
                 _ => false,
             },
+            Kernel::Custom { node, .. } => node.param_affects_demand(parameter),
             _ => false,
         }
     }
@@ -3267,6 +3316,39 @@ impl ExecutionPlan {
                     !self.control_source_provably_silent(index, 0, 4)
                 }
             }
+            Kernel::Custom { node, .. } => {
+                if node.input_port_demanded(port) {
+                    true
+                } else {
+                    let mut dynamic_or_stale = false;
+                    for &slot in &node_ref.modulated {
+                        let param_id = node_ref.parameter_ports[slot].0;
+                        if !node.param_affects_demand(param_id) {
+                            continue;
+                        }
+                        let cur = node.parameter_target(param_id).unwrap_or(0.0);
+                        match self.resolve_static_param(index, param_id, cur) {
+                            Some(resolved) if (resolved - cur).abs() <= 1e-6 => {}
+                            _ => {
+                                dynamic_or_stale = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !dynamic_or_stale {
+                        for &(param_id, _) in &node_ref.parameter_ports {
+                            if node.param_affects_demand(param_id)
+                                && (self.modulation.is_param_modulated(index, param_id)
+                                    || self.param_offsets.has_offset(index, param_id))
+                            {
+                                dynamic_or_stale = true;
+                                break;
+                            }
+                        }
+                    }
+                    dynamic_or_stale
+                }
+            }
             _ => true,
         }
     }
@@ -3368,6 +3450,7 @@ impl ExecutionPlan {
             feedback_buses: self.feedback_buses.as_mut_ptr(),
             feedback_bus_count: self.feedback_buses.len(),
             node_sleeping: self.node_sleeping.as_mut_ptr(),
+            node_sleep_state: self.node_sleep_state.as_mut_ptr(),
             node_scratch_zeroed: self.node_scratch_zeroed.as_mut_ptr(),
             node_cv_zero_state: self.node_cv_zero_state.as_mut_ptr(),
             demand_dirty: &self.demand_dirty as *const AtomicBool,
@@ -3487,6 +3570,7 @@ impl ExecutionPlan {
         let span_frame = self
             .frame_clock
             .saturating_add(midi_offset.saturating_add(sub_offset) as u64);
+        self.refresh_voice_sleep_masks();
         let mut span = self.span_context(
             input,
             sidechain,
@@ -3499,19 +3583,65 @@ impl ExecutionPlan {
         );
         let mut midi_out = CustomMidiOut::new();
         for index in start_node..node_count {
-            // Fast-skip already-sleeping demand-inactive nodes without touching
-            // `process_node_span` once their CV latch is settled across generations.
+            // Fast-skip already-sleeping nodes (demand-inactive, voice-sleeping,
+            // or settled idle-tail FX) without entering `process_node_span`.
             if self.idle_sleep
                 && !self.demand_active[index]
-                && self.node_sleeping[index]
+                && self.node_sleep_state[index] == SLEEP_DEMAND
                 && self.node_cv_zero_state[index] == u32::MAX
             {
                 continue;
+            }
+            let alloc_slot = self.nodes[index].voice_alloc_slot;
+            if alloc_slot != u16::MAX
+                && self.node_scratch_zeroed[index]
+                && self.node_output_silent[index]
+                && self.node_cv_zero_state[index] == u32::MAX
+                && let Some((_, voice_idx)) = self.nodes[index].voice_owner
+                && voice_idx < 64
+            {
+                let (strict_mask, post_mask) = self.voice_sleep_masks[alloc_slot as usize];
+                let mask = if self.nodes[index].voice_sleep_post_release {
+                    post_mask
+                } else {
+                    strict_mask
+                };
+                if (mask & (1u64 << voice_idx)) != 0 {
+                    continue;
+                }
+            }
+            if self.idle_sleep
+                && self.node_sleep_state[index] == SLEEP_IDLE_TAIL
+                && self.node_scratch_zeroed[index]
+                && self.node_output_silent[index]
+                && self.node_cv_zero_state[index] == u32::MAX
+            {
+                let node = &self.nodes[index];
+                let mut all_audio_silent = true;
+                for port in 0..node.signal_inputs {
+                    if matches!(
+                        node.input_signals.get(port),
+                        Some(SignalKind::Audio | SignalKind::Ambisonics)
+                    ) && let Some((src, _)) = node.sources[port]
+                        && !self.node_output_silent[src]
+                    {
+                        all_audio_silent = false;
+                        break;
+                    }
+                }
+                if all_audio_silent {
+                    continue;
+                }
             }
             self.node_span_origin[index] = sub_offset;
             self.node_span_len[index] = sub_frames;
             unsafe {
                 process_node_span(&span, index, &mut midi_out);
+            }
+            if matches!(self.nodes[index].kernel, Kernel::VoiceAllocator(_))
+                && let Some(slot) = self.voice_allocators.iter().position(|&idx| idx == index)
+            {
+                self.refresh_voice_sleep_mask_for(slot);
             }
             if midi_out.count > 0 {
                 let count = midi_out.count.min(midi_out.events.len());
@@ -3699,9 +3829,179 @@ impl ExecutionPlan {
         self.copy_span_outputs(sub_offset, sub_frames, output, io_output);
     }
 
+    /// Refresh compile-time / post-topology-edit fast-dispatch metadata (zero
+    /// audio-thread allocations when called on steady playback).
+    pub(super) fn refresh_fast_dispatch_metadata(&mut self) {
+        self.voice_allocators.clear();
+        self.external_audio_inputs.clear();
+        self.autonomous_midi_producers.clear();
+        self.has_always_active_nodes = false;
+        for (idx, node) in self.nodes.iter_mut().enumerate() {
+            node.feeds_idle_tail_fx = node.idle_tail_samples.is_some();
+            node.voice_alloc_slot = u16::MAX;
+            if !node.active {
+                continue;
+            }
+            if matches!(node.kernel, Kernel::VoiceAllocator(_)) {
+                self.voice_allocators.push(idx);
+            }
+            if node.always_active {
+                self.has_always_active_nodes = true;
+            }
+            if node.host_input.is_some()
+                || matches!(
+                    node.kernel,
+                    Kernel::InputRaw | Kernel::InputSidechain | Kernel::InputMonitor { .. }
+                )
+            {
+                self.external_audio_inputs.push(idx);
+            }
+            let is_autonomous_midi = matches!(node.kernel, Kernel::MidiArpeggiator(_))
+                || (matches!(node.kernel, Kernel::Custom { .. })
+                    && node.output_signals.contains(&SignalKind::Midi));
+            if is_autonomous_midi {
+                self.autonomous_midi_producers.push(idx);
+            }
+        }
+        if let Some(out) = self.output_index
+            && out < self.nodes.len()
+        {
+            self.nodes[out].feeds_idle_tail_fx = true;
+        }
+        if let Some(ref io) = self.io {
+            for &(node_idx, _, _) in io.outputs.iter().flatten() {
+                if node_idx < self.nodes.len() {
+                    self.nodes[node_idx].feeds_idle_tail_fx = true;
+                }
+            }
+        }
+        for idx in 0..self.nodes.len() {
+            if let Some((alloc_idx, _)) = self.nodes[idx].voice_owner
+                && let Some(slot) = self.voice_allocators.iter().position(|&a| a == alloc_idx)
+                && let Ok(slot_u16) = u16::try_from(slot)
+            {
+                self.nodes[idx].voice_alloc_slot = slot_u16;
+            }
+            if self.nodes[idx].idle_tail_samples.is_some() {
+                let sig_in = self.nodes[idx].signal_inputs;
+                for port in 0..sig_in {
+                    if matches!(
+                        self.nodes[idx].input_signals.get(port),
+                        Some(SignalKind::Audio | SignalKind::Ambisonics)
+                    ) && let Some((src, _)) = self.nodes[idx].sources[port]
+                    {
+                        self.nodes[src].feeds_idle_tail_fx = true;
+                    }
+                }
+            }
+        }
+        self.voice_sleep_masks
+            .resize(self.voice_allocators.len(), (0, 0));
+        self.refresh_voice_sleep_masks();
+    }
+
+    #[inline]
+    fn refresh_voice_sleep_mask_for(&mut self, slot: usize) {
+        let Some(&alloc_idx) = self.voice_allocators.get(slot) else {
+            return;
+        };
+        let alloc_node = &self.nodes[alloc_idx];
+        let Kernel::VoiceAllocator(alloc) = &alloc_node.kernel else {
+            self.voice_sleep_masks[slot] = (0, 0);
+            return;
+        };
+        let mut strict_mask = 0u64;
+        let mut post_mask = 0u64;
+        let voices = alloc.voices().min(64);
+        for v in 0..voices {
+            let has_level = alloc_node.sources.get(1 + v).is_some_and(|s| s.is_some());
+            if alloc.is_voice_sleeping(v, has_level, false) {
+                strict_mask |= 1u64 << v;
+            }
+            if alloc.is_voice_sleeping(v, has_level, true) {
+                post_mask |= 1u64 << v;
+            }
+        }
+        self.voice_sleep_masks[slot] = (strict_mask, post_mask);
+    }
+
+    #[inline]
+    fn refresh_voice_sleep_masks(&mut self) {
+        for slot in 0..self.voice_allocators.len() {
+            self.refresh_voice_sleep_mask_for(slot);
+        }
+    }
+
+    #[inline]
+    fn all_poly_voices_sleeping(&self) -> bool {
+        if self.voice_allocators.is_empty() {
+            return false;
+        }
+        for &alloc_idx in &self.voice_allocators {
+            let alloc_node = &self.nodes[alloc_idx];
+            let Kernel::VoiceAllocator(alloc) = &alloc_node.kernel else {
+                continue;
+            };
+            for v in 0..alloc.voices() {
+                let has_level = alloc_node.sources.get(1 + v).is_some_and(|s| s.is_some());
+                if !alloc.is_voice_sleeping(v, has_level, true) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub(super) fn can_use_idle_full_block(&self) -> bool {
+        if !self.idle_sleep
+            || !self.feedback_buses.is_empty()
+            || self.voice_allocators.is_empty()
+            || self.has_always_active_nodes
+            || !self.all_poly_voices_sleeping()
+        {
+            return false;
+        }
+        for &idx in &self.external_audio_inputs {
+            if self.demand_active[idx] {
+                return false;
+            }
+        }
+        for &idx in &self.autonomous_midi_producers {
+            if !self.demand_active[idx] {
+                continue;
+            }
+            match &self.nodes[idx].kernel {
+                Kernel::MidiArpeggiator(arp) => {
+                    if arp.next_deadline().is_some() || arp.has_active_sequence() {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        if let Some(out) = self.output_index
+            && out < self.node_output_silent.len()
+            && !self.node_output_silent[out]
+        {
+            return false;
+        }
+        if let Some(ref io) = self.io {
+            for &(node_idx, _, _) in io.outputs.iter().flatten() {
+                if node_idx < self.node_output_silent.len() && !self.node_output_silent[node_idx] {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     // Internal DSP span dispatcher carrying explicit input and block-relative MIDI offsets.
     #[inline]
     pub(super) fn next_sub_block_end(&self, position: usize, frames: usize) -> usize {
+        if self.can_use_idle_full_block() {
+            return frames;
+        }
         if self.modulation.has_active_routes() {
             position + self.modulation.sub_block_remaining()
         } else if self.has_modulated_nodes {

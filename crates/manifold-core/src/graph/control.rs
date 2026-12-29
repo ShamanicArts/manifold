@@ -1028,6 +1028,7 @@ impl ExecutionPlan {
             bus.reset();
         }
         self.node_sleeping.fill(false);
+        self.node_sleep_state.fill(SLEEP_AWAKE);
         self.node_scratch_zeroed.fill(false);
         self.node_cv_zero_state.fill(u32::MAX);
         self.demand_dirty.store(true, Ordering::Relaxed);
@@ -1406,11 +1407,13 @@ impl ExecutionPlan {
             &mut self.nodes,
             !self.feedback_buses.is_empty(),
         );
+        self.refresh_fast_dispatch_metadata();
         if !self.parallel_dag.rebuild_in_place(&self.nodes) {
             self.parallel_dag.fallback_sequential();
         }
         self.demand_active.fill(true);
         self.node_sleeping.fill(false);
+        self.node_sleep_state.fill(SLEEP_AWAKE);
         self.node_scratch_zeroed.fill(false);
         self.node_cv_zero_state.fill(0);
         self.demand_dirty.store(true, Ordering::Relaxed);

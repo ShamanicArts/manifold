@@ -586,6 +586,16 @@ impl CustomNode for AnalogFilterNode {
     fn parameter_target(&self, id: u32) -> Option<f32> {
         self.inner.target_parameter(id)
     }
+    fn input_port_demanded(&self, port: usize) -> bool {
+        if port == 1 {
+            self.inner.uses_fm_input() || (self.stereo_split_active && self.inner_r.uses_fm_input())
+        } else {
+            true
+        }
+    }
+    fn param_affects_demand(&self, id: u32) -> bool {
+        matches!(id, 6 | 7)
+    }
     fn latency_samples(&self) -> usize {
         self.oversample.latency_samples()
     }

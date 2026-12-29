@@ -176,6 +176,16 @@ impl CustomNode for WavetableOscNode {
     fn parameter_target(&self, id: u32) -> Option<f32> {
         self.inner.target_parameter(id)
     }
+    fn input_port_demanded(&self, port: usize) -> bool {
+        if port == 0 {
+            self.inner.uses_pm_input() || (self.stereo_split_active && self.inner_r.uses_pm_input())
+        } else {
+            true
+        }
+    }
+    fn param_affects_demand(&self, id: u32) -> bool {
+        matches!(id, 3 | 4 | 9)
+    }
     fn latency_samples(&self) -> usize {
         if self.stereo_split_active {
             self.inner
@@ -324,6 +334,16 @@ impl CustomNode for FmOperatorNode {
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
         self.0.target_parameter(id)
+    }
+    fn input_port_demanded(&self, port: usize) -> bool {
+        if port == 0 {
+            self.0.uses_pm_input()
+        } else {
+            true
+        }
+    }
+    fn param_affects_demand(&self, id: u32) -> bool {
+        id == 7
     }
     fn reset(&mut self) {
         self.0.reset();
