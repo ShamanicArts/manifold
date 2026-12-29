@@ -978,7 +978,7 @@ mod parallel;
 mod param_offsets;
 pub(crate) use output_pdc::OutputPdc;
 
-use modulation::{CompiledModTarget, ModulationTable};
+use modulation::{CompiledModTarget, ModCommandOutcome, ModulationTable};
 pub use modulation::{
     MAX_MOD_ROUTES, MAX_MOD_SOURCE_LANES, MAX_MOD_SOURCES, MAX_MOD_TARGETS, MOD_FLAG_ACTIVE,
     MOD_FLAG_BIPOLAR, MOD_FLAG_BYPASS, MOD_FLAG_HAS_AUX, MOD_FLAG_STEREO, ModReduction,
@@ -1459,13 +1459,45 @@ impl ExecutionPlan {
     /// Set or update an additive modulation route (`0..MAX_MOD_ROUTES`) without allocation.
     /// Restores the target's base parameter value automatically when its last route is removed/bypassed.
     pub fn set_mod_route(&mut self, spec: &ModRouteSpec) -> bool {
-        let ok = self.modulation.set_route(spec, &mut self.nodes);
-        if ok {
-            self.param_offsets
-                .reapply_direct(&mut self.nodes, &self.modulation);
-            self.demand_dirty.store(true, Ordering::Relaxed);
+        match self.modulation.set_route(spec, &mut self.nodes) {
+            ModCommandOutcome::Rejected => false,
+            ModCommandOutcome::DepthOnly => true,
+            ModCommandOutcome::TopologyChanged => {
+                self.param_offsets
+                    .reapply_direct(&mut self.nodes, &self.modulation);
+                self.demand_dirty.store(true, Ordering::Relaxed);
+                true
+            }
         }
-        ok
+    }
+
+    /// O(1) fast depth update for an already-installed active modulation route slot.
+    /// Avoids node scans, target rebuilds, `param_offsets.reapply_direct`, and `demand_dirty`.
+    #[inline]
+    pub(crate) fn set_mod_route_amount_fast(
+        &mut self,
+        slot: usize,
+        base_cmd: &[f32; 12],
+        depth: f32,
+    ) -> bool {
+        let src_f = base_cmd[2].round();
+        let dst_node_f = base_cmd[3].round();
+        let dst_param_f = base_cmd[4].round();
+        if src_f < 0.0 || dst_node_f < 1.0 || dst_param_f < 0.0 {
+            return false;
+        }
+        self.modulation.set_route_amount_fast(
+            slot,
+            src_f as usize,
+            dst_node_f as u64,
+            dst_param_f as u32,
+            depth,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_demand_dirty(&self) -> bool {
+        self.demand_dirty.load(Ordering::Relaxed)
     }
 
     /// Remove a modulation route slot and restore its target's base value if no routes remain.

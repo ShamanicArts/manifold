@@ -456,6 +456,19 @@ pub(super) struct ModulationTable {
     pub(super) telemetry_active: bool,
 }
 
+/// Outcome of a modulation command or route update, distinguishing O(1) in-place
+/// scalar updates from topology changes that require target/demand recomputation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModCommandOutcome {
+    Rejected,
+    /// Only scalar route modulation parameters (`amount`/`power`/`aux_amount`) changed on
+    /// an already-active route with identical topology & bounds. Zero node scan, zero rebuild,
+    /// zero `param_offsets.reapply_direct`, zero `demand_dirty`.
+    DepthOnly,
+    /// Route or source topology changed (requires `param_offsets.reapply_direct` + `demand_dirty`).
+    TopologyChanged,
+}
+
 impl ModulationTable {
     pub(super) fn new(nodes: &[CompiledNode], sub_block_size: usize) -> Self {
         let sub_block_size = sub_block_size.max(1);
@@ -717,7 +730,15 @@ impl ModulationTable {
 
     /// Install or update a modulation route slot (`0..MAX_MOD_ROUTES`) and restore any
     /// target whose last route was removed/bypassed. Zero RT allocations.
-    pub(super) fn set_route(&mut self, spec: &ModRouteSpec, nodes: &mut [CompiledNode]) -> bool {
+    ///
+    /// When the slot is already active, non-bypassed, and retains identical topology,
+    /// polarity, scaling, bounds, and auxiliary source, this updates `(amount, power, aux_amount)`
+    /// in place in O(1) without scanning `nodes` or rebuilding active route/target tables.
+    pub(super) fn set_route(
+        &mut self,
+        spec: &ModRouteSpec,
+        nodes: &mut [CompiledNode],
+    ) -> ModCommandOutcome {
         if spec.slot >= MAX_MOD_ROUTES
             || spec.src_slot >= MAX_MOD_SOURCES
             || !spec.amount.is_finite()
@@ -726,25 +747,50 @@ impl ModulationTable {
             || !spec.max.is_finite()
             || !spec.aux_amount.is_finite()
         {
-            return false;
+            return ModCommandOutcome::Rejected;
         }
         if let Some(aux) = spec.aux_src_slot
             && aux >= MAX_MOD_SOURCES
         {
-            return false;
+            return ModCommandOutcome::Rejected;
+        }
+        let lo = spec.min.min(spec.max);
+        let hi = spec.min.max(spec.max);
+        let existing = &mut self.routes[spec.slot];
+        let t_idx = existing.target_idx as usize;
+        if existing.active
+            && !existing.bypass
+            && spec.active
+            && !spec.bypass
+            && existing.dst_node_id == spec.dst_node
+            && existing.dst_param == spec.dst_param
+            && existing.src_slot == spec.src_slot
+            && existing.bipolar == spec.bipolar
+            && existing.stereo == spec.stereo
+            && existing.scale == spec.scale
+            && existing.min.to_bits() == lo.to_bits()
+            && existing.max.to_bits() == hi.to_bits()
+            && existing.aux_src_slot == spec.aux_src_slot
+            && t_idx < self.target_count
+            && self.targets[t_idx].dst_node_id == spec.dst_node
+            && self.targets[t_idx].dst_param == spec.dst_param
+        {
+            existing.amount = spec.amount.clamp(-4.0, 4.0);
+            existing.power = spec.power.clamp(-4.0, 4.0);
+            existing.aux_amount = spec.aux_amount.clamp(-4.0, 4.0);
+            self.needs_apply = true;
+            return ModCommandOutcome::DepthOnly;
         }
         let Some(dst_idx) = nodes.iter().position(|n| n.id == spec.dst_node) else {
-            return false;
+            return ModCommandOutcome::Rejected;
         };
         if nodes[dst_idx]
             .kernel
             .target_parameter(spec.dst_param)
             .is_none()
         {
-            return false;
+            return ModCommandOutcome::Rejected;
         }
-        let lo = spec.min.min(spec.max);
-        let hi = spec.min.max(spec.max);
         let dst_param_slot = nodes[dst_idx].parameter_port_slot(spec.dst_param);
         self.routes[spec.slot] = CompiledModRoute {
             active: spec.active,
@@ -766,7 +812,42 @@ impl ModulationTable {
             target_idx: 0,
         };
         self.rebuild_active_lists_and_restore(nodes);
-        true
+        ModCommandOutcome::TopologyChanged
+    }
+
+    /// O(1) fast depth update for an already-installed active route slot (used by `MorphBank`
+    /// to avoid per-block `O(R * N)` node scans, target rebuilds, and demand recomputes).
+    /// Returns `false` if the slot is not active or its `(src_slot, dst_node, dst_param)`
+    /// metadata does not match, signaling the caller to fall back to full `MOD_SET_ROUTE`.
+    #[inline]
+    pub(super) fn set_route_amount_fast(
+        &mut self,
+        slot: usize,
+        src_slot: usize,
+        dst_node: NodeId,
+        dst_param: u32,
+        amount: f32,
+    ) -> bool {
+        if slot >= MAX_MOD_ROUTES || !amount.is_finite() {
+            return false;
+        }
+        let existing = &mut self.routes[slot];
+        let t_idx = existing.target_idx as usize;
+        if existing.active
+            && !existing.bypass
+            && existing.src_slot == src_slot
+            && existing.dst_node_id == dst_node
+            && existing.dst_param == dst_param
+            && t_idx < self.target_count
+            && self.targets[t_idx].dst_node_id == dst_node
+            && self.targets[t_idx].dst_param == dst_param
+        {
+            existing.amount = amount.clamp(-4.0, 4.0);
+            self.needs_apply = true;
+            true
+        } else {
+            false
+        }
     }
 
     pub(super) fn remove_route(&mut self, slot: usize, nodes: &mut [CompiledNode]) -> bool {
@@ -791,19 +872,19 @@ impl ModulationTable {
         opcode: u32,
         args: &[f32],
         nodes: &mut [CompiledNode],
-    ) -> bool {
+    ) -> ModCommandOutcome {
         match opcode {
             graph_cmd::MOD_REGISTER_SOURCE => {
                 // [slot, reduction, bipolar, node0, port0, ...]
                 if args.len() < 5 || !(args.len() - 3).is_multiple_of(2) {
-                    return false;
+                    return ModCommandOutcome::Rejected;
                 }
                 if !args.iter().all(|v| v.is_finite()) {
-                    return false;
+                    return ModCommandOutcome::Rejected;
                 }
                 let slot_i = args[0].round() as isize;
                 if !(0..MAX_MOD_SOURCES as isize).contains(&slot_i) {
-                    return false;
+                    return ModCommandOutcome::Rejected;
                 }
                 let slot = slot_i as usize;
                 let reduction = ModReduction::from_u32(args[1].round().max(0.0) as u32);
@@ -814,22 +895,22 @@ impl ModulationTable {
                     let node_id = args[3 + i * 2].round();
                     let port = args[4 + i * 2].round();
                     if node_id < 1.0 || port < 0.0 {
-                        return false;
+                        return ModCommandOutcome::Rejected;
                     }
                     let node_id_u64 = node_id as u64;
                     let port_usize = port as usize;
                     let Some(idx) = nodes.iter().position(|n| n.id == node_id_u64) else {
-                        return false;
+                        return ModCommandOutcome::Rejected;
                     };
                     if port_usize >= self.cv_port_counts[idx] {
-                        return false;
+                        return ModCommandOutcome::Rejected;
                     }
                     *lane = (idx, port_usize);
                 }
                 if reduction == ModReduction::Newest
                     && !single_allocator(nodes, &compiled_lanes[..pair_count])
                 {
-                    return false;
+                    return ModCommandOutcome::Rejected;
                 }
                 self.sources[slot] = CompiledModSource {
                     newest_lane: None,
@@ -840,12 +921,12 @@ impl ModulationTable {
                     lanes: compiled_lanes,
                 };
                 self.recompute_source_slot_count();
-                true
+                ModCommandOutcome::TopologyChanged
             }
             graph_cmd::MOD_SET_ROUTE => {
                 // [slot, flags, src_slot, dst_node, dst_param, amount, power, scale, min, max, aux_src_slot, aux_amount]
                 if args.len() < 10 || !args.iter().all(|v| v.is_finite()) {
-                    return false;
+                    return ModCommandOutcome::Rejected;
                 }
                 let slot_i = args[0].round() as isize;
                 let src_i = args[2].round() as isize;
@@ -856,14 +937,14 @@ impl ModulationTable {
                     || dst_node_f < 1.0
                     || dst_param_f < 0.0
                 {
-                    return false;
+                    return ModCommandOutcome::Rejected;
                 }
                 let flags = args[1].round().max(0.0) as u32;
                 let has_aux = (flags & MOD_FLAG_HAS_AUX) != 0 && args.len() >= 11;
                 let aux_src_slot = if has_aux {
                     let aux_i = args[10].round() as isize;
                     if !(0..MAX_MOD_SOURCES as isize).contains(&aux_i) {
-                        return false;
+                        return ModCommandOutcome::Rejected;
                     }
                     Some(aux_i as usize)
                 } else {
@@ -895,30 +976,34 @@ impl ModulationTable {
             }
             graph_cmd::MOD_REMOVE_ROUTE => {
                 if args.is_empty() || !args[0].is_finite() {
-                    return false;
+                    return ModCommandOutcome::Rejected;
                 }
                 let slot_i = args[0].round() as isize;
                 if !(0..MAX_MOD_ROUTES as isize).contains(&slot_i) {
-                    return false;
+                    return ModCommandOutcome::Rejected;
                 }
-                self.remove_route(slot_i as usize, nodes)
+                if self.remove_route(slot_i as usize, nodes) {
+                    ModCommandOutcome::TopologyChanged
+                } else {
+                    ModCommandOutcome::Rejected
+                }
             }
             graph_cmd::MOD_CLEAR_ROUTES => {
                 self.clear_routes(nodes);
-                true
+                ModCommandOutcome::TopologyChanged
             }
             graph_cmd::MOD_CLEAR_SOURCES => {
                 self.clear_sources();
-                true
+                ModCommandOutcome::TopologyChanged
             }
             graph_cmd::MOD_SET_TELEMETRY_ACTIVE => {
                 if args.is_empty() || !args[0].is_finite() {
-                    return false;
+                    return ModCommandOutcome::Rejected;
                 }
                 self.telemetry_active = args[0] >= 0.5;
-                true
+                ModCommandOutcome::TopologyChanged
             }
-            _ => false,
+            _ => ModCommandOutcome::Rejected,
         }
     }
 

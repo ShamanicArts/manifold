@@ -364,36 +364,54 @@ impl Mseg {
             self.points[self.loop_end_idx.min(self.point_count.saturating_sub(1))].time as f64;
 
         // Check whether gate stays constant across the entire block (true for >99% of blocks).
+        // Written with plain index loops (no Range slice expressions) so `manifold-blood`
+        // lowers `Mseg` directly into the Blood DSP subset.
+        let n = out.len();
         let gate_steady = match gate {
             None => self.prev_gate <= 0.5,
             Some(buf) => {
                 let want_high = self.prev_gate > 0.5;
-                buf[..out.len()].iter().all(|&g| (g > 0.5) == want_high)
+                let mut steady = true;
+                let mut k = 0usize;
+                while k < n {
+                    if (buf[k] > 0.5) != want_high {
+                        steady = false;
+                        break;
+                    }
+                    k += 1;
+                }
+                steady
             }
         };
 
         if gate_steady {
             if let Some(buf) = gate {
-                self.prev_gate = buf[out.len() - 1];
+                self.prev_gate = buf[n - 1];
             }
             if self.mode < 2 {
-                match self.stage {
-                    Stage::Idle if self.smoothed.abs() <= 1e-7 => {
-                        self.smoothed = 0.0;
-                        out.fill(if self.bipolar { -1.0 } else { 0.0 });
-                        return;
+                if self.stage == Stage::Idle && self.smoothed.abs() <= 1e-7 {
+                    self.smoothed = 0.0;
+                    let v = if self.bipolar { -1.0f32 } else { 0.0f32 };
+                    let mut k = 0usize;
+                    while k < n {
+                        out[k] = v;
+                        k += 1;
                     }
-                    Stage::Sustaining if (self.smoothed - sustain_val).abs() <= 1e-7 => {
-                        self.smoothed = sustain_val;
-                        let v = if self.bipolar {
-                            (sustain_val * 2.0 - 1.0) as f32
-                        } else {
-                            sustain_val as f32
-                        };
-                        out.fill(v);
-                        return;
+                    return;
+                }
+                if self.stage == Stage::Sustaining && (self.smoothed - sustain_val).abs() <= 1e-7 {
+                    self.smoothed = sustain_val;
+                    let v = if self.bipolar {
+                        (sustain_val * 2.0 - 1.0) as f32
+                    } else {
+                        sustain_val as f32
+                    };
+                    let mut k = 0usize;
+                    while k < n {
+                        out[k] = v;
+                        k += 1;
                     }
-                    _ => {}
+                    return;
                 }
             }
             // Fast 8-sample piecewise-chord evaluation for steady looping LFOs (mode 2)
@@ -402,10 +420,9 @@ impl Mseg {
                 && self.point_count >= 2
                 && inc >= 0.0
                 && self.phase >= 0.0
-                && self.phase + inc * (out.len() as f64) < 1.0
+                && self.phase + inc * (n as f64) < 1.0
             {
                 let mut i = 0usize;
-                let n = out.len();
                 let last_pt = self.point_count - 1;
                 let first_t = self.points[0].time as f64;
                 let last_t = self.points[last_pt].time as f64;
@@ -429,26 +446,32 @@ impl Mseg {
                             let mut raw = v0;
                             if smooth_coeff >= 1.0 {
                                 if self.bipolar {
-                                    for slot in &mut out[i..i + chunk] {
-                                        *slot = (raw * 2.0 - 1.0) as f32;
+                                    let mut k = 0usize;
+                                    while k < chunk {
+                                        out[i + k] = (raw * 2.0 - 1.0) as f32;
                                         raw += dv;
+                                        k += 1;
                                     }
                                 } else {
-                                    for slot in &mut out[i..i + chunk] {
-                                        *slot = raw as f32;
+                                    let mut k = 0usize;
+                                    while k < chunk {
+                                        out[i + k] = raw as f32;
                                         raw += dv;
+                                        k += 1;
                                     }
                                 }
                                 self.smoothed = v0 + dv * ((chunk - 1) as f64);
                             } else {
-                                for slot in &mut out[i..i + chunk] {
+                                let mut k = 0usize;
+                                while k < chunk {
                                     self.smoothed += smooth_coeff * (raw - self.smoothed);
-                                    *slot = if self.bipolar {
+                                    out[i + k] = if self.bipolar {
                                         (self.smoothed * 2.0 - 1.0) as f32
                                     } else {
                                         self.smoothed as f32
                                     };
                                     raw += dv;
+                                    k += 1;
                                 }
                             }
                             self.phase = p_end;

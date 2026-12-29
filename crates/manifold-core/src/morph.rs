@@ -378,6 +378,11 @@ pub struct MorphBank {
     smoothed_x: f32,
     smoothed_y: f32,
     initialized: bool,
+    settled: bool,
+    last_eval_sx: f32,
+    last_eval_sy: f32,
+    last_eval_tier: QualityTier,
+    last_eval_use_prewarm: bool,
     voronoi_field: VoronoiField,
     voronoi_site_ids: Vec<String>,
     voronoi_snapshots: Vec<MorphSnapshot>,
@@ -418,6 +423,11 @@ impl MorphBank {
             smoothed_x: 0.0,
             smoothed_y: 0.0,
             initialized: false,
+            settled: false,
+            last_eval_sx: f32::NAN,
+            last_eval_sy: f32::NAN,
+            last_eval_tier: QualityTier::Studio,
+            last_eval_use_prewarm: false,
             voronoi_field,
             voronoi_site_ids,
             voronoi_snapshots,
@@ -641,6 +651,7 @@ impl MorphBank {
     }
 
     pub fn params_mut(&mut self) -> &mut [MorphParamEntry] {
+        self.settled = false;
         &mut self.params
     }
 
@@ -660,6 +671,7 @@ impl MorphBank {
     #[inline]
     pub fn set_prewarm_enabled(&mut self, enabled: bool) {
         self.prewarm_enabled = enabled;
+        self.settled = false;
     }
 
     /// Number of active morph corners/sites (`2` for 1D, `4` for 2D, `1..=16` for Voronoi).
@@ -698,6 +710,7 @@ impl MorphBank {
     #[inline]
     pub fn set_quality_tier_override(&mut self, tier: Option<QualityTier>) {
         self.quality_tier_override = tier;
+        self.settled = false;
     }
 
     #[inline]
@@ -711,6 +724,7 @@ impl MorphBank {
     pub fn set_smoothing_ms(&mut self, ms: f32) {
         if ms.is_finite() {
             self.smoothing_ms = ms.max(0.0);
+            self.settled = false;
         }
     }
 
@@ -732,6 +746,9 @@ impl MorphBank {
                 matched = true;
             }
         }
+        if matched {
+            self.settled = false;
+        }
         matched
     }
 
@@ -747,6 +764,9 @@ impl MorphBank {
                 matched = true;
             }
         }
+        if matched {
+            self.settled = false;
+        }
         matched
     }
 
@@ -760,6 +780,7 @@ impl MorphBank {
             }
             entry.locked = next;
         }
+        self.settled = false;
     }
 
     /// Apply a flat bitmask of protected parameter entry indices (LSB-first `u32` words). Zero allocations.
@@ -772,6 +793,7 @@ impl MorphBank {
             }
             entry.protected = next;
         }
+        self.settled = false;
     }
 
     /// Clear `locked` and/or `protected` flags across all entries. Zero allocations.
@@ -788,6 +810,7 @@ impl MorphBank {
                 entry.last_applied = f32::NAN;
             }
         }
+        self.settled = false;
     }
 
     /// Build a copyable telemetry snapshot for UI canvases / native editor snapshots.
@@ -887,6 +910,7 @@ impl MorphBank {
         if self.smoothing_ms <= 0.0 {
             self.site_weights = target;
         }
+        self.settled = false;
         true
     }
 
@@ -922,10 +946,12 @@ impl MorphBank {
                 entry.fade_out_start = current_val;
             }
         }
+        self.settled = false;
     }
 
     /// Carry smoothing state, locks, pre-warm state, and per-site weights across an off-audio recompile.
     pub fn carry_state_from(&mut self, previous: &Self) {
+        self.settled = false;
         self.smoothing_ms = previous.smoothing_ms;
         self.prewarm_enabled = previous.prewarm_enabled;
         self.smoothed_x = previous.smoothed_x;
@@ -1005,6 +1031,9 @@ impl MorphBank {
         self.smoothed_x = 0.0;
         self.smoothed_y = 0.0;
         self.initialized = false;
+        self.settled = false;
+        self.last_eval_sx = f32::NAN;
+        self.last_eval_sy = f32::NAN;
         for entry in &mut self.params {
             entry.latched_corner = 0;
             entry.latched_value = f32::NAN;
@@ -1081,6 +1110,23 @@ impl MorphBank {
         let force_apply = !self.initialized;
         self.initialized = true;
         let use_prewarm = self.prewarm_enabled && !snap;
+        let tier = self
+            .quality_tier_override
+            .unwrap_or_else(|| plan.effective_quality_tier());
+
+        // O(1) stationary fast-path: once cursor, site weights, and pre-warm stages have
+        // converged and `(sx, sy, tier, use_prewarm)` are unchanged, skip Voronoi math,
+        // parameter interpolation, and route scans completely.
+        if !force_apply
+            && !snap
+            && self.settled
+            && sx.to_bits() == self.last_eval_sx.to_bits()
+            && sy.to_bits() == self.last_eval_sy.to_bits()
+            && tier == self.last_eval_tier
+            && use_prewarm == self.last_eval_use_prewarm
+        {
+            return true;
+        }
 
         if self.mode == MorphMode::Voronoi {
             return self.evaluate_and_apply_voronoi(
@@ -1091,15 +1137,13 @@ impl MorphBank {
                 snap,
                 use_prewarm,
                 force_apply,
+                tier,
                 plan,
                 current_parameter_values.as_deref_mut(),
             );
         }
 
         let two_d = self.mode == MorphMode::TwoD;
-        let tier = self
-            .quality_tier_override
-            .unwrap_or_else(|| plan.effective_quality_tier());
         let corner_w = corner_weights_for_mode(self.mode, sx, sy);
         self.raw_weights = corner_w;
         self.target_weights = corner_w;
@@ -1107,6 +1151,7 @@ impl MorphBank {
 
         // Pass 1: evaluate continuous parameters first so every linked gate's
         // `prewarm_stage` is up to date before discrete switches check silent pre-selection.
+        let mut all_prewarm_settled = true;
         for idx in 0..self.params.len() {
             if self.params[idx].is_discrete || self.params[idx].is_skipped() {
                 continue;
@@ -1128,6 +1173,12 @@ impl MorphBank {
             };
 
             let value = apply_prewarm_stage(entry, raw_value, dt_s, use_prewarm, tier);
+            if !matches!(
+                entry.prewarm_stage,
+                PREWARM_STAGE_SLEEPING | PREWARM_STAGE_ACTIVE
+            ) {
+                all_prewarm_settled = false;
+            }
             if (force_apply || value.to_bits() != entry.last_applied.to_bits())
                 && plan.set_parameter(entry.node, entry.local_id, value)
             {
@@ -1209,14 +1260,27 @@ impl MorphBank {
                 sy,
             )
             .clamp(-4.0, 4.0);
-            if force_apply || depth.to_bits() != route.last_applied_depth.to_bits() {
-                let mut cmd = route.base_cmd;
-                cmd[5] = depth;
-                if plan.apply_node_command(0, graph_cmd::MOD_SET_ROUTE, &cmd) {
+            if force_apply || route_depth_changed(depth, route.last_applied_depth) {
+                let applied = if !force_apply
+                    && plan.set_mod_route_amount_fast(route.route_slot, &route.base_cmd, depth)
+                {
+                    true
+                } else {
+                    let mut cmd = route.base_cmd;
+                    cmd[5] = depth;
+                    plan.apply_node_command(0, graph_cmd::MOD_SET_ROUTE, &cmd)
+                };
+                if applied {
                     route.last_applied_depth = depth;
                 }
             }
         }
+
+        self.last_eval_sx = sx;
+        self.last_eval_sy = sy;
+        self.last_eval_tier = tier;
+        self.last_eval_use_prewarm = use_prewarm;
+        self.settled = all_prewarm_settled;
 
         true
     }
@@ -1231,6 +1295,7 @@ impl MorphBank {
         snap: bool,
         use_prewarm: bool,
         force_apply: bool,
+        tier: QualityTier,
         plan: &mut ExecutionPlan,
         mut current_parameter_values: Option<&mut [f32]>,
     ) -> bool {
@@ -1239,24 +1304,26 @@ impl MorphBank {
             return false;
         }
 
-        let tier = self
-            .quality_tier_override
-            .unwrap_or_else(|| plan.effective_quality_tier());
         let raw = self.voronoi_field.evaluate_raw(sx, sy);
         let target = apply_quality_pruning(raw, self.voronoi_field.coords(), sx, sy, tier);
         self.raw_weights = raw;
         self.target_weights = target;
 
+        let all_weights_converged;
         if snap || self.smoothing_ms <= 0.0 || self.site_weights.count != site_count {
             self.site_weights = target;
+            all_weights_converged = true;
         } else {
             let mut sum = 0.0f64;
+            let mut converged = true;
             for i in 0..site_count {
                 let tw = target.weights[i];
                 let mut sw = self.site_weights.weights[i];
                 sw += (tw - sw) * alpha;
                 if (tw - sw).abs() < CONVERGE_EPSILON {
                     sw = tw;
+                } else {
+                    converged = false;
                 }
                 if sw < 0.0 {
                     sw = 0.0;
@@ -1264,41 +1331,47 @@ impl MorphBank {
                 self.site_weights.weights[i] = sw;
                 sum += f64::from(sw);
             }
-            for w in self
-                .site_weights
-                .weights
-                .iter_mut()
-                .take(MAX_VORONOI_SITES)
-                .skip(site_count)
-            {
-                *w = 0.0;
-            }
-            let mut active_mask: u16 = 0;
-            let mut pruned_mask: u16 = 0;
-            if sum > 1.0e-12 {
-                let inv_sum = 1.0 / sum;
-                for i in 0..site_count {
-                    let w = if self.site_weights.weights[i] > 0.0 {
-                        (f64::from(self.site_weights.weights[i]) * inv_sum) as f32
-                    } else {
-                        0.0
-                    };
-                    self.site_weights.weights[i] = w;
-                    if w > 0.0 {
-                        active_mask |= 1u16 << i;
-                    } else if raw.weights[i] > 0.0 {
-                        pruned_mask |= 1u16 << i;
+            all_weights_converged = converged;
+            if converged {
+                self.site_weights = target;
+            } else {
+                for w in self
+                    .site_weights
+                    .weights
+                    .iter_mut()
+                    .take(MAX_VORONOI_SITES)
+                    .skip(site_count)
+                {
+                    *w = 0.0;
+                }
+                let mut active_mask: u16 = 0;
+                let mut pruned_mask: u16 = 0;
+                if sum > 1.0e-12 {
+                    let inv_sum = 1.0 / sum;
+                    for i in 0..site_count {
+                        let w = if self.site_weights.weights[i] > 0.0 {
+                            (f64::from(self.site_weights.weights[i]) * inv_sum) as f32
+                        } else {
+                            0.0
+                        };
+                        self.site_weights.weights[i] = w;
+                        if w > 0.0 {
+                            active_mask |= 1u16 << i;
+                        } else if raw.weights[i] > 0.0 {
+                            pruned_mask |= 1u16 << i;
+                        }
                     }
                 }
+                self.site_weights.count = site_count;
+                self.site_weights.active_mask = active_mask;
+                self.site_weights.pruned_mask = pruned_mask;
             }
-            self.site_weights.count = site_count;
-            self.site_weights.active_mask = active_mask;
-            self.site_weights.pruned_mask = pruned_mask;
         }
 
         let weights = self.site_weights.weights;
 
         // Pass 1: continuous parameters (updating pre-warm stages first).
+        let mut all_prewarm_settled = true;
         for idx in 0..self.params.len() {
             if self.params[idx].is_discrete || self.params[idx].is_skipped() {
                 continue;
@@ -1334,6 +1407,12 @@ impl MorphBank {
             };
 
             let value = apply_prewarm_stage(entry, raw_value, dt_s, use_prewarm, tier);
+            if !matches!(
+                entry.prewarm_stage,
+                PREWARM_STAGE_SLEEPING | PREWARM_STAGE_ACTIVE
+            ) {
+                all_prewarm_settled = false;
+            }
             if (force_apply || value.to_bits() != entry.last_applied.to_bits())
                 && plan.set_parameter(entry.node, entry.local_id, value)
             {
@@ -1385,17 +1464,41 @@ impl MorphBank {
                 }
             }
             let depth = (acc as f32).clamp(-4.0, 4.0);
-            if force_apply || depth.to_bits() != route.last_applied_depth.to_bits() {
-                let mut cmd = route.base_cmd;
-                cmd[5] = depth;
-                if plan.apply_node_command(0, graph_cmd::MOD_SET_ROUTE, &cmd) {
+            if force_apply || route_depth_changed(depth, route.last_applied_depth) {
+                let applied = if !force_apply
+                    && plan.set_mod_route_amount_fast(route.route_slot, &route.base_cmd, depth)
+                {
+                    true
+                } else {
+                    let mut cmd = route.base_cmd;
+                    cmd[5] = depth;
+                    plan.apply_node_command(0, graph_cmd::MOD_SET_ROUTE, &cmd)
+                };
+                if applied {
                     route.last_applied_depth = depth;
                 }
             }
         }
 
+        self.last_eval_sx = sx;
+        self.last_eval_sy = sy;
+        self.last_eval_tier = tier;
+        self.last_eval_use_prewarm = use_prewarm;
+        self.settled = all_prewarm_settled && all_weights_converged;
+
         true
     }
+}
+
+/// Ignore sub-0.0001 modulation-depth jitter during continuous morph smoothing unless
+/// crossing exact zero (so routes cleanly settle to zero and wake immediately).
+const MORPH_ROUTE_DEPTH_EPSILON: f32 = 1.0e-4;
+
+#[inline]
+fn route_depth_changed(depth: f32, last_applied: f32) -> bool {
+    !last_applied.is_finite()
+        || (depth == 0.0) != (last_applied == 0.0)
+        || (depth - last_applied).abs() > MORPH_ROUTE_DEPTH_EPSILON
 }
 
 /// C² quintic smoothstep `u^3 * (u * (6u - 15) + 10)` on `[0, 1]`.
@@ -2214,6 +2317,203 @@ mod tests {
         assert!(
             (mid_hz - 1000.0).abs() < 10.0,
             "MORPH_PARAM_FLAG_LOG midpoint between 100 and 10000 must be ~1000 Hz (got {mid_hz})"
+        );
+    }
+
+    #[test]
+    fn morph_mod_route_depth_fast_path_updates_targets_and_avoids_demand_recompute() {
+        use crate::graph::{
+            Connection, GraphDescription, ModReduction, ModSourceSpec, NodeKind, NodeSpec,
+        };
+        use manifold_node::resource;
+
+        // Build a graph with 2 morph axes, 1 constant mod source (`1.0`), and 128 target
+        // `ControlValue` nodes whose values are modulated via morphed mod routes.
+        let mut nodes = vec![
+            NodeSpec {
+                id: 1,
+                kind: NodeKind::ControlValue { value: 0.0 }, // morphX
+            },
+            NodeSpec {
+                id: 2,
+                kind: NodeKind::ControlValue { value: 0.5 }, // morphY
+            },
+            NodeSpec {
+                id: 3,
+                kind: NodeKind::ControlValue { value: 1.0 }, // mod src = 1.0
+            },
+            NodeSpec {
+                id: 4,
+                kind: NodeKind::InputRaw,
+            },
+            NodeSpec {
+                id: 5,
+                kind: NodeKind::Gain { gain: 1.0 },
+            },
+            NodeSpec {
+                id: 999,
+                kind: NodeKind::Output,
+            },
+        ];
+        let route_count = 128usize;
+        for i in 0..route_count {
+            nodes.push(NodeSpec {
+                id: 100 + i as u64,
+                kind: NodeKind::ControlValue { value: 0.0 },
+            });
+        }
+        let desc = GraphDescription {
+            nodes,
+            connections: vec![
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 5,
+                    output_port: 0,
+                    to: 999,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = desc.compile(48_000.0, 128).expect("compile graph");
+        plan.set_idle_sleep(true);
+        plan.set_mod_telemetry_active(true);
+        assert!(plan.register_mod_source(&ModSourceSpec {
+            slot: 0,
+            lanes: vec![(3, 0)],
+            reduction: ModReduction::First,
+            bipolar: false,
+        }));
+
+        // Build Voronoi MORPH_BANK with 2 sites at (0, 0.5) and (1, 0.5) and 128 morphed mod routes.
+        let meta: [f32; MORPH_BANK_META_LEN] = [
+            2.0,                // Voronoi
+            2.0,                // 2 sites
+            0.0,                // 0 params
+            route_count as f32, // 128 mod routes
+            0.0,                // instant cursor
+            0.0,                // prewarm off
+            1.0,
+            0.0,
+            0.0,
+            1.0, // X axis = node 1
+            2.0,
+            0.0,
+            0.0,
+            1.0, // Y axis = node 2
+        ];
+        let mut data: Vec<f32> = vec![0.0, 0.5, 1.0, 0.5];
+        for i in 0..route_count {
+            let dst_node = (100 + i) as f32;
+            let site0_depth = 0.0;
+            let site1_depth = 0.25 + (i as f32) * 0.005;
+            data.push(i as f32); // route_slot
+            data.extend_from_slice(&[
+                i as f32,
+                MOD_FLAG_ACTIVE as f32,
+                0.0,      // src_slot
+                dst_node, // dst_node
+                0.0,      // dst_param
+                0.0,      // initial depth
+                0.0,      // power
+                0.0,      // linear scale
+                0.0,      // min
+                1.0,      // max
+                0.0,      // aux_src
+                0.0,      // aux_amt
+            ]);
+            data.push(site0_depth);
+            data.push(site1_depth);
+        }
+        assert!(plan.load_node_resource(0, 0, resource::MORPH_BANK, &meta, &data));
+
+        let in_l = [0.0f32; 128];
+        let in_r = [0.0f32; 128];
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+
+        // Block 1 initializes all 128 routes at x = 0.0 -> all depths 0.0.
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        assert!(!plan.is_demand_dirty());
+        assert!((plan.mod_target_effective(100, 0).unwrap().0 - 0.0).abs() < 1e-4);
+        assert!((plan.mod_target_effective(227, 0).unwrap().0 - 0.0).abs() < 1e-4);
+
+        // Direct depth-only MOD_SET_ROUTE via apply_node_command must take O(1) DepthOnly
+        // path without marking demand dirty.
+        let depth_only_cmd = [
+            0.0,
+            MOD_FLAG_ACTIVE as f32,
+            0.0,
+            100.0,
+            0.0,
+            0.5,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+        ];
+        assert!(plan.apply_node_command(0, graph_cmd::MOD_SET_ROUTE, &depth_only_cmd));
+        assert!(
+            !plan.is_demand_dirty(),
+            "depth-only MOD_SET_ROUTE must not mark demand_dirty"
+        );
+
+        // Changing topology flags (bypass) must still take the TopologyChanged path.
+        let mut bypass_cmd = depth_only_cmd;
+        bypass_cmd[1] = (MOD_FLAG_ACTIVE | crate::graph::MOD_FLAG_BYPASS) as f32;
+        assert!(plan.apply_node_command(0, graph_cmd::MOD_SET_ROUTE, &bypass_cmd));
+        assert!(
+            plan.is_demand_dirty(),
+            "bypass toggle on MOD_SET_ROUTE must mark demand_dirty"
+        );
+        // Restore active route 0 before sweep.
+        assert!(plan.apply_node_command(0, graph_cmd::MOD_SET_ROUTE, &depth_only_cmd));
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        assert!(!plan.is_demand_dirty());
+
+        // Sweep x across 16 positions: every route takes the O(1) fast depth update path
+        // without re-dirtying demand, and targets accurately track interpolated depths.
+        for step in 1..=16 {
+            let x = step as f32 / 16.0;
+            assert!(plan.set_parameter(1, 0, x));
+            plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+            assert!(!plan.is_demand_dirty());
+        }
+        // At x = 1.0, site 1 has weight 1.0 -> node 100 depth = 0.25, node 227 depth = 0.25 + 127*0.005 = 0.885.
+        assert!(
+            (plan.mod_target_effective(100, 0).unwrap().0 - 0.25).abs() < 1e-3,
+            "node 100 effective value should track fast depth update to 0.25, got {:?}",
+            plan.mod_target_effective(100, 0)
+        );
+        assert!(
+            (plan.mod_target_effective(227, 0).unwrap().0 - 0.885).abs() < 1e-3,
+            "node 227 effective value should track fast depth update to 0.885, got {:?}",
+            plan.mod_target_effective(227, 0)
+        );
+
+        // Stationary cursor must stay settled and accurate, and waking on a subsequent move
+        // back to x = 0.0 must immediately restore depth 0.0.
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        assert!((plan.mod_target_effective(100, 0).unwrap().0 - 0.25).abs() < 1e-3);
+
+        assert!(plan.set_parameter(1, 0, 0.0));
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        assert!(
+            (plan.mod_target_effective(100, 0).unwrap().0 - 0.0).abs() < 1e-3,
+            "returning to x=0.0 must wake from settled state and zero depth, got {:?}",
+            plan.mod_target_effective(100, 0)
         );
     }
 }

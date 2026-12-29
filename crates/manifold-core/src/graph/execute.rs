@@ -2337,22 +2337,28 @@ impl ExecutionPlan {
     /// Apply a node-defined command to a custom/pack node (or graph-level command
     /// when `node == 0`) between process calls.
     pub fn apply_node_command(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
-        self.demand_dirty.store(true, Ordering::Relaxed);
         if node == 0 {
             if (manifold_node::graph_cmd::MORPH_BIND_AXES..=manifold_node::graph_cmd::MORPH_CLEAR)
                 .contains(&opcode)
             {
+                self.demand_dirty.store(true, Ordering::Relaxed);
                 return self.apply_morph_command(opcode, args);
             }
-            let ok = self
+            return match self
                 .modulation
-                .apply_graph_command(opcode, args, &mut self.nodes);
-            if ok {
-                self.param_offsets
-                    .reapply_direct(&mut self.nodes, &self.modulation);
-            }
-            return ok;
+                .apply_graph_command(opcode, args, &mut self.nodes)
+            {
+                ModCommandOutcome::Rejected => false,
+                ModCommandOutcome::DepthOnly => true,
+                ModCommandOutcome::TopologyChanged => {
+                    self.param_offsets
+                        .reapply_direct(&mut self.nodes, &self.modulation);
+                    self.demand_dirty.store(true, Ordering::Relaxed);
+                    true
+                }
+            };
         }
+        self.demand_dirty.store(true, Ordering::Relaxed);
         let Some(index) = self.find_node(node) else {
             return false;
         };
