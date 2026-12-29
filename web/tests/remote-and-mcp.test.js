@@ -210,6 +210,8 @@ function createRemoteTestInstrument() {
   d.control('cutoff', voices.controls.cutoff, { scale: 'log' });
   d.control('master', out.parameters.level, { min: 0, max: 1, default: 0.8 });
   d.modSource('lfo1', lfo.outputs.out, { bipolar: false, label: 'LFO 1' });
+  d.preset('Warm Pad', { cutoff: 650, master: 0.7 }, { category: 'Pads' });
+  d.preset('Bright Pluck', { cutoff: 6400, master: 0.9 }, { category: 'Plucks' });
   return d;
 }
 
@@ -755,5 +757,143 @@ test('Combined Remote + OSC UDP + OSCQuery: sticky ports survive toggles, single
     oscReceiver.close();
     apiBridge.close();
     await new Promise((r) => apiSrv.close(r));
+  }
+});
+
+test('Browser MCP end-to-end against real Wasm BrowserDeviceHost: audition_notes produces audio, list_mod_routes tracks set/remove, list_presets & apply_preset work, and live meters populate telemetry', async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'manifold-mcp-e2e-'));
+  const regPath = join(tmpDir, 'mcp-instances.json');
+  const prevReg = process.env.MANIFOLD_MCP_REGISTRY_PATH;
+  process.env.MANIFOLD_MCP_REGISTRY_PATH = regPath;
+
+  const apiSrv = await startPreviewServer();
+  const apiBridge = createPreviewNetworkBridge({ server: apiSrv });
+  const apiBase = `http://127.0.0.1:${apiSrv.address().port}`;
+  const realFetch = globalThis.fetch;
+
+  try {
+    await withIframeAudioWorklet(async ({ ctx, renderBlocks }) => {
+      const wasmFetch = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        const s = typeof url === 'string' ? url : url instanceof URL ? url.href : '';
+        if (s.startsWith('http://') || s.startsWith('https://')) {
+          return realFetch(url, init);
+        }
+        return wasmFetch(url, init);
+      };
+
+      const device = createRemoteTestInstrument();
+      const host = new BrowserDeviceHost(ctx, { bridgeUrl: apiBase });
+      await host.prepare(device);
+      const st = await host.configureNetwork({
+        mcpEnabled: true,
+        mcpBindAddr: '127.0.0.1',
+        mcpPort: 0,
+      });
+      assert.equal(st.mcpEnabled, true);
+      assert.ok(st.mcpUrl);
+      await waitForCondition(() => apiBridge.getStatus().hostConnected === true, 3000, 'mcp hostConnected');
+
+      const rpc = async (id, name, args = {}) => {
+        const resp = await realFetch(st.mcpUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            method: 'tools/call',
+            params: { name, arguments: args },
+          }),
+        });
+        assert.equal(resp.status, 200);
+        const body = await resp.json();
+        assert.equal(body.result.isError, false, `MCP tool ${name} failed: ${JSON.stringify(body)}`);
+        return body.result.structuredContent;
+      };
+
+      // 1. list_presets & apply_preset
+      const presetsRes = await rpc(1, 'list_presets');
+      assert.deepEqual(
+        presetsRes.presets.map((p) => p.name),
+        ['Warm Pad', 'Bright Pluck'],
+      );
+      await rpc(2, 'apply_preset', { name: 'Bright Pluck' });
+      await waitForCondition(
+        () => Math.abs(host.values.cutoff - 6400) < 1,
+        3000,
+        'apply_preset Bright Pluck',
+      );
+
+      // 2. set_mod_route & remove_mod_route update list_mod_routes live
+      await rpc(3, 'set_mod_route', {
+        id: 'mcp->cut',
+        src: 'lfo1',
+        dst: 'cutoff',
+        amount: 0.35,
+      });
+      await waitForCondition(
+        () => host.modRoutes.some((r) => r.id === 'mcp->cut'),
+        3000,
+        'host applied mcp set_mod_route',
+      );
+      await new Promise((r) => setTimeout(r, 40));
+      const routesAfterAdd = await rpc(4, 'list_mod_routes');
+      assert.ok(
+        routesAfterAdd.modRoutes.some((r) => r.id === 'mcp->cut'),
+        `expected mcp->cut in list_mod_routes, got ${JSON.stringify(routesAfterAdd)}`,
+      );
+
+      await rpc(5, 'remove_mod_route', { id: 'mcp->cut' });
+      await waitForCondition(
+        () => !host.modRoutes.some((r) => r.id === 'mcp->cut'),
+        3000,
+        'host applied mcp remove_mod_route',
+      );
+      await new Promise((r) => setTimeout(r, 40));
+      const routesAfterRemove = await rpc(6, 'list_mod_routes');
+      assert.ok(!routesAfterRemove.modRoutes.some((r) => r.id === 'mcp->cut'));
+
+      // 3. audition_notes drives real Wasm MIDI audio + panic silences it
+      await rpc(7, 'audition_notes', { notes: [60, 64], on: true, velocity: 110 });
+      await new Promise((r) => setTimeout(r, 40));
+      const { outL, outR } = renderBlocks(16);
+      let sumSq = 0;
+      let peak = 0;
+      for (let i = 0; i < outL.length; i++) {
+        const s = Math.max(Math.abs(outL[i]), Math.abs(outR[i]));
+        if (s > peak) peak = s;
+        sumSq += outL[i] * outL[i] + outR[i] * outR[i];
+      }
+      const rms = Math.sqrt(sumSq / (outL.length * 2));
+      assert.ok(rms > 0.01, `expected audible Wasm RMS from MCP audition_notes, got ${rms}`);
+
+      // 4. publishNetworkMeters & auto-pump populate read_audio_telemetry / capture_audio_analysis
+      assert.equal(host.publishNetworkMeters({ rms, peak, nodeMeters: { master: rms } }), true);
+      await new Promise((r) => setTimeout(r, 40));
+      const tele = await rpc(8, 'read_audio_telemetry');
+      assert.ok(tele.rms > 0.01, `expected live rms > 0.01, got ${tele.rms}`);
+      assert.ok(tele.peak >= tele.rms);
+      assert.ok(tele.rmsDb > -60);
+      assert.equal(tele.nodeMeters?.master, rms);
+
+      // Panic silences active audition notes cleanly
+      await rpc(9, 'audition_notes', { panic: true });
+      await new Promise((r) => setTimeout(r, 40));
+      renderBlocks(64);
+      const tail = renderBlocks(8);
+      let tailPeak = 0;
+      for (let i = 0; i < tail.outL.length; i++) {
+        tailPeak = Math.max(tailPeak, Math.abs(tail.outL[i]), Math.abs(tail.outR[i]));
+      }
+      assert.ok(tailPeak < 1e-3, `expected silence after MCP panic, got peak ${tailPeak}`);
+
+      await host.close();
+    });
+  } finally {
+    apiBridge.close();
+    await new Promise((r) => apiSrv.close(r));
+    if (prevReg === undefined) delete process.env.MANIFOLD_MCP_REGISTRY_PATH;
+    else process.env.MANIFOLD_MCP_REGISTRY_PATH = prevReg;
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 });

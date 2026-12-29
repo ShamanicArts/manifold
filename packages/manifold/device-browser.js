@@ -374,6 +374,9 @@ export class BrowserDeviceHost {
   #networkBridgeActive = false;
   #networkReconnectTimer = null;
   #networkReconnectMs = 500;
+  #networkMeterTimer = null;
+  #networkMeterLastNonZero = false;
+  #defaultTapNodeId = null;
   #remoteClientMode = false;
   #remoteWsUrlOverride = null;
   #pendingRemoteWsQueue = [];
@@ -511,6 +514,7 @@ export class BrowserDeviceHost {
     this.#uploadedResources.clear();
     this.#resourcePool = createResourcePool();
     this.#midi.clear();
+    this.#defaultTapNodeId = null;
     this.#byName.clear();
     this.#byPath.clear();
     this.#values.clear();
@@ -526,8 +530,10 @@ export class BrowserDeviceHost {
       } else if (!this.#nodeIdToKey.has(instance.nodeId)) {
         this.#nodeIdToKey.set(instance.nodeId, instance.path);
       }
-      if (project.signal.nodes.some((n) => n.id === instance.nodeId && n.type === 'midi-input'))
+      const sigNode = project.signal.nodes.find((n) => n.id === instance.nodeId);
+      if (sigNode?.type === 'midi-input')
         this.#midi.set(instance.path.split('/').at(-1), instance.nodeId);
+      if (sigNode?.type === 'audio-tap') this.#defaultTapNodeId = instance.nodeId;
     }
     if (device.resourcePool && device.resourcePool.size > 0) {
       this.#resourcePool.merge(device.resourcePool);
@@ -751,12 +757,27 @@ export class BrowserDeviceHost {
 
   sendMidi(input, event) {
     this.#requireReady();
+    const resolvedInput =
+      typeof input === 'string' && input ? input : (this.#midi.keys().next().value ?? 'midi');
+    let normalizedEvent = event;
+    if (event && typeof event === 'object' && typeof event.type === 'string') {
+      const map = {
+        'note-on': 'noteOn',
+        'note-off': 'noteOff',
+        panic: 'allNotesOff',
+        'all-notes-off': 'allNotesOff',
+        'pitch-bend': 'pitchBend',
+        'control-change': 'controlChange',
+      };
+      const mapped = map[event.type];
+      if (mapped) normalizedEvent = { ...event, type: mapped };
+    }
     if (this.#remoteClientMode) {
-      this.#sendRemoteWs({ kind: 'midi-event', input, event });
+      this.#sendRemoteWs({ kind: 'midi-event', input: resolvedInput, event: normalizedEvent });
       return Promise.resolve(true);
     }
-    const nodeId = this.#midi.get(input);
-    const encoded = encodeMidiEvent(nodeId, event);
+    const nodeId = this.#midi.get(resolvedInput);
+    const encoded = encodeMidiEvent(nodeId, normalizedEvent);
     return Promise.resolve(this.#host.sendEvent(encoded));
   }
 
@@ -1297,6 +1318,14 @@ export class BrowserDeviceHost {
       ),
     );
     for (const listener of [...this.#modListeners]) listener(this.#modRoutesSnapshot);
+    if (!this.#remoteClientMode && this.#networkWs?.readyState === 1) {
+      this.#sendRemoteWs({
+        kind: 'morph-state',
+        morphEditorMeta: this.#morphEditorMeta,
+        morphBankSlots: [...this.#morphBankSlots],
+        modRoutes: [...this.#modRoutesSnapshot],
+      });
+    }
   }
 
   #resolveModSource(src) {
@@ -2147,7 +2176,64 @@ export class BrowserDeviceHost {
     return out;
   }
 
+  #serializeBridgePresets() {
+    return this.#presets.map((p, index) => ({
+      index,
+      name: p.name,
+      ...(p.category !== undefined ? { category: p.category } : {}),
+      ...(Array.isArray(p.tags) ? { tags: [...p.tags] } : {}),
+    }));
+  }
+
+  #stopNetworkMeterPump() {
+    if (this.#networkMeterTimer !== null) {
+      clearInterval(this.#networkMeterTimer);
+      this.#networkMeterTimer = null;
+    }
+    this.#networkMeterLastNonZero = false;
+  }
+
+  #startNetworkMeterPump() {
+    this.#stopNetworkMeterPump();
+    if (this.#remoteClientMode || this.#defaultTapNodeId === null || this.#closed) return;
+    const tapNodeId = this.#defaultTapNodeId;
+    this.#networkMeterTimer = setInterval(() => {
+      if (this.#closed || !this.ready || !this.#networkWs || this.#networkWs.readyState !== 1) {
+        return;
+      }
+      this.readTap(tapNodeId, 128)
+        .then((tap) => {
+          if (!tap || this.#closed || !this.#networkWs || this.#networkWs.readyState !== 1) return;
+          const rms = Math.max(Number(tap.rmsL) || 0, Number(tap.rmsR) || 0);
+          const peak = Math.max(Number(tap.peakL) || 0, Number(tap.peakR) || 0);
+          const nonZero = rms > 1e-6 || peak > 1e-6;
+          if (nonZero || this.#networkMeterLastNonZero) {
+            this.#networkMeterLastNonZero = nonZero;
+            this.publishNetworkMeters({ rms, peak });
+          }
+        })
+        .catch(() => {});
+    }, 100);
+    if (typeof this.#networkMeterTimer.unref === 'function') {
+      this.#networkMeterTimer.unref();
+    }
+  }
+
+  /** Publish live RMS / peak / custom node meter telemetry to the local preview MCP & Remote Touch bridge. */
+  publishNetworkMeters({ rms = 0, peak = 0, nodeMeters } = {}) {
+    if (this.#remoteClientMode) return false;
+    const safeRms = Number.isFinite(Number(rms)) ? Math.max(0, Number(rms)) : 0;
+    const safePeak = Number.isFinite(Number(peak)) ? Math.max(0, Number(peak)) : 0;
+    return this.#sendRemoteWs({
+      kind: 'meters',
+      rms: safeRms,
+      peak: safePeak,
+      ...(nodeMeters !== undefined ? { nodeMeters } : {}),
+    });
+  }
+
   #disconnectNetworkWs({ clearIntent = false } = {}) {
+    this.#stopNetworkMeterPump();
     if (clearIntent) {
       this.#networkBridgeActive = false;
       this.#pendingRemoteWsQueue.length = 0;
@@ -2399,6 +2485,7 @@ export class BrowserDeviceHost {
       ...(loc?.origin ? { appOrigin: loc.origin } : {}),
       ...(loc?.pathname ? { appPath: loc.pathname } : {}),
       controls: this.#serializeBridgeControls(),
+      presets: this.#serializeBridgePresets(),
       values: { ...this.#snapshot },
       morphEditorMeta: this.#morphEditorMeta,
       morphBankSlots: [...this.#morphBankSlots],
@@ -2445,6 +2532,7 @@ export class BrowserDeviceHost {
       if (this.#networkWs !== ws || this.#closed) return;
       this.#networkReconnectMs = 500;
       this.#sendRemoteWs(this.#buildHostHelloPayload());
+      this.#startNetworkMeterPump();
     };
 
     ws.onmessage = (ev) => {
@@ -2468,6 +2556,31 @@ export class BrowserDeviceHost {
         }
       } else if (msg.kind === 'midi-event' && msg.event && this.ready) {
         this.sendMidi(msg.input, msg.event).catch(() => {});
+      } else if (msg.kind === 'note-on' && this.ready) {
+        this.sendMidi(msg.input, {
+          type: 'noteOn',
+          note: msg.note,
+          velocity: msg.velocity ?? 100,
+          channel: msg.channel ?? 0,
+        }).catch(() => {});
+      } else if (msg.kind === 'note-off' && this.ready) {
+        this.sendMidi(msg.input, {
+          type: 'noteOff',
+          note: msg.note,
+          channel: msg.channel ?? 0,
+        }).catch(() => {});
+      } else if (msg.kind === 'panic' && this.ready) {
+        this.sendMidi(msg.input, { type: 'allNotesOff' }).catch(() => {});
+      } else if (msg.kind === 'preset-apply' && this.ready) {
+        const target =
+          typeof msg.name === 'string' && msg.name.trim()
+            ? msg.name.trim()
+            : Number.isInteger(msg.index)
+              ? (this.#presets[msg.index]?.name ?? null)
+              : null;
+        if (target) {
+          this.loadPreset(target).catch(() => {});
+        }
       } else if (msg.kind === 'morph-move-site' && this.ready) {
         this.moveMorphSite(msg.idOrIndex, msg.x, msg.y).catch(() => {});
       } else if (msg.kind === 'morph-locks' && this.ready) {
@@ -2484,10 +2597,21 @@ export class BrowserDeviceHost {
         this.#enqueueMod(() =>
           this.#applyModRoute(msg.route, { commit: true, suppressNetwork: true }),
         ).catch(() => {});
-      } else if (msg.kind === 'mod-route-remove' && msg.id && this.ready) {
-        this.#enqueueMod(() => this.#removeModRouteImpl(msg.id, { suppressNetwork: true })).catch(
-          () => {},
-        );
+      } else if (msg.kind === 'mod-route-remove' && this.ready) {
+        const routeId =
+          typeof msg.id === 'string' && msg.id
+            ? msg.id
+            : Number.isInteger(msg.slot) &&
+                msg.slot >= 0 &&
+                msg.slot < this.#modSlotOwners.length &&
+                this.#modSlotOwners[msg.slot] !== MORPH_BANK_SLOT_OWNER
+              ? this.#modSlotOwners[msg.slot]
+              : null;
+        if (routeId) {
+          this.#enqueueMod(() =>
+            this.#removeModRouteImpl(routeId, { suppressNetwork: true }),
+          ).catch(() => {});
+        }
       } else if (msg.kind === 'mod-routes-clear' && this.ready) {
         this.#suppressNetworkOut = true;
         try {
@@ -2563,6 +2687,9 @@ export class BrowserDeviceHost {
       ...rest,
       ...(rest.controls === undefined && this.#byName.size > 0
         ? { controls: this.#serializeBridgeControls() }
+        : {}),
+      ...(rest.presets === undefined && this.#presets.length > 0
+        ? { presets: this.#serializeBridgePresets() }
         : {}),
       ...(rest.name === undefined && this.#device?.name ? { name: this.#device.name } : {}),
     };

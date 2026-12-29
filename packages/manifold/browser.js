@@ -357,6 +357,7 @@ function player(context, host, close, extra = {}) {
     setRemoteAppState: (state) => host.setRemoteAppState(state),
     getRemoteAppState: () => host.getRemoteAppState(),
     onRemoteAppState: (listener) => host.onRemoteAppState(listener),
+    publishNetworkMeters: (meters) => host.publishNetworkMeters(meters),
     setMorphBank: (spec) => host.setMorphBank(spec),
     moveMorphSite: (idOrIndex, x, y) => host.moveMorphSite(idOrIndex, x, y),
     setMorphLocks: (options) => host.setMorphLocks(options),

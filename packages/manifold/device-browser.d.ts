@@ -272,6 +272,12 @@ export class BrowserDeviceHost {
   getRemoteAppState<T = unknown>(): T | null;
   /** Subscribe to cached opaque `app-state` updates (fires on `snapshot` and live `app-state` pushes). */
   onRemoteAppState<T = unknown>(listener: (state: T | null) => void): () => void;
+  /** Publish live RMS / peak / custom node meter telemetry to the local preview MCP & Remote Touch bridge. */
+  publishNetworkMeters(meters: {
+    readonly rms?: number;
+    readonly peak?: number;
+    readonly nodeMeters?: unknown;
+  }): boolean;
   /** Compile and install a low-level RT `MorphBank` on `NodeId(0)` for audio-thread Voronoi/1D/2D morphing. */
   setMorphBank(spec: RtMorphBankSpec): Promise<boolean>;
   /** Move an existing Voronoi morph site `(x, y)` in place on the audio thread (zero alloc). */

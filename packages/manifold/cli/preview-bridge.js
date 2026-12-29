@@ -1336,6 +1336,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
   let lastError = null;
   let overrideDeviceName = null;
   let overrideControls = null;
+  let overridePresets = null;
   let latestMorphEditorMeta = null;
   let latestMorphBankSlots = [];
   let latestModRoutes = [];
@@ -1372,6 +1373,32 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     return null;
   }
 
+  function normalizePresetsList(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const item = raw[i];
+      if (typeof item === 'string' && item.trim()) {
+        out.push({ index: out.length, name: item.trim() });
+      } else if (
+        item &&
+        typeof item === 'object' &&
+        typeof item.name === 'string' &&
+        item.name.trim()
+      ) {
+        out.push({
+          index: Number.isInteger(item.index) ? item.index : out.length,
+          name: item.name.trim(),
+          ...(typeof item.category === 'string' && item.category
+            ? { category: item.category }
+            : {}),
+          ...(Array.isArray(item.tags) ? { tags: item.tags.map(String) } : {}),
+        });
+      }
+    }
+    return out;
+  }
+
   function getDeviceInfo() {
     let meta = null;
     if (typeof getDeviceMetadata === 'function') {
@@ -1381,12 +1408,13 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     }
     const name = overrideDeviceName ?? meta?.name ?? 'Manifold Preview';
     const controls = normalizeControlsList(overrideControls ?? meta?.controls ?? []);
+    const presets = normalizePresetsList(overridePresets ?? meta?.presets ?? []);
     for (const ctrl of controls) {
       if (!liveValues.has(ctrl.path)) {
         liveValues.set(ctrl.path, ctrl.value);
       }
     }
-    return { name, controls };
+    return { name, controls, presets };
   }
 
   function findControl(pathOrName) {
@@ -1619,6 +1647,9 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       }
       if (msg.controls) {
         overrideControls = normalizeControlsList(msg.controls);
+      }
+      if (Array.isArray(msg.presets)) {
+        overridePresets = normalizePresetsList(msg.presets);
       }
       if (client.role === 'host') {
         if (typeof msg.appOrigin === 'string' && msg.appOrigin.trim()) {
@@ -1938,14 +1969,26 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       return { actions };
     }
     if (toolName === 'list_presets') {
-      return { presets: [] };
+      const { presets } = getDeviceInfo();
+      return { presets };
     }
     if (toolName === 'apply_preset') {
-      broadcastWs(
-        { kind: 'preset-apply', name: args.name, index: args.index },
-        { roleFilter: 'host' },
-      );
-      return { queued: true, name: args.name ?? null, index: args.index ?? null };
+      const { presets } = getDeviceInfo();
+      let name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : null;
+      let index = Number.isInteger(args.index) ? args.index : null;
+      if (name === null && index !== null) {
+        const found = presets.find((p) => p.index === index) ?? presets[index] ?? null;
+        if (found) name = found.name;
+      } else if (index === null && name !== null) {
+        const lower = name.toLowerCase();
+        const found =
+          presets.find((p) => p.name === name) ??
+          presets.find((p) => p.name.toLowerCase() === lower) ??
+          null;
+        if (found) index = found.index;
+      }
+      broadcastWs({ kind: 'preset-apply', name, index }, { roleFilter: 'host' });
+      return { queued: true, name, index };
     }
     if (toolName === 'read_audio_telemetry' || toolName === 'capture_audio_analysis') {
       const rms = lastMeters.rms || 0;
@@ -1956,8 +1999,12 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       return { rms, peak, rmsDb, peakDb, crestDb, nodeMeters: lastMeters.nodeMeters };
     }
     if (toolName === 'audition_notes') {
+      const input = typeof args.input === 'string' && args.input ? args.input : 'midi';
       if (args.panic === true) {
-        broadcastWs({ kind: 'midi-event', event: { type: 'panic' } }, { roleFilter: 'host' });
+        broadcastWs(
+          { kind: 'midi-event', input, event: { type: 'allNotesOff' } },
+          { roleFilter: 'host' },
+        );
         return { panic: true };
       }
       const notes = Array.isArray(args.notes) ? args.notes : [];
@@ -1967,7 +2014,8 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
         broadcastWs(
           {
             kind: 'midi-event',
-            event: { type: on ? 'note-on' : 'note-off', note, velocity },
+            input,
+            event: { type: on ? 'noteOn' : 'noteOff', note, velocity },
           },
           { roleFilter: 'host' },
         );
@@ -2574,6 +2622,9 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     }
     if (config.controls !== undefined) {
       overrideControls = normalizeControlsList(config.controls);
+    }
+    if (Array.isArray(config.presets)) {
+      overridePresets = normalizePresetsList(config.presets);
     }
 
     if (config.oscFeedbackTarget !== undefined) {

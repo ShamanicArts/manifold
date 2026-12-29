@@ -110,6 +110,7 @@ export interface StartedDevice
     | 'setRemoteAppState'
     | 'getRemoteAppState'
     | 'onRemoteAppState'
+    | 'publishNetworkMeters'
     | 'setMorphLocks'
     | 'setMorphQualityTier'
     | 'setMorphSmoothing'
