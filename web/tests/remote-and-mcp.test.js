@@ -670,6 +670,83 @@ test('Combined Remote + OSC UDP + OSCQuery: sticky ports survive toggles, single
         oscSender.close();
       }
 
+      // 3. Generic app-state snapshot + live updates + bidirectional app-message + Host->Remote mod-route sync
+      const hostMsgs = [];
+      const remoteMsgs = [];
+      const remoteAppStates = [];
+      host.onRemoteMessage((payload) => hostMsgs.push(payload));
+      remoteClient.onRemoteMessage((payload) => remoteMsgs.push(payload));
+      remoteClient.onRemoteAppState((s) => remoteAppStates.push(s));
+
+      // Publish opaque app state on Host -> existing Remote receives live app-state
+      host.setRemoteAppState({ orbitMode: 'tour', bars: 4, drift: true, fieldId: 'neon-canopy' });
+      await waitForCondition(
+        () => remoteClient.getRemoteAppState()?.orbitMode === 'tour',
+        3000,
+        'remoteClient live app-state',
+      );
+      assert.equal(remoteAppStates.at(-1)?.fieldId, 'neon-canopy');
+
+      // Freshly joining Remote immediately receives cached appState on snapshot!
+      const lateRemote = new BrowserDeviceHost(null, {
+        remoteClient: true,
+        remoteWsUrl: `ws://127.0.0.1:${st2.remoteUiPort}/__manifold/ws?role=remote`,
+      });
+      await lateRemote.prepare(device);
+      const lateStates = [];
+      lateRemote.onRemoteAppState((s) => lateStates.push(s));
+      try {
+        await waitForCondition(
+          () => lateRemote.getRemoteAppState()?.orbitMode === 'tour',
+          3000,
+          'lateRemote snapshot appState',
+        );
+        assert.equal(lateStates.at(-1)?.bars, 4);
+      } finally {
+        await lateRemote.close();
+      }
+
+      // Bidirectional app-message (Host -> Remote and Remote -> Host)
+      host.sendRemoteMessage({ type: 'cue-fire', cue: 2 });
+      await waitForCondition(
+        () => remoteMsgs.some((m) => m?.type === 'cue-fire' && m.cue === 2),
+        3000,
+        'remoteMsgs cue-fire',
+      );
+      remoteClient.sendRemoteMessage({ type: 'orbit-toggle', mode: 'circle' });
+      await waitForCondition(
+        () => hostMsgs.some((m) => m?.type === 'orbit-toggle' && m.mode === 'circle'),
+        3000,
+        'hostMsgs orbit-toggle',
+      );
+
+      // Host -> Remote modulation route mirror (Matrix edits on Desktop mirror to Remote!)
+      await host.setModRoute({ id: 'desk->cut', src: 'lfo1', dst: 'cutoff', amount: 0.4 });
+      await waitForCondition(
+        () => remoteClient.modRoutes.some((r) => r.id === 'desk->cut'),
+        3000,
+        'remoteClient mirrors host setModRoute',
+      );
+      await host.removeModRoute('desk->cut');
+      await waitForCondition(
+        () => !remoteClient.modRoutes.some((r) => r.id === 'desk->cut'),
+        3000,
+        'remoteClient mirrors host removeModRoute',
+      );
+
+      // 4. Shared-port OSCQuery: when remoteUiEnabled + oscQueryEnabled without explicit oscQueryPort,
+      //    oscQueryUrl advertises directly on the Remote HTTP port (:4780/__manifold/oscquery)
+      const sharedSt = await apiBridge.configure({
+        oscEnabled: true,
+        oscQueryEnabled: true,
+        remoteUiEnabled: true,
+        remoteBindAddr: '0.0.0.0',
+      });
+      assert.ok(
+        sharedSt.oscQueryUrl?.includes(`:${sharedSt.remoteUiPort}/__manifold/oscquery`),
+        `expected shared-port oscQueryUrl on :${sharedSt.remoteUiPort}, got ${sharedSt.oscQueryUrl}`,
+      );
+
       await host.close();
     });
   } finally {

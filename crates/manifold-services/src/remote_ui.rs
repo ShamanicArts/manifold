@@ -137,6 +137,7 @@ pub struct RemoteUiSnapshot {
     pub meters: Option<RemoteUiMeters>,
     pub quality: Option<Value>,
     pub network: Option<Value>,
+    pub app_state: Option<Value>,
 }
 
 impl RemoteUiSnapshot {
@@ -158,6 +159,9 @@ impl RemoteUiSnapshot {
         }
         if let Some(network) = &self.network {
             obj["network"] = network.clone();
+        }
+        if let Some(app_state) = &self.app_state {
+            obj["appState"] = app_state.clone();
         }
         obj
     }
@@ -188,6 +192,14 @@ pub enum RemoteUiCommand {
     /// Full Plugin UI remote client forwarding a native WebView IPC message.
     EditorIpc {
         message: Value,
+    },
+    /// Generic opaque plugin app-sync message (`{ kind: "app-message", payload }`).
+    AppMessage {
+        payload: Value,
+    },
+    /// Generic opaque cached plugin app-state update (`{ kind: "app-state", state }`).
+    AppState {
+        state: Value,
     },
 }
 
@@ -551,6 +563,29 @@ impl RemoteUiServer {
         }
         if self.client_count() > 0 {
             let msg = json!({ "kind": "network", "network": network }).to_string();
+            let _ = self.ws_tx.send(WsOutMsg::Text(msg));
+        }
+    }
+
+    /// Update the cached opaque plugin app state and broadcast `{ kind: "app-state", state }`.
+    pub fn update_app_state(&self, state: Value) {
+        if let Ok(mut guard) = self.snapshot.lock() {
+            guard.app_state = if state.is_null() {
+                None
+            } else {
+                Some(state.clone())
+            };
+        }
+        if self.client_count() > 0 {
+            let msg = json!({ "kind": "app-state", "state": state }).to_string();
+            let _ = self.ws_tx.send(WsOutMsg::Text(msg));
+        }
+    }
+
+    /// Broadcast an opaque plugin app-sync message `{ kind: "app-message", payload }`.
+    pub fn broadcast_app_message(&self, payload: Value) {
+        if self.client_count() > 0 {
+            let msg = json!({ "kind": "app-message", "payload": payload }).to_string();
             let _ = self.ws_tx.send(WsOutMsg::Text(msg));
         }
     }
@@ -1347,6 +1382,14 @@ pub fn parse_client_command(text: &str) -> Option<RemoteUiCommand> {
             } else {
                 None
             }
+        }
+        "app-message" => {
+            let payload = msg.get("payload")?.clone();
+            Some(RemoteUiCommand::AppMessage { payload })
+        }
+        "app-state" => {
+            let state = msg.get("state").cloned().unwrap_or(Value::Null);
+            Some(RemoteUiCommand::AppState { state })
         }
         _ => None,
     }

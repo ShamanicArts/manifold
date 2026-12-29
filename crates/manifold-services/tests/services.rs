@@ -231,6 +231,7 @@ fn remote_ui_server_serves_touch_html_state_websocket_and_tears_down_cleanly() {
         }),
         quality: Some(json!({ "mode": "auto", "effectiveTier": "studio", "offline": false })),
         network: Some(json!({ "active": true, "remoteUiEnabled": true })),
+        app_state: None,
     };
 
     let server = RemoteUiServer::start(IpAddr::V4(Ipv4Addr::LOCALHOST), 0, initial)

@@ -260,6 +260,18 @@ export class BrowserDeviceHost {
   getMorphEditorMeta(): unknown;
   /** Subscribe to MorphBank metadata / slot changes (local installs/clears and inbound Remote Touch `snapshot` / `morph-state`). */
   onMorphState(listener: (state: MorphStateEvent) => void): () => void;
+  /** Send an opaque JSON-serializable app-sync message over the Remote Touch WebSocket (Host <-> Remotes). */
+  sendRemoteMessage(payload: unknown): boolean;
+  /** Subscribe to inbound opaque `app-message` payloads relayed over the Remote Touch WebSocket. */
+  onRemoteMessage(
+    listener: (payload: unknown, envelope: Readonly<Record<string, unknown>>) => void,
+  ): () => void;
+  /** Publish the plugin's opaque cached app state (cached for newly joining Remotes and broadcast live). */
+  setRemoteAppState<T = unknown>(state: T | null): T | null;
+  /** Read the latest cached opaque Remote app state. */
+  getRemoteAppState<T = unknown>(): T | null;
+  /** Subscribe to cached opaque `app-state` updates (fires on `snapshot` and live `app-state` pushes). */
+  onRemoteAppState<T = unknown>(listener: (state: T | null) => void): () => void;
   /** Compile and install a low-level RT `MorphBank` on `NodeId(0)` for audio-thread Voronoi/1D/2D morphing. */
   setMorphBank(spec: RtMorphBankSpec): Promise<boolean>;
   /** Move an existing Voronoi morph site `(x, y)` in place on the audio thread (zero alloc). */

@@ -352,6 +352,9 @@ export class BrowserDeviceHost {
   #listeners = new Set();
   #modListeners = new Set();
   #morphStateListeners = new Set();
+  #remoteAppState = null;
+  #remoteAppStateListeners = new Set();
+  #remoteMessageListeners = new Set();
   #modSources = Object.freeze([]);
   #modSourceByKey = new Map();
   #modRoutes = new Map();
@@ -1390,7 +1393,7 @@ export class BrowserDeviceHost {
     this.#syncSessionModulation();
   }
 
-  async #applyModRoute(route, { commit = true } = {}) {
+  async #applyModRoute(route, { commit = true, suppressNetwork = false } = {}) {
     this.#requireReady();
     if (!route || typeof route !== 'object') fail('setModRoute expects a route object');
     const srcMeta = this.#resolveModSource(route.src);
@@ -1517,7 +1520,7 @@ export class BrowserDeviceHost {
         this.#modPreview = null;
       }
       this.#syncSessionModulation();
-      if (this.#remoteClientMode && !this.#suppressNetworkOut) {
+      if (!suppressNetwork && !this.#suppressNetworkOut) {
         this.#sendRemoteWs({
           kind: 'mod-route-set',
           route: {
@@ -1569,7 +1572,8 @@ export class BrowserDeviceHost {
   /** Add or update a live additive modulation route (auto-expands across poly() voices). */
   setModRoute(route) {
     this.#requireReady();
-    return this.#enqueueMod(() => this.#applyModRoute(route, { commit: true }));
+    const suppressNetwork = this.#suppressNetworkOut;
+    return this.#enqueueMod(() => this.#applyModRoute(route, { commit: true, suppressNetwork }));
   }
 
   /** Stage a temporary hover-audition modulation route (call `revertModPreview()` to undo). */
@@ -1620,7 +1624,7 @@ export class BrowserDeviceHost {
     return this.#enqueueMod(() => this.#revertModPreviewImpl());
   }
 
-  async #removeModRouteImpl(id) {
+  async #removeModRouteImpl(id, { suppressNetwork = false } = {}) {
     this.#requireReady();
     const existing = this.#modRoutes.get(id);
     if (!existing) return false;
@@ -1636,7 +1640,7 @@ export class BrowserDeviceHost {
         this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [slot]),
       ),
     );
-    if (this.#remoteClientMode && !this.#suppressNetworkOut) {
+    if (!suppressNetwork && !this.#suppressNetworkOut) {
       this.#sendRemoteWs({ kind: 'mod-route-remove', id });
     }
     return true;
@@ -1645,19 +1649,21 @@ export class BrowserDeviceHost {
   /** Remove a modulation route by id, restoring unmodulated base parameter values. */
   removeModRoute(id) {
     this.#requireReady();
-    return this.#enqueueMod(() => this.#removeModRouteImpl(id));
+    const suppressNetwork = this.#suppressNetworkOut;
+    return this.#enqueueMod(() => this.#removeModRouteImpl(id, { suppressNetwork }));
   }
 
   /** Clear all active non-MorphBank modulation routes, restoring unmodulated base values. */
   clearModRoutes() {
     this.#requireReady();
+    const suppressNetwork = this.#suppressNetworkOut;
     return this.#enqueueMod(async () => {
       this.#modPreview = null;
       this.#modRoutes.clear();
       await this.#clearNonBankModRoutes();
       this.#syncSessionModulation();
       this.#publishModRoutes();
-      if (this.#remoteClientMode && !this.#suppressNetworkOut) {
+      if (!suppressNetwork && !this.#suppressNetworkOut) {
         this.#sendRemoteWs({ kind: 'mod-routes-clear' });
       }
       return true;
@@ -2305,6 +2311,24 @@ export class BrowserDeviceHost {
             this.#publish(pairs, { f32Tolerance: true, suppressNetwork: true });
           }
         }
+        if (Object.hasOwn(msg, 'appState')) {
+          this.#remoteAppState = msg.appState ?? null;
+          this.#notifyRemoteAppState();
+        }
+        if (Array.isArray(msg.modRoutes) && this.ready) {
+          this.#enqueueMod(async () => {
+            this.#modPreview = null;
+            this.#modRoutes.clear();
+            await this.#clearNonBankModRoutes();
+            for (const route of msg.modRoutes) {
+              try {
+                await this.#applyModRoute(route, { commit: true, suppressNetwork: true });
+              } catch {}
+            }
+            this.#syncSessionModulation();
+            this.#publishModRoutes();
+          }).catch(() => {});
+        }
         if (morphChanged) this.#notifyMorphState();
       } else if (msg.kind === 'host-status') {
         setPill(
@@ -2325,6 +2349,26 @@ export class BrowserDeviceHost {
           morphChanged = true;
         }
         if (morphChanged) this.#notifyMorphState();
+      } else if (msg.kind === 'app-state') {
+        this.#remoteAppState = msg.state ?? null;
+        this.#notifyRemoteAppState();
+      } else if (msg.kind === 'app-message') {
+        this.#notifyRemoteMessage(msg.payload, msg);
+      } else if (msg.kind === 'mod-route-set' && msg.route && this.ready) {
+        this.#enqueueMod(() =>
+          this.#applyModRoute(msg.route, { commit: true, suppressNetwork: true }),
+        ).catch(() => {});
+      } else if (msg.kind === 'mod-route-remove' && msg.id && this.ready) {
+        this.#enqueueMod(() => this.#removeModRouteImpl(msg.id, { suppressNetwork: true })).catch(
+          () => {},
+        );
+      } else if (msg.kind === 'mod-routes-clear' && this.ready) {
+        this.#suppressNetworkOut = true;
+        try {
+          this.clearModRoutes().catch(() => {});
+        } finally {
+          this.#suppressNetworkOut = false;
+        }
       }
     };
 
@@ -2358,6 +2402,8 @@ export class BrowserDeviceHost {
       values: { ...this.#snapshot },
       morphEditorMeta: this.#morphEditorMeta,
       morphBankSlots: [...this.#morphBankSlots],
+      modRoutes: [...this.#modRoutesSnapshot],
+      appState: this.#remoteAppState,
     };
   }
 
@@ -2435,11 +2481,25 @@ export class BrowserDeviceHost {
       } else if (msg.kind === 'morph-bank-install' && msg.spec && this.ready) {
         this.setMorphBank(msg.spec).catch(() => {});
       } else if (msg.kind === 'mod-route-set' && msg.route && this.ready) {
-        this.setModRoute(msg.route).catch(() => {});
+        this.#enqueueMod(() =>
+          this.#applyModRoute(msg.route, { commit: true, suppressNetwork: true }),
+        ).catch(() => {});
       } else if (msg.kind === 'mod-route-remove' && msg.id && this.ready) {
-        this.removeModRoute(msg.id).catch(() => {});
+        this.#enqueueMod(() => this.#removeModRouteImpl(msg.id, { suppressNetwork: true })).catch(
+          () => {},
+        );
       } else if (msg.kind === 'mod-routes-clear' && this.ready) {
-        this.clearModRoutes().catch(() => {});
+        this.#suppressNetworkOut = true;
+        try {
+          this.clearModRoutes().catch(() => {});
+        } finally {
+          this.#suppressNetworkOut = false;
+        }
+      } else if (msg.kind === 'app-message') {
+        this.#notifyRemoteMessage(msg.payload, msg);
+      } else if (msg.kind === 'app-state') {
+        this.#remoteAppState = msg.state ?? null;
+        this.#notifyRemoteAppState();
       } else if (msg.kind === 'quality.setMode' && msg.mode !== undefined && this.ready) {
         this.setQualityMode(msg.mode).catch(() => {});
       }
@@ -2611,6 +2671,60 @@ export class BrowserDeviceHost {
       throw new TypeError('onMorphState expects a listener function');
     this.#morphStateListeners.add(listener);
     return () => this.#morphStateListeners.delete(listener);
+  }
+
+  #notifyRemoteAppState() {
+    if (this.#remoteAppStateListeners.size === 0) return;
+    const state = this.#remoteAppState;
+    for (const listener of [...this.#remoteAppStateListeners]) {
+      try {
+        listener(state);
+      } catch {}
+    }
+  }
+
+  #notifyRemoteMessage(payload, envelope) {
+    if (this.#remoteMessageListeners.size === 0) return;
+    for (const listener of [...this.#remoteMessageListeners]) {
+      try {
+        listener(payload, envelope);
+      } catch {}
+    }
+  }
+
+  /** Send an opaque JSON-serializable app-sync message over the Remote Touch WebSocket (Host <-> Remotes). */
+  sendRemoteMessage(payload) {
+    return this.#sendRemoteWs({ kind: 'app-message', payload });
+  }
+
+  /** Subscribe to inbound opaque `app-message` payloads relayed over the Remote Touch WebSocket. */
+  onRemoteMessage(listener) {
+    if (typeof listener !== 'function')
+      throw new TypeError('onRemoteMessage expects a listener function');
+    this.#remoteMessageListeners.add(listener);
+    return () => this.#remoteMessageListeners.delete(listener);
+  }
+
+  /** Publish the plugin's opaque cached app state (e.g. orbit/field/UI snapshot) to connected and newly joining Remote clients. */
+  setRemoteAppState(state) {
+    this.#remoteAppState = state ?? null;
+    if (!this.#remoteClientMode) {
+      this.#sendRemoteWs({ kind: 'app-state', state: this.#remoteAppState });
+    }
+    return this.#remoteAppState;
+  }
+
+  /** Read the latest cached opaque Remote app state (local on Host, synced via `snapshot`/`app-state` on Remote). */
+  getRemoteAppState() {
+    return this.#remoteAppState;
+  }
+
+  /** Subscribe to cached opaque `app-state` updates (fires on `snapshot` and live `app-state` pushes). */
+  onRemoteAppState(listener) {
+    if (typeof listener !== 'function')
+      throw new TypeError('onRemoteAppState expects a listener function');
+    this.#remoteAppStateListeners.add(listener);
+    return () => this.#remoteAppStateListeners.delete(listener);
   }
 
   /**
@@ -2833,6 +2947,8 @@ export class BrowserDeviceHost {
     this.#listeners.clear();
     this.#modListeners.clear();
     this.#morphStateListeners.clear();
+    this.#remoteAppStateListeners.clear();
+    this.#remoteMessageListeners.clear();
     try {
       await this.#host.close();
     } finally {

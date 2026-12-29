@@ -743,6 +743,7 @@ impl ParamCatalog {
             meters,
             quality: Some(quality),
             network: Some(network),
+            app_state: None,
         }
     }
 }
@@ -1897,6 +1898,20 @@ fn run_worker(
                     }
                     RemoteUiCommand::EditorIpc { message } => {
                         push_overwrite(&shared.pending_editor_ipc, message);
+                    }
+                    RemoteUiCommand::AppMessage { payload } => {
+                        server.broadcast_app_message(payload.clone());
+                        push_overwrite(
+                            &shared.pending_editor_ipc,
+                            json!({ "type": "remoteAppMessage", "payload": payload }),
+                        );
+                    }
+                    RemoteUiCommand::AppState { state } => {
+                        server.update_app_state(state.clone());
+                        push_overwrite(
+                            &shared.pending_editor_ipc,
+                            json!({ "type": "remoteAppState", "state": state }),
+                        );
                     }
                 }
             }

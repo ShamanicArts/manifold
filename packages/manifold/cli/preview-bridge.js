@@ -1339,6 +1339,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
   let latestMorphEditorMeta = null;
   let latestMorphBankSlots = [];
   let latestModRoutes = [];
+  let latestAppState = null;
 
   const liveValues = new Map();
   const wsClients = new Set();
@@ -1426,9 +1427,11 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       ? null
       : oscQueryDedicated && oscQueryPort > 0
         ? `http://${displayHost}:${oscQueryPort}`
-        : previewPort > 0
-          ? `http://${isLoopbackAddress(remoteBindAddr) ? '127.0.0.1' : displayHost}:${previewPort}/__manifold/oscquery`
-          : '/__manifold/oscquery';
+        : remoteUiEnabled && remoteServer && remoteUiPort > 0
+          ? `http://${displayHost}:${remoteUiPort}/__manifold/oscquery`
+          : previewPort > 0
+            ? `http://${isLoopbackAddress(remoteBindAddr) ? '127.0.0.1' : displayHost}:${previewPort}/__manifold/oscquery`
+            : '/__manifold/oscquery';
 
     let remoteUiUrl = null;
     let remoteFullUiUrl = null;
@@ -1507,6 +1510,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       morphEditorMeta: latestMorphEditorMeta,
       morphBankSlots: latestMorphBankSlots,
       modRoutes: latestModRoutes,
+      appState: latestAppState,
       status: getStatus(),
     };
   }
@@ -1632,6 +1636,9 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
         if (Array.isArray(msg.modRoutes)) {
           latestModRoutes = msg.modRoutes;
         }
+        if (Object.hasOwn(msg, 'appState')) {
+          latestAppState = msg.appState ?? null;
+        }
       }
       if (msg.values && typeof msg.values === 'object') {
         for (const [k, v] of Object.entries(msg.values)) {
@@ -1702,6 +1709,8 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       msg.kind === 'morph-clear' ||
       msg.kind === 'morph-bank-install' ||
       msg.kind === 'morph-state' ||
+      msg.kind === 'app-message' ||
+      msg.kind === 'app-state' ||
       msg.kind === 'telemetry' ||
       msg.kind === 'host-rpc' ||
       msg.kind === 'host-rpc-result'
@@ -1716,6 +1725,9 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
         if (Array.isArray(msg.modRoutes)) {
           latestModRoutes = msg.modRoutes;
         }
+      }
+      if (client.role === 'host' && msg.kind === 'app-state') {
+        latestAppState = msg.state ?? null;
       }
       broadcastWs(msg, { exclude: client });
       return;
@@ -2640,11 +2652,13 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       closeFeedbackSocket();
     }
 
-    // 2. Configure OSCQuery (reusable & sticky port; also mirrored on :4780 /__manifold/oscquery & /?HOST_INFO)
+    // 2. Configure OSCQuery (reusable & sticky port; shares :4780 when Remote Touch is on and no explicit oscQueryPort is set)
     const oscQueryBindHost = isLoopbackAddress(nextBindAddr) ? '127.0.0.1' : nextBindAddr;
     if (nextOscQueryEnabled) {
       oscQueryEnabled = true;
-      if (hasExplicitOscQueryPort || !isLoopbackAddress(nextBindAddr)) {
+      const needsDedicatedOscQuery =
+        hasExplicitOscQueryPort || (!isLoopbackAddress(nextBindAddr) && !nextRemoteUiEnabled);
+      if (needsDedicatedOscQuery) {
         const shouldReuseOscQuery =
           oscQueryServer &&
           oscQueryDedicated &&
