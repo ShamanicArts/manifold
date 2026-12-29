@@ -4005,6 +4005,15 @@ impl ExecutionPlan {
         true
     }
 
+    #[inline]
+    fn control_sub_block(&self) -> usize {
+        if self.feedback_buses.is_empty() {
+            ACTIVE_MOD_SUB_BLOCK
+        } else {
+            CONTROL_SUB_BLOCK
+        }
+    }
+
     // Internal DSP span dispatcher carrying explicit input and block-relative MIDI offsets.
     #[inline]
     pub(super) fn next_sub_block_end(&self, position: usize, frames: usize) -> usize {
@@ -4014,7 +4023,7 @@ impl ExecutionPlan {
         if self.modulation.has_active_routes() {
             position + self.modulation.sub_block_remaining()
         } else if self.has_modulated_nodes {
-            position + CONTROL_SUB_BLOCK
+            position + self.control_sub_block()
         } else {
             frames
         }

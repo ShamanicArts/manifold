@@ -82,9 +82,11 @@ pub struct QualityReport {
 }
 pub const MIDI_TRACE_CAPACITY: usize = 32;
 pub const MIDI_OUTPUT_CAPACITY: usize = 1024;
-/// Maximum audio span when any active node has control-modulated parameters,
-/// eliminating coarse 512–2048-sample DAW buffer stepping (~0.67 ms at 48 kHz).
+/// Maximum audio span when feedback buses require bounded loop latency (`34` samples).
 pub const CONTROL_SUB_BLOCK: usize = 32;
+/// Maximum audio span for non-feedback control-rate modulated graphs (`1.33 ms` at 48 kHz,
+/// matching Vital's 64-sample modulation cadence while halving per-sub-span dispatch overhead).
+pub const ACTIVE_MOD_SUB_BLOCK: usize = 64;
 /// Coalescing quantum for continuous control/expression events so dense MPE or
 /// CC streams do not split the graph on every distinct event offset.
 pub const CONTROL_EVENT_QUANTUM: usize = 32;

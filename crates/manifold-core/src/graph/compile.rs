@@ -727,7 +727,12 @@ impl GraphDescription {
         );
         let scratch_pool = (0..pool_len).map(|_| vec![0.0; max_frames * 2]).collect();
         let parallel_scratch = DagRunScratch::new(node_count);
-        let mut mod_table = ModulationTable::new(&nodes);
+        let mod_sub_block = if has_feedback_buses {
+            CONTROL_SUB_BLOCK
+        } else {
+            ACTIVE_MOD_SUB_BLOCK
+        };
+        let mut mod_table = ModulationTable::new(&nodes, mod_sub_block);
         mod_table.telemetry_active = modulation.telemetry_active;
         for src in &modulation.sources {
             let _ = mod_table.register_source(src, &nodes);

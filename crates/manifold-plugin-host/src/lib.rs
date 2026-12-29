@@ -1649,9 +1649,12 @@ impl<E> GraphHost<E> {
             || runtime.buffers.output_stereo(frames),
             |buffers| buffers.output_stereo(frames),
         );
-        runtime.spectrum.process(channels, &self.output_spectrum);
         let editor_open = self.editor_open.load(Ordering::Relaxed);
         let remote_active = self.network.has_remote_clients();
+        let ui_active = editor_open || remote_active;
+        if ui_active {
+            runtime.spectrum.process(channels, &self.output_spectrum);
+        }
         if remote_active {
             let mut peak = 0.0f32;
             for ch in channels {
@@ -1664,10 +1667,11 @@ impl<E> GraphHost<E> {
             }
             self.network.publish_meters(rms, peak);
         }
-        if editor_open || runtime.prepared.processor.mod_route_count() > 0 {
-            if editor_open {
-                runtime.prepared.processor.set_mod_telemetry_active(true);
-            }
+        runtime
+            .prepared
+            .processor
+            .set_mod_telemetry_active(ui_active);
+        if ui_active && (editor_open || runtime.prepared.processor.mod_route_count() > 0) {
             let mut meta = [0.0f32; 4];
             if let Some((meta_len, _)) = runtime
                 .prepared

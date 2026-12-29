@@ -210,12 +210,12 @@ fn a_note_on_the_boundary_does_not_relabel_the_previous_quantum() {
         offset: 0,
         kind: attack(2, 0.25),
     };
-    plan.process_with_events(
-        [&[0.0; 32], &[0.0; 32]],
-        [&mut [0.0; 32], &mut [0.0; 32]],
-        &[note],
-    )
-    .unwrap();
+    let quantum = manifold_core::graph::ACTIVE_MOD_SUB_BLOCK;
+    let zero = vec![0.0; quantum];
+    let mut out_l = vec![0.0; quantum];
+    let mut out_r = vec![0.0; quantum];
+    plan.process_with_events([&zero, &zero], [&mut out_l, &mut out_r], &[note])
+        .unwrap();
     assert_eq!(plan.mod_target_effective(6, 0), Some((0.75, 0.75)));
     plan.process([&[0.0; 1], &[0.0; 1]], [&mut [0.0; 1], &mut [0.0; 1]]);
     assert_eq!(plan.mod_target_effective(6, 0), Some((0.25, 0.25)));

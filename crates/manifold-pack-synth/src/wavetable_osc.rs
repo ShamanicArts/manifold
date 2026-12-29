@@ -3401,11 +3401,12 @@ impl WavetableOsc {
         let table_over_sr = TABLE_SIZE as f32 / eval_sr;
         let eco = self.quality_tier >= 2;
 
-        let sample_smooth_needed = (self.target[1] - self.freq_hz).abs() > 1e-5
-            || (self.target[2] - self.table_pos).abs() > 1e-6
-            || (self.target[4] - self.warp).abs() > 1e-6
-            || (self.target[9] - self.pm_index).abs() > 1e-6
-            || (self.target[10] - self.level).abs() > 1e-6;
+        let sample_smooth_needed = (self.target[1] - self.freq_hz).abs()
+            > self.target[1].abs() * 1e-5 + 1e-5
+            || (self.target[2] - self.table_pos).abs() > 1e-5
+            || (self.target[4] - self.warp).abs() > 1e-5
+            || (self.target[9] - self.pm_index).abs() > 1e-5
+            || (self.target[10] - self.level).abs() > 1e-5;
 
         if !sample_smooth_needed {
             self.freq_hz = self.target[1];
@@ -3463,7 +3464,21 @@ impl WavetableOsc {
                     if SINGLE_CH {
                         let mut dc_x = self.dc_x[ch];
                         let mut dc_y = self.dc_y[ch];
-                        if unison == 4 {
+                        if unison == 1 {
+                            let mut ph = self.phases[0];
+                            let inc = self.voice_inc[0];
+                            let g = gains_ch[0] * gain;
+                            for slot in &mut out_l[..frames] {
+                                let d = sample_table_linear(tbl, ph as f32) * g;
+                                let next = ph + inc;
+                                ph = if next >= 1.0 { next - 1.0 } else { next };
+                                let y = d - dc_x + dc_r * dc_y;
+                                dc_x = d;
+                                dc_y = y;
+                                *slot = y;
+                            }
+                            self.phases[0] = ph;
+                        } else if unison == 4 {
                             let gv = Simd4::load_slice(&gains_ch[0..]);
                             for slot in &mut out_l[..frames] {
                                 let pf =
@@ -3516,7 +3531,26 @@ impl WavetableOsc {
                         let mut dc_xr = self.dc_x[1];
                         let mut dc_yl = self.dc_y[0];
                         let mut dc_yr = self.dc_y[1];
-                        if unison == 4 {
+                        if unison == 1
+                            && (self.voice_gain_l[0] - self.voice_gain_r[0]).abs() <= 1e-7
+                        {
+                            let mut ph = self.phases[0];
+                            let inc = self.voice_inc[0];
+                            let g = self.voice_gain_l[0] * gain;
+                            for i in 0..frames {
+                                let d = sample_table_linear(tbl, ph as f32) * g;
+                                let next = ph + inc;
+                                ph = if next >= 1.0 { next - 1.0 } else { next };
+                                let y = d - dc_xl + dc_r * dc_yl;
+                                dc_xl = d;
+                                dc_yl = y;
+                                out_l[i] = y;
+                                out_r[i] = y;
+                            }
+                            self.phases[0] = ph;
+                            dc_xr = dc_xl;
+                            dc_yr = dc_yl;
+                        } else if unison == 4 {
                             let gl = Simd4::load_slice(&self.voice_gain_l[0..]);
                             let gr = Simd4::load_slice(&self.voice_gain_r[0..]);
                             for i in 0..frames {
@@ -3597,7 +3631,24 @@ impl WavetableOsc {
                     if SINGLE_CH {
                         let mut dc_x = self.dc_x[ch];
                         let mut dc_y = self.dc_y[ch];
-                        if unison == 4 {
+                        if unison == 1 {
+                            let mut ph = self.phases[0];
+                            let inc = self.voice_inc[0];
+                            let g = gains_ch[0] * gain;
+                            for slot in &mut out_l[..frames] {
+                                let pf = ph as f32;
+                                let s0 = sample_table_linear(tbl0, pf);
+                                let s1 = sample_table_linear(tbl1, pf);
+                                let d = (s0 + (s1 - s0) * ffrac) * g;
+                                let next = ph + inc;
+                                ph = if next >= 1.0 { next - 1.0 } else { next };
+                                let y = d - dc_x + dc_r * dc_y;
+                                dc_x = d;
+                                dc_y = y;
+                                *slot = y;
+                            }
+                            self.phases[0] = ph;
+                        } else if unison == 4 {
                             let gv = Simd4::load_slice(&gains_ch[0..]);
                             for slot in &mut out_l[..frames] {
                                 let pf =
@@ -3657,7 +3708,29 @@ impl WavetableOsc {
                         let mut dc_xr = self.dc_x[1];
                         let mut dc_yl = self.dc_y[0];
                         let mut dc_yr = self.dc_y[1];
-                        if unison == 4 {
+                        if unison == 1
+                            && (self.voice_gain_l[0] - self.voice_gain_r[0]).abs() <= 1e-7
+                        {
+                            let mut ph = self.phases[0];
+                            let inc = self.voice_inc[0];
+                            let g = self.voice_gain_l[0] * gain;
+                            for i in 0..frames {
+                                let pf = ph as f32;
+                                let s0 = sample_table_linear(tbl0, pf);
+                                let s1 = sample_table_linear(tbl1, pf);
+                                let d = (s0 + (s1 - s0) * ffrac) * g;
+                                let next = ph + inc;
+                                ph = if next >= 1.0 { next - 1.0 } else { next };
+                                let y = d - dc_xl + dc_r * dc_yl;
+                                dc_xl = d;
+                                dc_yl = y;
+                                out_l[i] = y;
+                                out_r[i] = y;
+                            }
+                            self.phases[0] = ph;
+                            dc_xr = dc_xl;
+                            dc_yr = dc_yl;
+                        } else if unison == 4 {
                             let gl = Simd4::load_slice(&self.voice_gain_l[0..]);
                             let gr = Simd4::load_slice(&self.voice_gain_r[0..]);
                             for i in 0..frames {
@@ -3872,11 +3945,11 @@ impl WavetableOsc {
 
         for i in 0..frames {
             if sample_smooth_needed {
-                self.freq_hz += (self.target[1] - self.freq_hz) * self.smooth;
-                self.table_pos += (self.target[2] - self.table_pos) * self.smooth;
-                self.warp += (self.target[4] - self.warp) * self.smooth;
-                self.pm_index += (self.target[9] - self.pm_index) * self.smooth;
-                self.level += (self.target[10] - self.level) * self.smooth;
+                self.freq_hz = smooth_step_f32(self.freq_hz, self.target[1], self.smooth);
+                self.table_pos = smooth_step_f32(self.table_pos, self.target[2], self.smooth);
+                self.warp = smooth_step_f32(self.warp, self.target[4], self.smooth);
+                self.pm_index = smooth_step_f32(self.pm_index, self.target[9], self.smooth);
+                self.level = smooth_step_f32(self.level, self.target[10], self.smooth);
                 let warp_stretch = warp_slope_stretch(warp_mode, self.warp);
                 let base_f = self.freq_hz;
                 if (base_f - self.last_freq_key).abs() > base_f * 1e-5 {
@@ -4367,6 +4440,12 @@ impl WavetableOsc {
             self.dc_y[1] = manifold_node::dsp_math::flush_denormal(self.dc_y[1]);
         }
     }
+}
+
+#[inline]
+fn smooth_step_f32(cur: f32, target: f32, coeff: f32) -> f32 {
+    let next = cur + (target - cur) * coeff;
+    if next == cur { target } else { next }
 }
 
 #[cfg(test)]
@@ -6483,6 +6562,40 @@ mod tests {
         eprintln!(
             "PC-068 wavetableOsc 16-voice dual-frame throughput: scalar={scalar_ns:.2} ns/sample, simd4_substep={simd_ns:.2} ns/sample, simd4_hoisted_1x={hoisted_ns:.2} ns/sample (speedup={:.2}x)",
             scalar_ns / hoisted_ns.max(1e-9)
+        );
+    }
+
+    #[test]
+    fn held_note_converges_without_f32_ulp_stall_into_fast_path() {
+        let mut osc = WavetableOsc::new(48_000.0, DEFAULTS);
+        // Jump from default 440 Hz to C5 (523.25116 Hz), tablePos=0.5, level=0.8.
+        assert!(osc.set_parameter(1, 523.251_16));
+        assert!(osc.set_parameter(2, 0.5));
+        assert!(osc.set_parameter(10, 0.8));
+        let mut l = [0.0f32; 128];
+        let mut r = [0.0f32; 128];
+        // ~60 ms of 48 kHz audio (24 blocks): every smoother must converge cleanly
+        // without stalling in f32 ULP so the 1x steady-state fast path activates.
+        for _ in 0..24 {
+            osc.process_planar(None, [&mut l, &mut r]);
+        }
+        assert!(
+            (osc.target[1] - osc.freq_hz).abs() <= osc.target[1].abs() * 1e-5 + 1e-5,
+            "freq_hz stalled in f32 ULP: cur={} target={}",
+            osc.freq_hz,
+            osc.target[1]
+        );
+        assert!(
+            (osc.target[2] - osc.table_pos).abs() <= 1e-5,
+            "table_pos stalled: cur={} target={}",
+            osc.table_pos,
+            osc.target[2]
+        );
+        assert!(
+            (osc.target[10] - osc.level).abs() <= 1e-5,
+            "level stalled: cur={} target={}",
+            osc.level,
+            osc.target[10]
         );
     }
 }

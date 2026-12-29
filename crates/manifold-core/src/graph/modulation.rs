@@ -13,7 +13,7 @@
 use manifold_node::{NodeId, graph_cmd};
 
 use super::param_offsets::NodeParamOffsetTable;
-use super::{CONTROL_SUB_BLOCK, CompiledNode, Kernel};
+use super::{CompiledNode, Kernel};
 use crate::voice_allocator::VoiceAllocator;
 
 pub const MAX_MOD_SOURCES: usize = 128;
@@ -448,6 +448,7 @@ pub(super) struct ModulationTable {
     target_count: usize,
     prev_targets: Box<[PrevModTarget]>,
     prev_target_count: usize,
+    sub_block_size: usize,
     sub_block_remaining: usize,
     needs_apply: bool,
     has_deferred_targets: bool,
@@ -456,7 +457,8 @@ pub(super) struct ModulationTable {
 }
 
 impl ModulationTable {
-    pub(super) fn new(nodes: &[CompiledNode]) -> Self {
+    pub(super) fn new(nodes: &[CompiledNode], sub_block_size: usize) -> Self {
+        let sub_block_size = sub_block_size.max(1);
         let mut cv_port_offsets = Vec::with_capacity(nodes.len());
         let mut cv_port_counts = Vec::with_capacity(nodes.len());
         let mut total_ports = 0usize;
@@ -481,7 +483,8 @@ impl ModulationTable {
             target_count: 0,
             prev_targets: vec![PrevModTarget::default(); MAX_MOD_TARGETS].into_boxed_slice(),
             prev_target_count: 0,
-            sub_block_remaining: CONTROL_SUB_BLOCK,
+            sub_block_size,
+            sub_block_remaining: sub_block_size,
             needs_apply: true,
             has_deferred_targets: false,
             cv_latch_swap_gen: 1,
@@ -1182,8 +1185,8 @@ impl ModulationTable {
         } else {
             self.cv_latch_swap_gen + 1
         };
-        let rem = (frames - self.sub_block_remaining) % CONTROL_SUB_BLOCK;
-        self.sub_block_remaining = CONTROL_SUB_BLOCK - rem;
+        let rem = (frames - self.sub_block_remaining) % self.sub_block_size;
+        self.sub_block_remaining = self.sub_block_size - rem;
         self.needs_apply = true;
     }
 
@@ -1194,7 +1197,7 @@ impl ModulationTable {
         for src in &mut self.sources[..self.source_slot_count] {
             src.newest_lane = None;
         }
-        self.sub_block_remaining = CONTROL_SUB_BLOCK;
+        self.sub_block_remaining = self.sub_block_size;
         self.needs_apply = true;
         self.has_deferred_targets = false;
         self.cv_latch_swap_gen = 1;

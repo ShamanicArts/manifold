@@ -284,6 +284,30 @@ impl Mseg {
     }
 
     #[inline]
+    fn find_segment(&self, t: f32) -> usize {
+        let last = self.point_count.saturating_sub(1);
+        for i in 0..last {
+            if t <= self.points[i + 1].time {
+                return i;
+            }
+        }
+        last.saturating_sub(1)
+    }
+
+    #[inline]
+    fn eval_curve_at_seg(&self, t: f32, seg: usize) -> f64 {
+        let a = self.points[seg];
+        let b = self.points[seg + 1];
+        let span = (b.time - a.time) as f64;
+        if span <= 1e-6 {
+            return b.value as f64;
+        }
+        let u = ((t - a.time) as f64 / span).clamp(0.0, 1.0);
+        let shaped = shape_segment(u, a.curve as f64);
+        a.value as f64 + (b.value as f64 - a.value as f64) * shaped
+    }
+
+    #[inline]
     fn eval_curve(&self, phase: f64) -> f64 {
         if self.point_count == 0 {
             return 0.0;
@@ -296,20 +320,8 @@ impl Mseg {
         if t >= self.points[last].time {
             return self.points[last].value as f64;
         }
-        for i in 0..last {
-            let a = self.points[i];
-            let b = self.points[i + 1];
-            if t >= a.time && t <= b.time {
-                let span = (b.time - a.time) as f64;
-                if span <= 1e-6 {
-                    return b.value as f64;
-                }
-                let u = ((t - a.time) as f64 / span).clamp(0.0, 1.0);
-                let shaped = shape_segment(u, a.curve as f64);
-                return a.value as f64 + (b.value as f64 - a.value as f64) * shaped;
-            }
-        }
-        self.points[last].value as f64
+        let seg = self.find_segment(t);
+        self.eval_curve_at_seg(t, seg)
     }
 
     pub fn meter_band(&self, band: usize) -> Option<f32> {
@@ -334,6 +346,9 @@ impl Mseg {
         phase_cv: Option<&[f32]>,
         out: &mut [f32],
     ) {
+        if out.is_empty() {
+            return;
+        }
         let inc = self.effective_rate() / self.sample_rate;
         let smooth_coeff = if self.smooth_ms <= 0.05 {
             1.0
@@ -342,10 +357,121 @@ impl Mseg {
         };
         let sustain_t =
             self.points[self.sustain_idx.min(self.point_count.saturating_sub(1))].time as f64;
+        let sustain_val = self.eval_curve(sustain_t);
         let loop_start_t =
             self.points[self.loop_start_idx.min(self.point_count.saturating_sub(1))].time as f64;
         let loop_end_t =
             self.points[self.loop_end_idx.min(self.point_count.saturating_sub(1))].time as f64;
+
+        // Check whether gate stays constant across the entire block (true for >99% of blocks).
+        let gate_steady = match gate {
+            None => self.prev_gate <= 0.5,
+            Some(buf) => {
+                let want_high = self.prev_gate > 0.5;
+                buf[..out.len()].iter().all(|&g| (g > 0.5) == want_high)
+            }
+        };
+
+        if gate_steady {
+            if let Some(buf) = gate {
+                self.prev_gate = buf[out.len() - 1];
+            }
+            if self.mode < 2 {
+                match self.stage {
+                    Stage::Idle if self.smoothed.abs() <= 1e-7 => {
+                        self.smoothed = 0.0;
+                        out.fill(if self.bipolar { -1.0 } else { 0.0 });
+                        return;
+                    }
+                    Stage::Sustaining if (self.smoothed - sustain_val).abs() <= 1e-7 => {
+                        self.smoothed = sustain_val;
+                        let v = if self.bipolar {
+                            (sustain_val * 2.0 - 1.0) as f32
+                        } else {
+                            sustain_val as f32
+                        };
+                        out.fill(v);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            // Fast 8-sample piecewise-chord evaluation for steady looping LFOs (mode 2)
+            // when phase stays inside one monotonic interval without wrapping.
+            if self.mode == 2
+                && self.point_count >= 2
+                && inc >= 0.0
+                && self.phase >= 0.0
+                && self.phase + inc * (out.len() as f64) < 1.0
+            {
+                let mut i = 0usize;
+                let n = out.len();
+                let last_pt = self.point_count - 1;
+                let first_t = self.points[0].time as f64;
+                let last_t = self.points[last_pt].time as f64;
+                while i < n {
+                    let rem = n - i;
+                    let p0 = self.phase;
+                    if p0 >= first_t && p0 < last_t {
+                        let seg = self.find_segment(p0 as f32);
+                        let seg_end = self.points[seg + 1].time as f64;
+                        let max_in_seg = if inc > 1e-12 {
+                            (((seg_end - p0) / inc).floor() as usize).max(1)
+                        } else {
+                            rem
+                        };
+                        let chunk = rem.min(max_in_seg).min(8);
+                        if chunk >= 2 && p0 + inc * (chunk as f64) <= seg_end {
+                            let v0 = self.eval_curve_at_seg(p0 as f32, seg);
+                            let p_end = p0 + inc * (chunk as f64);
+                            let v1 = self.eval_curve_at_seg(p_end as f32, seg);
+                            let dv = (v1 - v0) / (chunk as f64);
+                            let mut raw = v0;
+                            if smooth_coeff >= 1.0 {
+                                if self.bipolar {
+                                    for slot in &mut out[i..i + chunk] {
+                                        *slot = (raw * 2.0 - 1.0) as f32;
+                                        raw += dv;
+                                    }
+                                } else {
+                                    for slot in &mut out[i..i + chunk] {
+                                        *slot = raw as f32;
+                                        raw += dv;
+                                    }
+                                }
+                                self.smoothed = v0 + dv * ((chunk - 1) as f64);
+                            } else {
+                                for slot in &mut out[i..i + chunk] {
+                                    self.smoothed += smooth_coeff * (raw - self.smoothed);
+                                    *slot = if self.bipolar {
+                                        (self.smoothed * 2.0 - 1.0) as f32
+                                    } else {
+                                        self.smoothed as f32
+                                    };
+                                    raw += dv;
+                                }
+                            }
+                            self.phase = p_end;
+                            i += chunk;
+                            continue;
+                        }
+                    }
+                    let raw = self.eval_curve(p0);
+                    self.phase += inc;
+                    if self.phase >= 1.0 {
+                        self.phase -= self.phase.floor();
+                    }
+                    self.smoothed += smooth_coeff * (raw - self.smoothed);
+                    out[i] = if self.bipolar {
+                        (self.smoothed * 2.0 - 1.0) as f32
+                    } else {
+                        self.smoothed as f32
+                    };
+                    i += 1;
+                }
+                return;
+            }
+        }
 
         for (i, sample) in out.iter_mut().enumerate() {
             let g = gate.map_or(0.0, |b| b[i]);
@@ -399,13 +525,12 @@ impl Mseg {
                             }
                             v
                         }
-                        Stage::Sustaining => self.eval_curve(sustain_t),
+                        Stage::Sustaining => sustain_val,
                         Stage::Releasing => {
                             let v = if 1.0 - sustain_t > 1e-5 {
                                 let base = self.eval_curve(self.phase);
-                                let ref_sustain = self.eval_curve(sustain_t);
-                                if ref_sustain > 1e-4 {
-                                    (base / ref_sustain) * self.release_start_val
+                                if sustain_val > 1e-4 {
+                                    (base / sustain_val) * self.release_start_val
                                 } else {
                                     base
                                 }
