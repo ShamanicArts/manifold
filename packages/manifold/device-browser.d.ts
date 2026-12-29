@@ -94,8 +94,19 @@ export class BrowserDeviceHost {
   constructor(context: AudioContext | null, options?: BrowserDeviceOptions);
   readonly ready: boolean;
   readonly diagnostics: BrowserGraphHost['diagnostics'];
-  /** Prepare once; the caller controls its own sources and output routing. */
-  prepare(device: Device): Promise<this>;
+  /** Prepare once; the caller controls its own sources and output routing. In `remoteClient` mode, `device` may be omitted to hydrate directly from the host WebSocket `snapshot`. */
+  prepare(device?: Device | null): Promise<this>;
+  /** Prepare as an ultra-thin zero-lowering Remote UI client hydrated directly from the host WebSocket `snapshot` (no DSP graph lowering, no AudioContext/Wasm). */
+  prepareRemote(options?: {
+    readonly remoteWsUrl?: string;
+    readonly name?: string;
+    readonly controls?: readonly Record<string, unknown>[];
+    readonly values?: Readonly<Record<string, number>>;
+    readonly presets?: readonly Record<string, unknown>[];
+    readonly modSources?: readonly Record<string, unknown>[];
+    readonly waitForSnapshot?: boolean;
+    readonly timeoutMs?: number;
+  }): Promise<this>;
   /** Portable project with accepted controls. Await pending edits first. */
   toProjectJson(): string;
   toPresentation(): ReturnType<Device['toPresentation']>;

@@ -564,7 +564,7 @@ export function mountAuditionBar(container, options = {}) {
       enableTouchSurface(cb);
       let activePointerId = null;
       cb.addEventListener('pointerdown', (e) => {
-        if (e.isPrimary === false) return;
+        if (activePointerId !== null && activePointerId !== e.pointerId) return;
         e.preventDefault();
         activePointerId = e.pointerId ?? null;
         if (activePointerId != null) {

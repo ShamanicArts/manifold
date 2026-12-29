@@ -1340,6 +1340,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
   let latestMorphEditorMeta = null;
   let latestMorphBankSlots = [];
   let latestModRoutes = [];
+  let latestModSources = [];
   let latestAppState = null;
 
   const liveValues = new Map();
@@ -1523,7 +1524,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
   }
 
   function buildSnapshotPayload() {
-    const { name, controls } = getDeviceInfo();
+    const { name, controls, presets } = getDeviceInfo();
     const valuesObj = {};
     for (const ctrl of controls) {
       valuesObj[ctrl.path] = liveValues.has(ctrl.path) ? liveValues.get(ctrl.path) : ctrl.value;
@@ -1532,12 +1533,14 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       kind: 'snapshot',
       name,
       controls,
+      presets,
       values: valuesObj,
       hostConnected: countHostClients() > 0,
       hasFullUi: Boolean(resolveUpstreamAppTarget()),
       morphEditorMeta: latestMorphEditorMeta,
       morphBankSlots: latestMorphBankSlots,
       modRoutes: latestModRoutes,
+      modSources: latestModSources,
       appState: latestAppState,
       status: getStatus(),
     };
@@ -1629,6 +1632,50 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     }
   }
 
+  function applyParameterBatch(valuesInput, source, senderClient = null) {
+    const entries = Array.isArray(valuesInput)
+      ? valuesInput.map((item) => [item?.path ?? item?.name, item?.value])
+      : valuesInput && typeof valuesInput === 'object'
+        ? Object.entries(valuesInput)
+        : [];
+    if (!entries.length) return;
+    const changed = {};
+    const oscItems = [];
+    let count = 0;
+    for (const [pathOrName, rawValue] of entries) {
+      if (typeof pathOrName !== 'string' || !pathOrName) continue;
+      const path = pathOrName.startsWith('/') ? pathOrName : `/${pathOrName}`;
+      const ctrl = findControl(path);
+      let value = Number(rawValue);
+      if (!Number.isFinite(value)) continue;
+      if (ctrl) {
+        value = Math.max(ctrl.min, Math.min(ctrl.max, value));
+        if (ctrl.discrete) value = Math.round(value);
+      }
+      if (liveValues.has(path) && Math.fround(liveValues.get(path)) === Math.fround(value)) {
+        continue;
+      }
+      liveValues.set(path, value);
+      changed[path] = value;
+      count++;
+      if (source !== 'osc') {
+        oscItems.push([path, value, Boolean(ctrl?.discrete)]);
+      }
+    }
+    if (!count) return;
+    broadcastWs(
+      {
+        kind: 'parameters',
+        values: changed,
+        source,
+      },
+      { exclude: senderClient },
+    );
+    for (const [path, value, discrete] of oscItems) {
+      sendOscFeedback(path, value, discrete);
+    }
+  }
+
   function handleWsMessage(client, text) {
     let msg;
     try {
@@ -1666,6 +1713,9 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
         }
         if (Array.isArray(msg.modRoutes)) {
           latestModRoutes = msg.modRoutes;
+        }
+        if (Array.isArray(msg.modSources)) {
+          latestModSources = msg.modSources;
         }
         if (Object.hasOwn(msg, 'appState')) {
           latestAppState = msg.appState ?? null;
@@ -1706,6 +1756,11 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       if (typeof target === 'string' && target.length > 0) {
         applyParameterUpdate(target, msg.value, msg.normalized, client.role, client);
       }
+      return;
+    }
+
+    if (msg.kind === 'parameters') {
+      applyParameterBatch(msg.values, client.role, client);
       return;
     }
 

@@ -218,7 +218,7 @@ export function mountHarmonicEditor(element, spec = {}) {
 
   let harmPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (harmPointerId !== null && harmPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     dragging = true;
@@ -916,7 +916,7 @@ export function mountChainRack(element, spec = {}) {
 
   let chainPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (chainPointerId !== null && chainPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     const rect = canvas.getBoundingClientRect();

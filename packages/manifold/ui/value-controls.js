@@ -1401,7 +1401,7 @@ function bindNumericSurface({
 
   onRegisterListener(surfaceEl, 'pointerdown', (e) => {
     if (getDisabled() || editing) return;
-    if (e.isPrimary === false) return;
+    if (dragPointerId !== null && dragPointerId !== (e.pointerId ?? null)) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
 
     e.preventDefault?.();

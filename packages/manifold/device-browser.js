@@ -343,6 +343,8 @@ export class BrowserDeviceHost {
   #byPath = new Map();
   #values = new Map();
   #snapshot = Object.freeze({});
+  #snapshotDirty = false;
+  #remoteSnapshotResolvers = [];
   #controls = Object.freeze({});
   #presets = Object.freeze([]);
   #resourcePool = createResourcePool();
@@ -387,6 +389,7 @@ export class BrowserDeviceHost {
   #morphEditorMeta = null;
   #networkControlUnsub = null;
   #suppressNetworkOut = false;
+  #batchingNetworkOut = false;
 
   constructor(context, options = {}) {
     this.#context = context;
@@ -426,7 +429,9 @@ export class BrowserDeviceHost {
   }
 
   get ready() {
-    return !this.#closed && !!this.#session && (this.#remoteClientMode || this.#host.ready);
+    if (this.#closed) return false;
+    if (this.#remoteClientMode) return this.#host.ready;
+    return !!this.#session && this.#host.ready;
   }
   get diagnostics() {
     return this.#host.diagnostics;
@@ -482,6 +487,10 @@ export class BrowserDeviceHost {
   }
   /** Accepted control values by name, as one frozen snapshot that changes identity only on change. */
   get values() {
+    if (this.#snapshotDirty) {
+      this.#snapshot = Object.freeze(Object.fromEntries(this.#values));
+      this.#snapshotDirty = false;
+    }
     return this.#snapshot;
   }
   /** Declared control metadata by name. */
@@ -583,7 +592,7 @@ export class BrowserDeviceHost {
     this.#controls = Object.freeze(
       Object.fromEntries([...this.#byName].map(([name, entry]) => [name, entry.meta])),
     );
-    this.#snapshot = Object.freeze(Object.fromEntries(this.#values));
+    this.#snapshotDirty = true;
     this.#session = new LiveGraphSession(
       graph,
       (route) => this.#host.setRoute(route),
@@ -594,7 +603,164 @@ export class BrowserDeviceHost {
     );
   }
 
+  #hydrateFromRemoteCatalog({ name, controls, values, presets, modSources } = {}) {
+    if (!this.#device) {
+      this.#device = {
+        name: typeof name === 'string' && name ? name : 'Remote Device',
+        toPresentation: () => ({
+          name: typeof name === 'string' && name ? name : 'Remote Device',
+          controls: Object.values(this.#controls),
+        }),
+      };
+    }
+    if (this.#midi.size === 0) {
+      this.#midi.set('midi', 0);
+    }
+    if (Array.isArray(controls) && controls.length > 0 && this.#byName.size === 0) {
+      let idx = 0;
+      for (const raw of controls) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rawPath =
+          typeof raw.path === 'string' && raw.path
+            ? raw.path.startsWith('/')
+              ? raw.path
+              : `/${raw.path}`
+            : typeof raw.key === 'string' && raw.key
+              ? `/${raw.key.replace(/^\/+/, '')}`
+              : null;
+        if (!rawPath) continue;
+        const ctrlName =
+          typeof raw.key === 'string' && raw.key ? raw.key : rawPath.replace(/^\/+/, '');
+        const min = Number.isFinite(Number(raw.min)) ? Number(raw.min) : 0;
+        const max = Number.isFinite(Number(raw.max)) ? Number(raw.max) : 1;
+        const def = Number.isFinite(Number(raw.default))
+          ? Number(raw.default)
+          : Number.isFinite(Number(raw.value))
+            ? Number(raw.value)
+            : min;
+        const meta = Object.freeze({
+          id: ctrlName,
+          path: rawPath,
+          label: typeof raw.label === 'string' && raw.label ? raw.label : ctrlName,
+          min,
+          max,
+          default: def,
+          unit: typeof raw.unit === 'string' ? raw.unit : '',
+          group: typeof raw.group === 'string' ? raw.group : 'Controls',
+          discrete: Boolean(raw.discrete),
+          ...(Array.isArray(raw.choices) ? { choices: Object.freeze([...raw.choices]) } : {}),
+        });
+        const entry = {
+          name: ctrlName,
+          control: null,
+          endpoint: { nodeId: 0, id: idx++, default: def },
+          meta,
+        };
+        this.#byName.set(ctrlName, entry);
+        this.#byPath.set(rawPath, entry);
+        const val =
+          values && typeof values === 'object' && typeof values[rawPath] === 'number'
+            ? values[rawPath]
+            : values && typeof values === 'object' && typeof values[ctrlName] === 'number'
+              ? values[ctrlName]
+              : Number.isFinite(Number(raw.value))
+                ? Number(raw.value)
+                : def;
+        this.#values.set(ctrlName, val);
+      }
+      this.#controls = Object.freeze(
+        Object.fromEntries([...this.#byName].map(([k, entry]) => [k, entry.meta])),
+      );
+      this.#snapshotDirty = true;
+    }
+    if (Array.isArray(presets) && presets.length > 0 && this.#presets.length === 0) {
+      this.#presets = Object.freeze(
+        presets
+          .filter((p) => p && typeof p.name === 'string')
+          .map((p) =>
+            Object.freeze({
+              name: p.name,
+              ...(p.category !== undefined ? { category: p.category } : {}),
+              ...(Array.isArray(p.tags) ? { tags: Object.freeze([...p.tags]) } : {}),
+              values: Object.freeze({}),
+            }),
+          ),
+      );
+    }
+    if (Array.isArray(modSources) && modSources.length > 0 && this.#modSources.length === 0) {
+      const list = [];
+      let slot = 0;
+      for (const s of modSources) {
+        if (!s || typeof s.key !== 'string' || !s.key) continue;
+        const info = Object.freeze({
+          key: s.key,
+          label: typeof s.label === 'string' && s.label ? s.label : s.key,
+          bipolar: Boolean(s.bipolar),
+          slot: slot++,
+          voiceSlots: null,
+          reduction: 'first',
+        });
+        list.push(info);
+        this.#modSourceByKey.set(info.key, info);
+      }
+      this.#modSources = Object.freeze(list);
+    }
+  }
+
+  /**
+   * Prepare as an ultra-thin zero-lowering Remote UI client hydrated directly from the host's
+   * WebSocket `snapshot` (never builds or lowers the DSP graph, never touches AudioContext/Wasm).
+   */
+  async prepareRemote(options = {}) {
+    if (this.#started || this.#closed)
+      throw new Error('Create a new host to prepare another device');
+    if (!this.#remoteClientMode) {
+      this.#remoteClientMode = true;
+      this.#host = createRemoteGraphHostAdapter((payload) => this.#sendRemoteWs(payload));
+      this.#preparedRuntime = null;
+    }
+    if (typeof options.remoteWsUrl === 'string' && options.remoteWsUrl.trim()) {
+      this.#remoteWsUrlOverride = options.remoteWsUrl.trim();
+    }
+    this.#started = true;
+    await this.#host.prepare(null);
+    if (this.#closed) throw new Error('Device host was closed during preparation');
+    this.#hydrateFromRemoteCatalog(options);
+
+    const waitForSnapshot = options.waitForSnapshot !== false;
+    const timeoutMs = Number.isFinite(Number(options.timeoutMs))
+      ? Math.max(0, Number(options.timeoutMs))
+      : 2000;
+
+    let snapshotPromise = null;
+    if (waitForSnapshot && typeof globalThis.WebSocket === 'function') {
+      snapshotPromise = new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(done, timeoutMs);
+        if (typeof timer.unref === 'function') timer.unref();
+        this.#remoteSnapshotResolvers.push(done);
+      });
+    }
+
+    this.#connectRemoteClientWs();
+    if (snapshotPromise && this.#networkWs) {
+      await snapshotPromise;
+    } else if (this.#remoteSnapshotResolvers.length > 0) {
+      for (const fn of this.#remoteSnapshotResolvers.splice(0)) fn();
+    }
+    return this;
+  }
+
   async prepare(device) {
+    if (this.#remoteClientMode && !device) {
+      return this.prepareRemote();
+    }
     if (this.#started || this.#closed)
       throw new Error('Create a new host to prepare another device');
     const lowered = lowerDevice(device);
@@ -680,23 +846,28 @@ export class BrowserDeviceHost {
       this.#values.set(entry.name, value);
       changed.push([entry, value]);
     }
-    if (!changed.length) return;
-    this.#snapshot = Object.freeze(Object.fromEntries(this.#values));
+    if (!changed.length) return changed;
+    this.#snapshotDirty = true;
     const prevSuppress = this.#suppressNetworkOut;
     if (suppressNetwork) this.#suppressNetworkOut = true;
+    const getValues = () => this.values;
     try {
-      for (const [entry, value] of changed)
-        for (const listener of [...this.#listeners])
-          listener({
-            name: entry.name,
-            path: entry.meta.path,
-            control: entry.control,
-            value,
-            values: this.#snapshot,
-          });
+      for (const [entry, value] of changed) {
+        const event = {
+          name: entry.name,
+          path: entry.meta.path,
+          control: entry.control,
+          value,
+          get values() {
+            return getValues();
+          },
+        };
+        for (const listener of [...this.#listeners]) listener(event);
+      }
     } finally {
       this.#suppressNetworkOut = prevSuppress;
     }
+    return changed;
   }
 
   #accept(project, entries) {
@@ -719,16 +890,20 @@ export class BrowserDeviceHost {
       }
     }
     if (!changed.length) return;
-    this.#snapshot = Object.freeze(Object.fromEntries(this.#values));
-    for (const [entry, value] of changed)
-      for (const listener of [...this.#listeners])
-        listener({
-          name: entry.name,
-          path: entry.meta.path,
-          control: entry.control,
-          value,
-          values: this.#snapshot,
-        });
+    this.#snapshotDirty = true;
+    const getValues = () => this.values;
+    for (const [entry, value] of changed) {
+      const event = {
+        name: entry.name,
+        path: entry.meta.path,
+        control: entry.control,
+        value,
+        get values() {
+          return getValues();
+        },
+      };
+      for (const listener of [...this.#listeners]) listener(event);
+    }
   }
 
   toPresentation() {
@@ -942,17 +1117,45 @@ export class BrowserDeviceHost {
     const edits = Object.entries(values).map(([control, value]) => this.#edit(control, value));
     if (new Set(edits.map((edit) => edit.entry)).size !== edits.length)
       fail('setControls names each control once');
-    if (!edits.length) return this.#snapshot;
+    if (!edits.length) return this.values;
     const seq = ++this.#controlSeq;
     const fromNetwork = this.#suppressNetworkOut;
     for (const { entry } of edits) this.#latestControlSeq.set(entry.name, seq);
-    this.#publish(
-      edits.map(({ entry, value }) => [entry, value]),
-      { suppressNetwork: fromNetwork },
-    );
+    const sendAsBatch = !fromNetwork && edits.length > 1 && Boolean(this.#networkWs);
+    const prevBatching = this.#batchingNetworkOut;
+    if (sendAsBatch) this.#batchingNetworkOut = true;
+    let changed;
+    try {
+      changed = this.#publish(
+        edits.map(({ entry, value }) => [entry, value]),
+        { suppressNetwork: fromNetwork },
+      );
+    } finally {
+      this.#batchingNetworkOut = prevBatching;
+    }
+    if (sendAsBatch && changed.length > 0) {
+      if (changed.length === 1) {
+        const [entry, value] = changed[0];
+        this.#sendRemoteWs({
+          kind: 'parameter',
+          path: entry.meta.path,
+          name: entry.name,
+          value,
+        });
+      } else {
+        const batchValues = {};
+        for (const [entry, value] of changed) {
+          batchValues[entry.meta.path] = value;
+        }
+        this.#sendRemoteWs({
+          kind: 'parameters',
+          values: batchValues,
+        });
+      }
+    }
     if (this.#remoteClientMode) {
       for (const { entry } of edits) this.#latestControlSeq.delete(entry.name);
-      return this.#snapshot;
+      return this.values;
     }
     try {
       const acceptedValues =
@@ -979,7 +1182,7 @@ export class BrowserDeviceHost {
       if (pairs.length) {
         this.#publish(pairs, { f32Tolerance: true, suppressNetwork: fromNetwork });
       }
-      return this.#snapshot;
+      return this.values;
     } catch (error) {
       const project = this.#session.toProject();
       const reverted = [];
@@ -1034,9 +1237,7 @@ export class BrowserDeviceHost {
     }
 
     const snapshot =
-      Object.keys(mergedControls).length > 0
-        ? await this.setControls(mergedControls)
-        : this.#snapshot;
+      Object.keys(mergedControls).length > 0 ? await this.setControls(mergedControls) : this.values;
 
     if (Array.isArray(preset.modRoutes)) {
       const isConcrete =
@@ -2309,6 +2510,39 @@ export class BrowserDeviceHost {
     }
   }
 
+  #applyInboundNetworkControlBatch(valuesObj) {
+    if (this.#closed || !this.ready || !valuesObj || typeof valuesObj !== 'object') return;
+    const entries = Array.isArray(valuesObj)
+      ? valuesObj.map((item) => [item?.path ?? item?.name, item?.value])
+      : Object.entries(valuesObj);
+    const batch = {};
+    let count = 0;
+    for (const [pathOrName, rawValue] of entries) {
+      if (typeof pathOrName !== 'string' || !pathOrName) continue;
+      const entry = pathOrName.startsWith('/')
+        ? this.#byPath.get(pathOrName)
+        : this.#byName.get(pathOrName);
+      if (!entry) continue;
+      let value = Number(rawValue);
+      if (!Number.isFinite(value)) continue;
+      value = Math.max(entry.meta.min, Math.min(entry.meta.max, value));
+      if (entry.meta.discrete) value = Math.round(value);
+      const current = this.#values.get(entry.name);
+      if (typeof current === 'number' && Math.fround(current) === Math.fround(value)) {
+        continue;
+      }
+      batch[entry.meta.path] = value;
+      count++;
+    }
+    if (!count) return;
+    this.#suppressNetworkOut = true;
+    try {
+      this.setControls(batch).catch(() => {});
+    } finally {
+      this.#suppressNetworkOut = false;
+    }
+  }
+
   #connectRemoteClientWs() {
     if (typeof globalThis.WebSocket !== 'function' || this.#closed) return;
     const cfg = globalThis.__MANIFOLD_REMOTE_CLIENT__ ?? {};
@@ -2340,7 +2574,7 @@ export class BrowserDeviceHost {
     };
 
     this.#networkControlUnsub = this.onControl((change) => {
-      if (this.#suppressNetworkOut || this.#networkWs !== ws) return;
+      if (this.#suppressNetworkOut || this.#batchingNetworkOut || this.#networkWs !== ws) return;
       this.#sendRemoteWs({
         kind: 'parameter',
         path: change.path,
@@ -2376,6 +2610,7 @@ export class BrowserDeviceHost {
           msg.hostConnected ? 'live' : 'wait',
           msg.hostConnected ? 'Live' : 'Host Reloading…',
         );
+        this.#hydrateFromRemoteCatalog(msg);
         let morphChanged = false;
         if (Object.hasOwn(msg, 'morphEditorMeta')) {
           this.#morphEditorMeta = msg.morphEditorMeta ?? null;
@@ -2416,6 +2651,9 @@ export class BrowserDeviceHost {
           }).catch(() => {});
         }
         if (morphChanged) this.#notifyMorphState();
+        if (this.#remoteSnapshotResolvers.length > 0) {
+          for (const fn of this.#remoteSnapshotResolvers.splice(0)) fn();
+        }
       } else if (msg.kind === 'host-status') {
         setPill(
           msg.hostConnected ? 'live' : 'wait',
@@ -2424,6 +2662,8 @@ export class BrowserDeviceHost {
       } else if (msg.kind === 'parameter') {
         const target = typeof msg.path === 'string' ? msg.path : msg.name;
         this.#applyInboundNetworkControl(target, msg.value, msg.normalized);
+      } else if (msg.kind === 'parameters') {
+        this.#applyInboundNetworkControlBatch(msg.values);
       } else if (msg.kind === 'morph-state') {
         let morphChanged = false;
         if (Object.hasOwn(msg, 'morphEditorMeta')) {
@@ -2486,10 +2726,15 @@ export class BrowserDeviceHost {
       ...(loc?.pathname ? { appPath: loc.pathname } : {}),
       controls: this.#serializeBridgeControls(),
       presets: this.#serializeBridgePresets(),
-      values: { ...this.#snapshot },
+      values: { ...this.values },
       morphEditorMeta: this.#morphEditorMeta,
       morphBankSlots: [...this.#morphBankSlots],
       modRoutes: [...this.#modRoutesSnapshot],
+      modSources: this.#modSources.map((s) => ({
+        key: s.key,
+        label: s.label,
+        bipolar: Boolean(s.bipolar),
+      })),
       appState: this.#remoteAppState,
     };
   }
@@ -2519,7 +2764,13 @@ export class BrowserDeviceHost {
     this.#networkWsUrl = wsUrl;
 
     this.#networkControlUnsub = this.onControl((change) => {
-      if (this.#suppressNetworkOut || this.#networkWs !== ws || ws.readyState !== 1) return;
+      if (
+        this.#suppressNetworkOut ||
+        this.#batchingNetworkOut ||
+        this.#networkWs !== ws ||
+        ws.readyState !== 1
+      )
+        return;
       this.#sendRemoteWs({
         kind: 'parameter',
         path: change.path,
@@ -2547,6 +2798,8 @@ export class BrowserDeviceHost {
       if (msg.kind === 'parameter') {
         const target = typeof msg.path === 'string' ? msg.path : msg.name;
         this.#applyInboundNetworkControl(target, msg.value, msg.normalized);
+      } else if (msg.kind === 'parameters') {
+        this.#applyInboundNetworkControlBatch(msg.values);
       } else if (msg.kind === 'xy') {
         if (typeof msg.xPath === 'string') {
           this.#applyInboundNetworkControl(msg.xPath, msg.x, msg.nx);
@@ -3076,6 +3329,9 @@ export class BrowserDeviceHost {
     this.#morphStateListeners.clear();
     this.#remoteAppStateListeners.clear();
     this.#remoteMessageListeners.clear();
+    if (this.#remoteSnapshotResolvers.length > 0) {
+      for (const fn of this.#remoteSnapshotResolvers.splice(0)) fn();
+    }
     try {
       await this.#host.close();
     } finally {

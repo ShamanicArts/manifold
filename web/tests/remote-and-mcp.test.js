@@ -23,6 +23,8 @@ import {
 } from '../../packages/manifold/index.js';
 import { BrowserDeviceHost } from '../../packages/manifold/device-browser.js';
 import { startInstrument } from '../../packages/manifold/browser.js';
+import { bindContinuousDrag } from '../../packages/manifold/ui/touch-drag.js';
+import { mountCompactSlider } from '../../packages/manifold/ui/compact-slider.js';
 import { withIframeAudioWorklet } from './support/iframe-worklet.js';
 
 function startPreviewServer(html = '<!doctype html><html><head><title>Morphulator</title></head><body><div id="stage"></div></body></html>') {
@@ -896,4 +898,225 @@ test('Browser MCP end-to-end against real Wasm BrowserDeviceHost: audition_notes
     else process.env.MANIFOLD_MCP_REGISTRY_PATH = prevReg;
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Zero-lowering Dumb Remote Client: prepareRemote() hydrates controls/presets/modSources from WS snapshot and batches setControls into one { kind: "parameters" } frame', async () => {
+  const apiSrv = await startPreviewServer();
+  const apiBridge = createPreviewNetworkBridge({ server: apiSrv });
+  const apiBase = `http://127.0.0.1:${apiSrv.address().port}`;
+  const realFetch = globalThis.fetch;
+
+  let dumbRemote = null;
+  let spyWs = null;
+  try {
+    await withIframeAudioWorklet(async ({ ctx }) => {
+      const wasmFetch = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        const s = typeof url === 'string' ? url : url instanceof URL ? url.href : '';
+        if (s.startsWith('http://') || s.startsWith('https://')) {
+          return realFetch(url, init);
+        }
+        return wasmFetch(url, init);
+      };
+
+      const device = createRemoteTestInstrument();
+      const host = new BrowserDeviceHost(ctx, { bridgeUrl: apiBase });
+      await host.prepare(device);
+      const st = await host.configureNetwork({
+        remoteUiEnabled: true,
+        remoteUiPort: 0,
+        remoteBindAddr: '127.0.0.1',
+      });
+      await waitForCondition(() => apiBridge.getStatus().hostConnected === true, 3000, 'hostConnected');
+
+      // Spy WS to inspect exact frames forwarded across bridge
+      const remoteWsUrl = `ws://127.0.0.1:${st.remoteUiPort}/__manifold/ws?role=remote`;
+      spyWs = new WebSocket(remoteWsUrl);
+      const spyFrames = [];
+      await new Promise((resolve, reject) => {
+        spyWs.onopen = () => {
+          spyWs.send(JSON.stringify({ kind: 'hello', role: 'remote' }));
+          resolve();
+        };
+        spyWs.onerror = reject;
+      });
+      spyWs.onmessage = (ev) => {
+        try {
+          spyFrames.push(JSON.parse(String(ev.data)));
+        } catch {}
+      };
+      await new Promise((r) => setTimeout(r, 40));
+      spyFrames.length = 0;
+
+      // Boot Dumb Remote Client with ZERO device argument (no lowerDevice(), no AudioContext!)
+      dumbRemote = new BrowserDeviceHost(null, {
+        remoteClient: true,
+        remoteWsUrl,
+      });
+      await dumbRemote.prepare(); // delegates to prepareRemote() automatically!
+      assert.equal(dumbRemote.ready, true);
+      assert.ok(dumbRemote.controls.cutoff, 'cutoff hydrated from WS snapshot');
+      assert.ok(dumbRemote.controls.morphX, 'morphX hydrated from WS snapshot');
+      assert.deepEqual(
+        dumbRemote.presets.map((p) => p.name),
+        ['Warm Pad', 'Bright Pluck'],
+      );
+      assert.ok(dumbRemote.modSources.some((s) => s.key === 'lfo1'));
+
+      // Verify lazy values snapshot preserves strict identity when unchanged
+      const snapA = dumbRemote.values;
+      const snapB = dumbRemote.values;
+      assert.equal(snapA, snapB);
+
+      // Multi-control setControls() emits ONE batched { kind: 'parameters' } frame
+      await dumbRemote.setControls({ morphX: 0.72, morphY: 0.28, cutoff: 3200 });
+      assert.notEqual(dumbRemote.values, snapA);
+
+      await waitForCondition(
+        () =>
+          Math.abs(host.values.morphX - 0.72) < 1e-4 &&
+          Math.abs(host.values.morphY - 0.28) < 1e-4 &&
+          Math.abs(host.values.cutoff - 3200) < 1,
+        3000,
+        'host applied batched parameters',
+      );
+      await new Promise((r) => setTimeout(r, 60));
+
+      const batchedFrames = spyFrames.filter((f) => f.kind === 'parameters');
+      const singleFrames = spyFrames.filter((f) => f.kind === 'parameter');
+      assert.equal(batchedFrames.length, 1, 'expected exactly 1 batched { kind: "parameters" } frame');
+      assert.equal(singleFrames.length, 0, 'expected 0 individual { kind: "parameter" } frames');
+      assert.equal(Object.keys(batchedFrames[0].values).length, 3);
+
+      await dumbRemote.close();
+      assert.equal(dumbRemote.ready, false);
+      await host.close();
+    });
+  } finally {
+    await dumbRemote?.close().catch(() => {});
+    if (spyWs && spyWs.readyState <= 1) spyWs.close();
+    apiBridge.close();
+    await new Promise((r) => apiSrv.close(r));
+  }
+});
+
+test('Multi-touch UI controls: second finger (isPrimary: false) drives a second control simultaneously while per-control ownership ignores stray extra fingers on the same control', () => {
+  const makeFakeEl = () => {
+    const listeners = new Map();
+    const attrs = new Map();
+    const classes = new Set();
+    const children = [];
+    const el = {
+      style: {},
+      dataset: {},
+      children,
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        toggle: (n, force) => (force ? classes.add(n) : classes.delete(n)),
+        contains: (n) => classes.has(n),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      addEventListener: (type, fn) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener: (type, fn) => listeners.get(type)?.delete(fn),
+      dispatch: (type, ev) => {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
+      },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 24, right: 200, bottom: 24 }),
+      setPointerCapture: () => {},
+      releasePointerCapture: () => {},
+      replaceChildren: (...nodes) => {
+        children.length = 0;
+        children.push(...nodes);
+      },
+      append: (...nodes) => children.push(...nodes),
+      appendChild: (n) => {
+        children.push(n);
+        return n;
+      },
+      ownerDocument: null,
+    };
+    return el;
+  };
+
+  // 1. bindContinuousDrag accepts simultaneous Finger 1 (isPrimary: true) on A and Finger 2 (isPrimary: false) on B
+  const elA = makeFakeEl();
+  const elB = makeFakeEl();
+  const movesA = [];
+  const movesB = [];
+  const cleanA = bindContinuousDrag(elA, { onMove: (e) => movesA.push([e.pointerId, e.clientX]) });
+  const cleanB = bindContinuousDrag(elB, { onMove: (e) => movesB.push([e.pointerId, e.clientX]) });
+
+  elA.dispatch('pointerdown', {
+    pointerId: 1,
+    isPrimary: true,
+    pointerType: 'touch',
+    clientX: 10,
+    preventDefault() {},
+  });
+  // Second finger on B has isPrimary: false -> MUST be accepted!
+  elB.dispatch('pointerdown', {
+    pointerId: 2,
+    isPrimary: false,
+    pointerType: 'touch',
+    clientX: 50,
+    preventDefault() {},
+  });
+  // Third finger on A while pointer 1 owns A -> MUST be ignored!
+  elA.dispatch('pointerdown', {
+    pointerId: 3,
+    isPrimary: false,
+    pointerType: 'touch',
+    clientX: 190,
+    preventDefault() {},
+  });
+
+  elA.dispatch('pointermove', { pointerId: 1, isPrimary: true, clientX: 40, preventDefault() {} });
+  elA.dispatch('pointermove', { pointerId: 3, isPrimary: false, clientX: 195, preventDefault() {} });
+  elB.dispatch('pointermove', { pointerId: 2, isPrimary: false, clientX: 120, preventDefault() {} });
+
+  assert.deepEqual(movesA, [[1, 40]], 'A tracks only its owning pointer 1');
+  assert.deepEqual(movesB, [[2, 120]], 'B accepts non-primary finger 2 simultaneously');
+  cleanA();
+  cleanB();
+
+  // 2. mountCompactSlider accepts isPrimary: false on Finger 2
+  const fakeDoc = {
+    createElement: () => makeFakeEl(),
+    getElementById: () => ({ id: 'mf-dom-controls-css' }),
+    head: { appendChild() {} },
+    body: { appendChild() {} },
+  };
+  const sliderEl = makeFakeEl();
+  sliderEl.ownerDocument = fakeDoc;
+  const values = [];
+  const slider = mountCompactSlider(sliderEl, {
+    label: 'Cutoff',
+    min: 0,
+    max: 1,
+    value: 0.2,
+    onChange: (v) => values.push(v),
+  });
+  sliderEl.dispatch('pointerdown', {
+    pointerId: 2,
+    isPrimary: false,
+    pointerType: 'touch',
+    clientX: 40,
+    shiftKey: false,
+    preventDefault() {},
+  });
+  sliderEl.dispatch('pointermove', {
+    pointerId: 2,
+    isPrimary: false,
+    pointerType: 'touch',
+    clientX: 140,
+    shiftKey: false,
+    preventDefault() {},
+  });
+  assert.ok(values.length > 0 && values.at(-1) > 0.5, `expected slider to drag with Finger 2 (isPrimary: false), got ${JSON.stringify(values)}`);
+  slider.destroy();
 });

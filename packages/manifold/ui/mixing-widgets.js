@@ -438,7 +438,7 @@ export function mountFader(element, spec = {}) {
   let faderPointerId = null;
   on(element, 'pointerdown', (e) => {
     if (disabled) return;
-    if (e.isPrimary === false) return;
+    if (faderPointerId !== null && faderPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     focusWithoutRing(element);
@@ -863,7 +863,7 @@ export function mountSpatialPanner(element, spec = {}) {
 
   let panPointerId = null;
   on(element, 'pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (panPointerId !== null && panPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     const rect = element.getBoundingClientRect();

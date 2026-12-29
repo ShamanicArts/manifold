@@ -306,7 +306,7 @@ export function mountGridSurface(element, spec = {}) {
       card.append(resizeHandle);
 
       const startDrag = (mode, e) => {
-        if (e.isPrimary === false) return;
+        if (activeDrag && activeDrag.pointerId !== e.pointerId) return;
         if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
         if (mode === 'move' && e.target.closest?.('button, input, select, canvas, .mf-dropdown'))
           return;

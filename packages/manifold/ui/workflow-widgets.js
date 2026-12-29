@@ -363,7 +363,7 @@ export function mountPianoRoll(element, spec = {}) {
 
   let prPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (prPointerId !== null && prPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0 && e.button !== 2)
       return;
     e.preventDefault();
@@ -1086,7 +1086,7 @@ export function mountPatchbay(element, spec = {}) {
 
   let patchPointerId = null;
   editor.listen(canvas, 'pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (patchPointerId !== null && patchPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const { width: w, height: h } = measure();
     const posMap = jackPositions(w, h);

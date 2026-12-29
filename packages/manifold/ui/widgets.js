@@ -638,7 +638,7 @@ export function mountSegmented(element, spec = {}) {
 
   let choicePointerId = null;
   on(element, 'pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (choicePointerId !== null && choicePointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     blurUnrelatedActiveElement(element);
@@ -781,7 +781,7 @@ export function mountRadio(element, spec = {}) {
 
   let choicePointerId = null;
   on(element, 'pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (choicePointerId !== null && choicePointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     blurUnrelatedActiveElement(element);
@@ -988,7 +988,7 @@ export function mountNumberBox(element, spec = {}) {
   const handlePointerDown = (e) => {
     if (lastDownEvent === e) return;
     lastDownEvent = e;
-    if (e.isPrimary === false) return;
+    if (nbPointerId !== null && nbPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     if (isStepControlTarget(e)) return;
     e.preventDefault();
@@ -1732,7 +1732,7 @@ export function mountKnob(element, spec = {}) {
   let knobPointerId = null;
   on(element, 'pointerdown', (e) => {
     if (disabled) return;
-    if (e.isPrimary === false) return;
+    if (knobPointerId !== null && knobPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     focusWithoutRing(element);
@@ -2002,7 +2002,7 @@ export function mountXYPad(element, spec = {}) {
 
   let xyPointerId = null;
   on(element, 'pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (xyPointerId !== null && xyPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     focusWithoutRing(element);

@@ -179,7 +179,7 @@ export function mountTransportBar(element, spec = {}) {
   let dragStartBpm = state.bpm;
   let bpmPointerId = null;
   bpmBox.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (bpmPointerId !== null && bpmPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     bpmPointerId = e.pointerId;
@@ -598,7 +598,7 @@ export function mountTimeline(element, spec = {}) {
 
   let tlPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (tlPointerId !== null && tlPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const r = canvas.getBoundingClientRect();
     const x = e.clientX - r.left;
@@ -1021,7 +1021,7 @@ export function mountAutomationCurve(element, spec = {}) {
 
   let autoPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (autoPointerId !== null && autoPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0 && e.button !== 2)
       return;
     e.preventDefault();

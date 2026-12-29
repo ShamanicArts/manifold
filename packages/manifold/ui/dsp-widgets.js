@@ -220,7 +220,7 @@ export function mountAdsr(element, spec = {}) {
 
   let adsrPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (adsrPointerId !== null && adsrPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const rect = element.getBoundingClientRect();
     const x = e.clientX - rect.left;
@@ -536,7 +536,7 @@ export function mountEq(element, spec = {}) {
 
   let eqPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (eqPointerId !== null && eqPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const rect = element.getBoundingClientRect();
     const x = e.clientX - rect.left;
@@ -876,7 +876,7 @@ export function mountCurve(element, spec = {}) {
   };
   let curvePointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (curvePointerId !== null && curvePointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     dragging = true;
@@ -1109,7 +1109,7 @@ export function mountPadGrid(element, spec = {}) {
 
   let padPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (padPointerId !== null && padPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     pointerDown = true;
@@ -1273,7 +1273,7 @@ export function mountStepGrid(element, spec = {}) {
 
   let stepPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (stepPointerId !== null && stepPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const hit = hitStep(e);
     if (!hit) return;

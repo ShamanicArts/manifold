@@ -265,7 +265,7 @@ export function mountPieDial(element, spec = {}) {
   let moved = false;
 
   on(element, 'pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (activePointerId !== null && activePointerId !== (e.pointerId ?? 0)) return;
     if (e.button === 1) {
       e.preventDefault();
       e.stopPropagation?.();

@@ -165,7 +165,7 @@ export function createBindings(player, options = {}) {
     let pointerId = null;
     let keyActive = false;
     const onPointerDown = (e) => {
-      if (e?.isPrimary === false) return;
+      if (pointerActive && pointerId !== null && pointerId !== (e?.pointerId ?? null)) return;
       if (e?.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
       pointerActive = true;
       pointerId = e?.pointerId ?? null;

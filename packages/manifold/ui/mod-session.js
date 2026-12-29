@@ -439,7 +439,7 @@ export function createModulationSession(options = {}) {
 
     const onPointerDown = (e) => {
       if (destroyed) return;
-      if (e.isPrimary === false) return;
+      if (drag && drag.pointerId !== e.pointerId) return;
       if (e.button !== undefined && e.button !== 0) return;
       if (isInsidePieDial(e.target)) return;
       suppressClick = false;

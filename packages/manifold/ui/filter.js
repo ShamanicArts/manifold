@@ -120,7 +120,7 @@ export function mountFilterResponse(canvas, parameter) {
     paint();
   }
   canvas.addEventListener('pointerdown', (event) => {
-    if (event.isPrimary === false) return;
+    if (activePointerId !== null && activePointerId !== event.pointerId) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     event.preventDefault();
     dragging = true;

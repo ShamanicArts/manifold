@@ -702,7 +702,7 @@ export function mountMseg(element, spec = {}) {
 
   let msegPointerId = null;
   editor.listen(element, 'pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (msegPointerId !== null && msegPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const rect = element.getBoundingClientRect();
     const mx = e.clientX - rect.left;
@@ -1069,7 +1069,7 @@ export function mountWavetableView(element, spec = {}) {
   };
   let wtPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (wtPointerId !== null && wtPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     dragging = true;
@@ -1282,7 +1282,7 @@ export function mountGranularView(element, spec = {}) {
 
   let granPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (granPointerId !== null && granPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     const rect = element.getBoundingClientRect();

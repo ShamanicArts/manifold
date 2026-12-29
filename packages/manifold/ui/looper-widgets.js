@@ -224,7 +224,7 @@ export function mountDonut(element, spec = {}) {
 
   let donutPointerId = null;
   on(element, 'pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (donutPointerId !== null && donutPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     dragging = true;
@@ -389,7 +389,7 @@ export function mountWaveform(element, spec = {}) {
   };
   let wavePointerId = null;
   on(element, 'pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (wavePointerId !== null && wavePointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     dragging = true;

@@ -304,7 +304,7 @@ export function mountSampleSlicer(element, spec = {}) {
 
   let slicerPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (slicerPointerId !== null && slicerPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     const { width: w, height: h } = measure();
@@ -733,7 +733,7 @@ export function mountKeyzoneMap(element, spec = {}) {
 
   let kzPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.isPrimary === false) return;
+    if (kzPointerId !== null && kzPointerId !== e.pointerId) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const { width: w, height: h } = measure();
     const lay = layout(w, h);
