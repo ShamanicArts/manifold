@@ -347,6 +347,11 @@ function player(context, host, close, extra = {}) {
     resetCpuTelemetry: () => host.resetCpuTelemetry(),
     setQualityMode: (mode) => host.setQualityMode(mode),
     getQualityReport: () => host.getQualityReport(),
+    get morphBankSlots() {
+      return host.morphBankSlots;
+    },
+    getMorphEditorMeta: () => host.getMorphEditorMeta(),
+    onMorphState: (listener) => host.onMorphState(listener),
     setMorphBank: (spec) => host.setMorphBank(spec),
     moveMorphSite: (idOrIndex, x, y) => host.moveMorphSite(idOrIndex, x, y),
     setMorphLocks: (options) => host.setMorphLocks(options),

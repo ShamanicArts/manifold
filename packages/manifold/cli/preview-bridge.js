@@ -1299,8 +1299,11 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
   }
 
   let closed = false;
+  const DEFAULT_OSC_PORT = 9000;
   let oscEnabled = false;
   let oscPort = 0;
+  let stickyOscPort = 0;
+  let oscBindAddr = '127.0.0.1';
   let oscSocket = null;
   let oscFeedbackSocket = null;
   let oscFeedbackTarget = null;
@@ -1308,10 +1311,13 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
   let oscQueryEnabled = false;
   let oscQueryServer = null;
   let oscQueryPort = 0;
+  let stickyOscQueryPort = 0;
+  let oscQueryBindAddr = '127.0.0.1';
   let oscQueryDedicated = false;
 
   let remoteUiEnabled = false;
   let remoteBindAddr = '127.0.0.1';
+  let remoteServerBindAddr = '127.0.0.1';
   let remoteServer = null;
   let remoteUiPort = 0;
   let stickyRemotePort = 0;
@@ -1320,6 +1326,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
 
   let mcpEnabled = false;
   let mcpBindAddr = '127.0.0.1';
+  let mcpServerBindAddr = '127.0.0.1';
   let mcpServer = null;
   let mcpPort = 0;
   let mcpToken = null;
@@ -1519,6 +1526,14 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
 
   function sendOscFeedback(path, value, discrete) {
     if (!oscFeedbackTarget) return;
+    if (
+      oscEnabled &&
+      oscPort > 0 &&
+      isLoopbackAddress(oscFeedbackTarget.host) &&
+      oscFeedbackTarget.port === oscPort
+    ) {
+      return;
+    }
     const sock = oscSocket ?? oscFeedbackSocket;
     if (!sock) return;
     try {
@@ -1556,6 +1571,11 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       normalized = (value - ctrl.min) / Math.max(1e-9, ctrl.max - ctrl.min);
     } else if (!Number.isFinite(normalized)) {
       normalized = value;
+    }
+
+    // Ignore no-op float32-equivalent updates so Wasm f32 round-trips never ping-pong across WS/OSC.
+    if (liveValues.has(path) && Math.fround(liveValues.get(path)) === Math.fround(value)) {
+      return;
     }
 
     liveValues.set(path, value);
@@ -2045,6 +2065,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     });
     mcpServer = srv;
     mcpPort = srv.address().port;
+    mcpServerBindAddr = bindHost;
     const { name } = getDeviceInfo();
     const slug =
       String(name || 'manifold')
@@ -2086,25 +2107,51 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     }
   }
 
-  async function bindOscSocket(requestedPort, bindHost) {
+  async function bindOscSocket(requestedPort, bindHost, preferSticky = false) {
     closeOscSocket();
-    const sock = createSocket('udp4');
-    await new Promise((resolveBind, rejectBind) => {
-      const onErr = (err) => {
-        sock.removeListener('listening', onListen);
-        try {
-          sock.close();
-        } catch {}
-        rejectBind(err);
-      };
-      const onListen = () => {
-        sock.removeListener('error', onErr);
-        resolveBind();
-      };
-      sock.once('error', onErr);
-      sock.once('listening', onListen);
-      sock.bind(requestedPort, bindHost);
-    });
+    const tryBind = (port) =>
+      new Promise((resolveBind, rejectBind) => {
+        const sock = createSocket('udp4');
+        const onErr = (err) => {
+          sock.removeListener('listening', onListen);
+          try {
+            sock.close();
+          } catch {}
+          rejectBind(err);
+        };
+        const onListen = () => {
+          sock.removeListener('error', onErr);
+          resolveBind(sock);
+        };
+        sock.once('error', onErr);
+        sock.once('listening', onListen);
+        sock.bind(port, bindHost);
+      });
+
+    let sock;
+    if (requestedPort > 0) {
+      try {
+        sock = await tryBind(requestedPort);
+      } catch (err) {
+        if (preferSticky && err?.code === 'EADDRINUSE') {
+          sock = await tryBind(0);
+        } else {
+          throw err;
+        }
+      }
+    } else if (preferSticky) {
+      try {
+        sock = await tryBind(stickyOscPort || DEFAULT_OSC_PORT);
+      } catch (err) {
+        if (err?.code === 'EADDRINUSE') {
+          sock = await tryBind(0);
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      sock = await tryBind(0);
+    }
 
     sock.on('error', (err) => {
       lastError = err?.message ?? String(err);
@@ -2127,6 +2174,8 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
 
     oscSocket = sock;
     oscPort = sock.address().port;
+    oscBindAddr = bindHost;
+    stickyOscPort = oscPort;
   }
 
   function handleOscQueryHttp(req, res, subPath, query) {
@@ -2153,24 +2202,54 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     sendJson(res, 200, resolved, req);
   }
 
-  async function bindOscQueryServer(requestedPort, bindHost = '127.0.0.1') {
+  async function bindOscQueryServer(requestedPort, bindHost = '127.0.0.1', preferSticky = false) {
     closeOscQueryServer();
-    const srv = createServer((req, res) => {
-      const rawUrl = req.url || '/';
-      const qIdx = rawUrl.indexOf('?');
-      const pathPart = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
-      const queryPart = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : '';
-      handleOscQueryHttp(req, res, pathPart, queryPart);
-    });
-    await new Promise((resolveListen, rejectListen) => {
-      srv.once('error', rejectListen);
-      srv.listen(requestedPort, bindHost, () => {
-        srv.removeListener('error', rejectListen);
-        resolveListen();
+    const makeSrv = () =>
+      createServer((req, res) => {
+        const rawUrl = req.url || '/';
+        const qIdx = rawUrl.indexOf('?');
+        const pathPart = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+        const queryPart = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : '';
+        handleOscQueryHttp(req, res, pathPart, queryPart);
       });
-    });
+    const tryListen = (port) =>
+      new Promise((resolveListen, rejectListen) => {
+        const srv = makeSrv();
+        srv.once('error', rejectListen);
+        srv.listen(port, bindHost, () => {
+          srv.removeListener('error', rejectListen);
+          resolveListen(srv);
+        });
+      });
+
+    let srv;
+    if (requestedPort > 0) {
+      try {
+        srv = await tryListen(requestedPort);
+      } catch (err) {
+        if (preferSticky && err?.code === 'EADDRINUSE') {
+          srv = await tryListen(0);
+        } else {
+          throw err;
+        }
+      }
+    } else if (preferSticky && stickyOscQueryPort > 0) {
+      try {
+        srv = await tryListen(stickyOscQueryPort);
+      } catch (err) {
+        if (err?.code === 'EADDRINUSE') {
+          srv = await tryListen(0);
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      srv = await tryListen(0);
+    }
     oscQueryServer = srv;
     oscQueryPort = srv.address().port;
+    oscQueryBindAddr = bindHost;
+    stickyOscQueryPort = oscQueryPort;
     oscQueryDedicated = true;
   }
 
@@ -2360,6 +2439,15 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
         const pathPart = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
         const query = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : '';
         const params = new URLSearchParams(query);
+        if (pathPart === '/__manifold/oscquery' || pathPart.startsWith('/__manifold/oscquery/')) {
+          const subPath = pathPart.slice('/__manifold/oscquery'.length) || '/';
+          handleOscQueryHttp(req, res, subPath, query);
+          return;
+        }
+        if (oscQueryEnabled && pathPart === '/' && params.has('HOST_INFO')) {
+          handleOscQueryHttp(req, res, '/', query);
+          return;
+        }
         if (!remoteUiEnabled) {
           sendJson(res, 403, { error: 'Remote Touch UI is disabled' }, req);
           return;
@@ -2455,6 +2543,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     }
     remoteServer = srv;
     remoteUiPort = srv.address().port;
+    remoteServerBindAddr = bindHost;
     stickyRemotePort = remoteUiPort;
   }
 
@@ -2524,12 +2613,17 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       throw new RangeError(`Invalid remoteUiPort: ${config.remoteUiPort}`);
     }
 
-    // 1. Configure UDP OSC listener
+    // 1. Configure UDP OSC listener (sticky & reusable across Remote/OSCQuery toggles)
     if (nextOscEnabled) {
       const oscBindHost = isLoopbackAddress(nextBindAddr) ? '127.0.0.1' : nextBindAddr;
-      const shouldReuse = oscSocket && oscEnabled && reqOscPort > 0 && reqOscPort === oscPort;
+      const shouldReuse =
+        oscSocket &&
+        oscEnabled &&
+        oscBindAddr === oscBindHost &&
+        (reqOscPort === 0 || reqOscPort === oscPort);
       if (!shouldReuse) {
-        await bindOscSocket(reqOscPort, oscBindHost);
+        const targetPort = reqOscPort > 0 ? reqOscPort : stickyOscPort;
+        await bindOscSocket(targetPort, oscBindHost, reqOscPort === 0);
       }
       oscEnabled = true;
     } else {
@@ -2546,12 +2640,21 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       closeFeedbackSocket();
     }
 
-    // 2. Configure OSCQuery
+    // 2. Configure OSCQuery (reusable & sticky port; also mirrored on :4780 /__manifold/oscquery & /?HOST_INFO)
     const oscQueryBindHost = isLoopbackAddress(nextBindAddr) ? '127.0.0.1' : nextBindAddr;
     if (nextOscQueryEnabled) {
       oscQueryEnabled = true;
       if (hasExplicitOscQueryPort || !isLoopbackAddress(nextBindAddr)) {
-        await bindOscQueryServer(reqOscQueryPort, oscQueryBindHost);
+        const shouldReuseOscQuery =
+          oscQueryServer &&
+          oscQueryDedicated &&
+          oscQueryPort > 0 &&
+          oscQueryBindAddr === oscQueryBindHost &&
+          (reqOscQueryPort === 0 || reqOscQueryPort === oscQueryPort);
+        if (!shouldReuseOscQuery) {
+          const targetPort = reqOscQueryPort > 0 ? reqOscQueryPort : stickyOscQueryPort;
+          await bindOscQueryServer(targetPort, oscQueryBindHost, reqOscQueryPort === 0);
+        }
       } else {
         closeOscQueryServer();
       }
@@ -2573,6 +2676,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
         const alreadyBoundSame =
           remoteServer &&
           remoteUiPort > 0 &&
+          remoteServerBindAddr === remoteBindAddr &&
           (reqRemotePort === 0 || reqRemotePort === remoteUiPort);
         if (!alreadyBoundSame) {
           await bindRemoteServer(targetPort, remoteBindAddr, preferSticky);
@@ -2601,7 +2705,11 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       if (!isLoopbackAddress(mcpBindAddr) && !mcpToken) {
         mcpToken = generateMcpToken();
       }
-      const alreadyBound = mcpServer && mcpPort > 0 && (reqMcpPort === 0 || reqMcpPort === mcpPort);
+      const alreadyBound =
+        mcpServer &&
+        mcpPort > 0 &&
+        mcpServerBindAddr === mcpBindAddr &&
+        (reqMcpPort === 0 || reqMcpPort === mcpPort);
       if (!alreadyBound) {
         await bindMcpServer(reqMcpPort, mcpBindAddr);
       }

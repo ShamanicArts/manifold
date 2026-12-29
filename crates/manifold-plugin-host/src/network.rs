@@ -44,6 +44,7 @@ use crate::mcp_backend::HostMcpBackend;
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const FEEDBACK_THROTTLE: Duration = Duration::from_millis(20);
+const INBOUND_SETTLE_WINDOW: Duration = Duration::from_millis(80);
 const METERS_THROTTLE: Duration = Duration::from_millis(50);
 const LINK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_FEEDBACK_TARGET_LEN: usize = 128;
@@ -1345,6 +1346,7 @@ fn apply_inbound_param(
     fallback_values: &mut [f32],
     last_feedback_values: &mut [f32],
     last_remote_values: &mut [f32],
+    pending_inbound_until: &mut [Option<(f32, Instant)>],
     echo_osc_suppress: bool,
 ) -> Option<(usize, f32)> {
     let &index = catalog.by_path.get(path)?;
@@ -1367,6 +1369,10 @@ fn apply_inbound_param(
                 &shared.applied_host_events,
                 NetworkHostEvent::Parameter { slot, normalized },
             );
+        } else if index < pending_inbound_until.len() {
+            // While audio is active, the worker may poll before the audio thread drains
+            // `pending_inbound` into `ValueBank`; hold back stale pre-drain diffs briefly.
+            pending_inbound_until[index] = Some((physical, Instant::now() + INBOUND_SETTLE_WINDOW));
         }
     } else if index < fallback_values.len() {
         fallback_values[index] = physical;
@@ -1636,6 +1642,7 @@ fn run_worker(
     let mut last_published_values = current_values.clone();
     let mut last_feedback_values = current_values.clone();
     let mut last_remote_values = current_values;
+    let mut pending_inbound_until: Vec<Option<(f32, Instant)>> = vec![None; catalog.params.len()];
     let mut last_feedback_at = Instant::now();
     let mut last_meters_at = Instant::now();
     let mut last_meters_nonzero = false;
@@ -1658,6 +1665,7 @@ fn run_worker(
                     &mut last_published_values,
                     &mut last_feedback_values,
                     &mut last_remote_values,
+                    &mut pending_inbound_until,
                 );
             }
             Ok(WorkerCommand::PushPresentation(doc)) => {
@@ -1704,6 +1712,7 @@ fn run_worker(
                         &mut last_published_values,
                         &mut last_feedback_values,
                         &mut last_remote_values,
+                        &mut pending_inbound_until,
                     );
                 }
             }
@@ -1744,6 +1753,7 @@ fn run_worker(
                     &mut last_published_values,
                     &mut last_feedback_values,
                     &mut last_remote_values,
+                    &mut pending_inbound_until,
                 );
             }
         }
@@ -1766,6 +1776,7 @@ fn run_worker(
                                 &mut fallback_values,
                                 &mut last_feedback_values,
                                 &mut last_remote_values,
+                                &mut pending_inbound_until,
                                 true,
                             )
                         {
@@ -1824,6 +1835,7 @@ fn run_worker(
                             &mut fallback_values,
                             &mut last_feedback_values,
                             &mut last_remote_values,
+                            &mut pending_inbound_until,
                             false,
                         ) {
                             server.broadcast_parameter(
@@ -1864,6 +1876,7 @@ fn run_worker(
                                 &mut fallback_values,
                                 &mut last_feedback_values,
                                 &mut last_remote_values,
+                                &mut pending_inbound_until,
                                 false,
                             ) {
                                 server.broadcast_parameter(
@@ -1915,9 +1928,25 @@ fn run_worker(
             let mut remote_batch = Vec::new();
             let mut latest_values = Vec::with_capacity(catalog.params.len());
 
+            let now = Instant::now();
             for index in 0..catalog.params.len() {
                 let phys = catalog.current_physical(index, &fallback_values);
-                latest_values.push(phys);
+                let mut waiting_for_audio_drain = false;
+                if let Some((expected, deadline)) = pending_inbound_until[index] {
+                    if (phys - expected).abs() <= 1e-5 || now >= deadline {
+                        pending_inbound_until[index] = None;
+                    } else {
+                        waiting_for_audio_drain = true;
+                    }
+                }
+                latest_values.push(if waiting_for_audio_drain {
+                    last_remote_values[index]
+                } else {
+                    phys
+                });
+                if waiting_for_audio_drain {
+                    continue;
+                }
                 if (phys - last_published_values[index]).abs() > 1e-6 {
                     query_changed = true;
                 }
@@ -2007,9 +2036,11 @@ fn adopt_catalog(
     last_published_values: &mut Vec<f32>,
     last_feedback_values: &mut Vec<f32>,
     last_remote_values: &mut Vec<f32>,
+    pending_inbound_until: &mut Vec<Option<(f32, Instant)>>,
 ) {
     *catalog = next_catalog;
     *fallback_values = catalog.params.iter().map(|p| p.initial).collect();
+    *pending_inbound_until = vec![None; catalog.params.len()];
     let current: Vec<f32> = (0..catalog.params.len())
         .map(|i| catalog.current_physical(i, fallback_values))
         .collect();

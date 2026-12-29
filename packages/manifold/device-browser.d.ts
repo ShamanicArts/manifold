@@ -258,6 +258,8 @@ export class BrowserDeviceHost {
   readonly morphBankSlots: readonly number[];
   /** Opaque off-audio editor metadata persisted alongside the active `MorphBank`, if any. */
   getMorphEditorMeta(): unknown;
+  /** Subscribe to MorphBank metadata / slot changes (local installs/clears and inbound Remote Touch `snapshot` / `morph-state`). */
+  onMorphState(listener: (state: MorphStateEvent) => void): () => void;
   /** Compile and install a low-level RT `MorphBank` on `NodeId(0)` for audio-thread Voronoi/1D/2D morphing. */
   setMorphBank(spec: RtMorphBankSpec): Promise<boolean>;
   /** Move an existing Voronoi morph site `(x, y)` in place on the audio thread (zero alloc). */
@@ -520,6 +522,11 @@ export interface RtMorphLockOptions {
         readonly protected?: boolean;
       }
   )[];
+}
+
+export interface MorphStateEvent {
+  readonly morphEditorMeta: unknown;
+  readonly morphBankSlots: readonly number[];
 }
 
 export interface RtMorphWeightsSnapshot {

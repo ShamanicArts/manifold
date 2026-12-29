@@ -351,6 +351,7 @@ export class BrowserDeviceHost {
   #instances = new Map();
   #listeners = new Set();
   #modListeners = new Set();
+  #morphStateListeners = new Set();
   #modSources = Object.freeze([]);
   #modSourceByKey = new Map();
   #modRoutes = new Map();
@@ -654,25 +655,39 @@ export class BrowserDeviceHost {
     return { entry, value: number };
   }
 
-  #publish(pairs) {
+  #publish(pairs, { f32Tolerance = false, suppressNetwork = false } = {}) {
     const changed = [];
     for (const [entry, value] of pairs) {
-      if (this.#values.get(entry.name) !== value) {
-        this.#values.set(entry.name, value);
-        changed.push([entry, value]);
+      const current = this.#values.get(entry.name);
+      if (current === value) continue;
+      if (
+        f32Tolerance &&
+        typeof current === 'number' &&
+        typeof value === 'number' &&
+        Math.fround(current) === Math.fround(value)
+      ) {
+        continue;
       }
+      this.#values.set(entry.name, value);
+      changed.push([entry, value]);
     }
     if (!changed.length) return;
     this.#snapshot = Object.freeze(Object.fromEntries(this.#values));
-    for (const [entry, value] of changed)
-      for (const listener of [...this.#listeners])
-        listener({
-          name: entry.name,
-          path: entry.meta.path,
-          control: entry.control,
-          value,
-          values: this.#snapshot,
-        });
+    const prevSuppress = this.#suppressNetworkOut;
+    if (suppressNetwork) this.#suppressNetworkOut = true;
+    try {
+      for (const [entry, value] of changed)
+        for (const listener of [...this.#listeners])
+          listener({
+            name: entry.name,
+            path: entry.meta.path,
+            control: entry.control,
+            value,
+            values: this.#snapshot,
+          });
+    } finally {
+      this.#suppressNetworkOut = prevSuppress;
+    }
   }
 
   #accept(project, entries) {
@@ -758,8 +773,9 @@ export class BrowserDeviceHost {
     }
     const { entry } = edit;
     const seq = ++this.#controlSeq;
+    const fromNetwork = this.#suppressNetworkOut;
     this.#latestControlSeq.set(entry.name, seq);
-    this.#publish([[entry, edit.value]]);
+    this.#publish([[entry, edit.value]], { suppressNetwork: fromNetwork });
     if (this.#remoteClientMode) {
       this.#latestControlSeq.delete(entry.name);
       return Promise.resolve(edit.value);
@@ -769,12 +785,14 @@ export class BrowserDeviceHost {
       if (existing) {
         existing.value = edit.value;
         existing.seq = seq;
+        existing.fromNetwork = fromNetwork;
         existing.resolvers.push({ resolve, reject });
       } else {
         this.#pendingControlBatch.set(entry.name, {
           entry,
           value: edit.value,
           seq,
+          fromNetwork,
           resolvers: [{ resolve, reject }],
         });
       }
@@ -800,7 +818,7 @@ export class BrowserDeviceHost {
       return;
     }
     if (batch.length === 1) {
-      const { entry, value, seq, resolvers } = batch[0];
+      const { entry, value, seq, fromNetwork, resolvers } = batch[0];
       try {
         const result = await this.#session.setParameterPathFast(
           entry.meta.path,
@@ -809,14 +827,22 @@ export class BrowserDeviceHost {
         );
         if (this.#latestControlSeq.get(entry.name) === seq) {
           this.#latestControlSeq.delete(entry.name);
-          if (!result.skipped) this.#publish([[entry, result.value]]);
+          if (!result.skipped) {
+            this.#publish([[entry, result.value]], {
+              f32Tolerance: true,
+              suppressNetwork: fromNetwork,
+            });
+          }
         }
         const currentVal = this.#values.get(entry.name);
         for (const r of resolvers) r.resolve(currentVal);
       } catch (error) {
         if (this.#latestControlSeq.get(entry.name) === seq) {
           this.#latestControlSeq.delete(entry.name);
-          this.#publish([[entry, parameterValue(this.#session.toProject(), entry.meta.path)]]);
+          this.#publish([[entry, parameterValue(this.#session.toProject(), entry.meta.path)]], {
+            f32Tolerance: true,
+            suppressNetwork: fromNetwork,
+          });
         }
         for (const r of resolvers) r.reject(error);
       }
@@ -840,29 +866,44 @@ export class BrowserDeviceHost {
           value,
         })),
       );
-      const pairs = [];
+      const localPairs = [];
+      const networkPairs = [];
       for (let i = 0; i < activeItems.length; i++) {
-        const { entry, seq } = activeItems[i];
+        const { entry, seq, fromNetwork } = activeItems[i];
         if (this.#latestControlSeq.get(entry.name) === seq) {
           this.#latestControlSeq.delete(entry.name);
-          pairs.push([entry, acceptedValues[i]]);
+          if (fromNetwork) networkPairs.push([entry, acceptedValues[i]]);
+          else localPairs.push([entry, acceptedValues[i]]);
         }
       }
-      if (pairs.length) this.#publish(pairs);
+      if (localPairs.length) {
+        this.#publish(localPairs, { f32Tolerance: true, suppressNetwork: false });
+      }
+      if (networkPairs.length) {
+        this.#publish(networkPairs, { f32Tolerance: true, suppressNetwork: true });
+      }
       for (const item of batch) {
         const currentVal = this.#values.get(item.entry.name);
         for (const r of item.resolvers) r.resolve(currentVal);
       }
     } catch (error) {
       const project = this.#session.toProject();
-      const reverted = [];
-      for (const { entry, seq } of activeItems) {
+      const localReverted = [];
+      const networkReverted = [];
+      for (const { entry, seq, fromNetwork } of activeItems) {
         if (this.#latestControlSeq.get(entry.name) === seq) {
           this.#latestControlSeq.delete(entry.name);
-          reverted.push([entry, parameterValue(project, entry.meta.path)]);
+          const pair = [entry, parameterValue(project, entry.meta.path)];
+          if (fromNetwork) networkReverted.push(pair);
+          else localReverted.push(pair);
         }
       }
-      if (reverted.length) this.#publish(reverted);
+      if (localReverted.length) {
+        this.#publish(localReverted, { f32Tolerance: true, suppressNetwork: false });
+      }
+      if (networkReverted.length) {
+        this.#publish(networkReverted, { f32Tolerance: true, suppressNetwork: true });
+      }
       for (const item of batch) {
         for (const r of item.resolvers) r.reject(error);
       }
@@ -879,8 +920,12 @@ export class BrowserDeviceHost {
       fail('setControls names each control once');
     if (!edits.length) return this.#snapshot;
     const seq = ++this.#controlSeq;
+    const fromNetwork = this.#suppressNetworkOut;
     for (const { entry } of edits) this.#latestControlSeq.set(entry.name, seq);
-    this.#publish(edits.map(({ entry, value }) => [entry, value]));
+    this.#publish(
+      edits.map(({ entry, value }) => [entry, value]),
+      { suppressNetwork: fromNetwork },
+    );
     if (this.#remoteClientMode) {
       for (const { entry } of edits) this.#latestControlSeq.delete(entry.name);
       return this.#snapshot;
@@ -907,7 +952,9 @@ export class BrowserDeviceHost {
           pairs.push([entry, acceptedValues[i]]);
         }
       }
-      if (pairs.length) this.#publish(pairs);
+      if (pairs.length) {
+        this.#publish(pairs, { f32Tolerance: true, suppressNetwork: fromNetwork });
+      }
       return this.#snapshot;
     } catch (error) {
       const project = this.#session.toProject();
@@ -918,7 +965,9 @@ export class BrowserDeviceHost {
           reverted.push([entry, parameterValue(project, entry.meta.path)]);
         }
       }
-      if (reverted.length) this.#publish(reverted);
+      if (reverted.length) {
+        this.#publish(reverted, { f32Tolerance: true, suppressNetwork: fromNetwork });
+      }
       throw error;
     }
   }
@@ -2156,6 +2205,10 @@ export class BrowserDeviceHost {
     }
     value = Math.max(entry.meta.min, Math.min(entry.meta.max, value));
     if (entry.meta.discrete) value = Math.round(value);
+    const current = this.#values.get(entry.name);
+    if (typeof current === 'number' && Math.fround(current) === Math.fround(value)) {
+      return;
+    }
     this.#suppressNetworkOut = true;
     try {
       this.setControl(entry.meta.path, value).catch(() => {});
@@ -2231,27 +2284,28 @@ export class BrowserDeviceHost {
           msg.hostConnected ? 'live' : 'wait',
           msg.hostConnected ? 'Live' : 'Host Reloading…',
         );
+        let morphChanged = false;
         if (Object.hasOwn(msg, 'morphEditorMeta')) {
           this.#morphEditorMeta = msg.morphEditorMeta ?? null;
+          morphChanged = true;
         }
         if (Array.isArray(msg.morphBankSlots)) {
           this.#morphBankSlots = new Set(msg.morphBankSlots);
+          morphChanged = true;
         }
         if (msg.values && typeof msg.values === 'object') {
-          this.#suppressNetworkOut = true;
-          try {
-            const pairs = [];
-            for (const [k, v] of Object.entries(msg.values)) {
-              const entry = k.startsWith('/') ? this.#byPath.get(k) : this.#byName.get(k);
-              if (entry && typeof v === 'number' && Number.isFinite(v)) {
-                pairs.push([entry, v]);
-              }
+          const pairs = [];
+          for (const [k, v] of Object.entries(msg.values)) {
+            const entry = k.startsWith('/') ? this.#byPath.get(k) : this.#byName.get(k);
+            if (entry && typeof v === 'number' && Number.isFinite(v)) {
+              pairs.push([entry, v]);
             }
-            if (pairs.length) this.#publish(pairs);
-          } finally {
-            this.#suppressNetworkOut = false;
+          }
+          if (pairs.length) {
+            this.#publish(pairs, { f32Tolerance: true, suppressNetwork: true });
           }
         }
+        if (morphChanged) this.#notifyMorphState();
       } else if (msg.kind === 'host-status') {
         setPill(
           msg.hostConnected ? 'live' : 'wait',
@@ -2261,12 +2315,16 @@ export class BrowserDeviceHost {
         const target = typeof msg.path === 'string' ? msg.path : msg.name;
         this.#applyInboundNetworkControl(target, msg.value, msg.normalized);
       } else if (msg.kind === 'morph-state') {
+        let morphChanged = false;
         if (Object.hasOwn(msg, 'morphEditorMeta')) {
           this.#morphEditorMeta = msg.morphEditorMeta ?? null;
+          morphChanged = true;
         }
         if (Array.isArray(msg.morphBankSlots)) {
           this.#morphBankSlots = new Set(msg.morphBankSlots);
+          morphChanged = true;
         }
+        if (morphChanged) this.#notifyMorphState();
       }
     };
 
@@ -2534,6 +2592,27 @@ export class BrowserDeviceHost {
     return this.#morphEditorMeta;
   }
 
+  #notifyMorphState() {
+    if (this.#morphStateListeners.size === 0) return;
+    const payload = Object.freeze({
+      morphEditorMeta: this.#morphEditorMeta,
+      morphBankSlots: Object.freeze([...this.#morphBankSlots].sort((a, b) => a - b)),
+    });
+    for (const listener of [...this.#morphStateListeners]) {
+      try {
+        listener(payload);
+      } catch {}
+    }
+  }
+
+  /** Subscribe to MorphBank metadata / slot changes (local installs/clears and inbound Remote Touch `snapshot` / `morph-state`). */
+  onMorphState(listener) {
+    if (typeof listener !== 'function')
+      throw new TypeError('onMorphState expects a listener function');
+    this.#morphStateListeners.add(listener);
+    return () => this.#morphStateListeners.delete(listener);
+  }
+
   /**
    * Compile and install a low-level RT `MorphBank` directly in Rust/Wasm (`NodeId(0)`,
    * `NODE_RESOURCE.MORPH_BANK`). Once installed and bound to `axes` (e.g. `{ x: 'morphX', y: 'morphY' }`),
@@ -2553,6 +2632,7 @@ export class BrowserDeviceHost {
           ? spec.sites.map((s, i) => String(s?.id ?? i))
           : [];
         if (spec?.editorMeta !== undefined) this.#morphEditorMeta = spec.editorMeta ?? null;
+        this.#notifyMorphState();
         return true;
       }
       const compiled = compileMorphBank(spec, this.#morphCompileContext());
@@ -2581,6 +2661,7 @@ export class BrowserDeviceHost {
         morphEditorMeta: this.#morphEditorMeta,
         morphBankSlots: [...this.#morphBankSlots],
       });
+      this.#notifyMorphState();
       return true;
     });
   }
@@ -2697,6 +2778,7 @@ export class BrowserDeviceHost {
         this.#morphBankSlots.clear();
         this.#morphSiteIds = [];
         this.#morphEditorMeta = null;
+        this.#notifyMorphState();
         return this.#sendRemoteWs({ kind: 'morph-clear' });
       }
       const ok = await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR, []);
@@ -2715,6 +2797,7 @@ export class BrowserDeviceHost {
           morphEditorMeta: null,
           morphBankSlots: [],
         });
+        this.#notifyMorphState();
       }
       return ok;
     });
@@ -2749,6 +2832,7 @@ export class BrowserDeviceHost {
     this.#disconnectNetworkWs({ clearIntent: true });
     this.#listeners.clear();
     this.#modListeners.clear();
+    this.#morphStateListeners.clear();
     try {
       await this.#host.close();
     } finally {

@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { createSocket } from 'node:dgram';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   collectReachableIpv4s,
   createPreviewNetworkBridge,
+  encodeOscMessage,
 } from '../../packages/manifold/cli/preview-bridge.js';
 import { listMcpInstances } from '../../packages/manifold/cli/mcp.js';
 import {
@@ -21,6 +23,7 @@ import {
 } from '../../packages/manifold/index.js';
 import { BrowserDeviceHost } from '../../packages/manifold/device-browser.js';
 import { startInstrument } from '../../packages/manifold/browser.js';
+import { withIframeAudioWorklet } from './support/iframe-worklet.js';
 
 function startPreviewServer(html = '<!doctype html><html><head><title>Morphulator</title></head><body><div id="stage"></div></body></html>') {
   return new Promise((resolve, reject) => {
@@ -210,13 +213,13 @@ function createRemoteTestInstrument() {
   return d;
 }
 
-function waitForCondition(predicate, timeoutMs = 3000) {
+function waitForCondition(predicate, timeoutMs = 3000, label = 'condition') {
   return new Promise((resolve, reject) => {
     const start = Date.now();
     const tick = () => {
       if (predicate()) return resolve();
       if (Date.now() - start > timeoutMs) {
-        return reject(new Error('Timed out waiting for condition'));
+        return reject(new Error(`Timed out waiting for ${label}`));
       }
       setTimeout(tick, 15);
     };
@@ -489,5 +492,191 @@ test('Remote Touch Full UI sub-path proxy: GET / 302-redirects to upstream appPa
     if (hostWs && hostWs.readyState <= 1) hostWs.close();
     bridge.close();
     await new Promise((r) => srv.close(r));
+  }
+});
+
+test('Combined Remote + OSC UDP + OSCQuery: sticky ports survive toggles, single-port :4780 serves OSCQuery, zero f32 echo loops, and onMorphState syncs', async () => {
+  const apiSrv = await startPreviewServer();
+  const apiBridge = createPreviewNetworkBridge({ server: apiSrv });
+  const apiBase = `http://127.0.0.1:${apiSrv.address().port}`;
+
+  // UDP feedback receiver socket to prove OSC inbound NEVER echoes back to OSC feedback
+  const oscReceiver = createSocket('udp4');
+  const oscReceivedPackets = [];
+  await new Promise((resolve) => oscReceiver.bind(0, '127.0.0.1', resolve));
+  const feedbackPort = oscReceiver.address().port;
+  oscReceiver.on('message', (buf) => oscReceivedPackets.push(buf));
+
+  let remoteWs = null;
+  let remoteClient = null;
+  try {
+    // 1. Enable OSC + OSCQuery with auto ports -> verify sticky ports survive Remote UI toggle
+    const st1 = await apiBridge.configure({
+      oscEnabled: true,
+      oscPort: 0,
+      oscQueryEnabled: true,
+      oscQueryPort: 0,
+      oscFeedbackTarget: `127.0.0.1:${feedbackPort}`,
+      remoteUiEnabled: false,
+      remoteBindAddr: '0.0.0.0',
+    });
+    assert.ok(st1.oscPort > 0);
+    assert.ok(st1.oscQueryUrl);
+
+    const st2 = await apiBridge.configure({
+      oscEnabled: true,
+      oscPort: 0,
+      oscQueryEnabled: true,
+      oscQueryPort: 0,
+      remoteUiEnabled: true,
+      remoteUiPort: 0,
+      remoteBindAddr: '0.0.0.0',
+    });
+    assert.equal(st2.oscPort, st1.oscPort, 'OSC UDP port must stay sticky when toggling Remote UI');
+    assert.equal(st2.oscQueryUrl, st1.oscQueryUrl, 'OSCQuery port must stay sticky when toggling Remote UI');
+    assert.ok(st2.remoteUiPort > 0);
+
+    // Remote HTTP port (:4780) ALSO serves /__manifold/oscquery and /?HOST_INFO
+    const oqOnRemote = await fetch(`http://127.0.0.1:${st2.remoteUiPort}/__manifold/oscquery`);
+    assert.equal(oqOnRemote.status, 200);
+    const oqHostInfo = await fetch(`http://127.0.0.1:${st2.remoteUiPort}/?HOST_INFO`);
+    assert.equal(oqHostInfo.status, 200);
+    const hostInfoJson = await oqHostInfo.json();
+    assert.equal(hostInfoJson.OSC_PORT, st2.oscPort);
+
+    // 2. Boot a REAL Wasm BrowserDeviceHost as desktop host + connect a Remote client + spy WS
+    const realFetch = globalThis.fetch;
+    await withIframeAudioWorklet(async ({ ctx }) => {
+      const wasmFetch = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        const s = typeof url === 'string' ? url : url instanceof URL ? url.href : '';
+        if (s.startsWith('http://') || s.startsWith('https://')) {
+          return realFetch(url, init);
+        }
+        return wasmFetch(url, init);
+      };
+      const device = createRemoteTestInstrument();
+      const host = new BrowserDeviceHost(ctx, { bridgeUrl: apiBase });
+      await host.prepare(device);
+      await host.configureNetwork({
+        oscEnabled: true,
+        oscPort: 0,
+        oscQueryEnabled: true,
+        oscQueryPort: 0,
+        remoteUiEnabled: true,
+        remoteUiPort: 0,
+        remoteBindAddr: '0.0.0.0',
+      });
+      await waitForCondition(() => apiBridge.getStatus().hostConnected === true, 3000, 'hostConnected');
+
+      // Connect a remote BrowserDeviceHost to test onMorphState + bidirectional sync
+      remoteClient = new BrowserDeviceHost(null, {
+        remoteClient: true,
+        remoteWsUrl: `ws://127.0.0.1:${st2.remoteUiPort}/__manifold/ws?role=remote`,
+      });
+      await remoteClient.prepare(device);
+      const morphEvents = [];
+      remoteClient.onMorphState((ev) => morphEvents.push(ev));
+
+      // Install a MorphBank on host -> remoteClient.onMorphState must fire with editorMeta
+      await host.setMorphBank({
+        axes: { x: 'morphX', y: 'morphY' },
+        sites: [
+          { id: 'a', x: 0.1, y: 0.1, values: { cutoff: 500 } },
+          { id: 'b', x: 0.9, y: 0.9, values: { cutoff: 5000 } },
+        ],
+        editorMeta: { fieldName: 'Synced Field' },
+      });
+      await waitForCondition(
+        () => morphEvents.some((e) => e.morphEditorMeta?.fieldName === 'Synced Field'),
+        3000,
+        'morphEvents Synced Field',
+      );
+
+      // Connect raw WS spy pretending to be an external Remote dragging /morphX to 0.56
+      // (0.56 in IEEE-754 f32 becomes 0.5600000023841858 after Wasm round-trip!)
+      remoteWs = new WebSocket(`ws://127.0.0.1:${st2.remoteUiPort}/__manifold/ws?role=remote`);
+      const spyMsgs = [];
+      await new Promise((resolve, reject) => {
+        remoteWs.onopen = () => {
+          remoteWs.send(JSON.stringify({ kind: 'hello', role: 'remote' }));
+          resolve();
+        };
+        remoteWs.onerror = reject;
+      });
+      remoteWs.onmessage = (ev) => {
+        try {
+          spyMsgs.push(JSON.parse(String(ev.data)));
+        } catch {}
+      };
+      await new Promise((r) => setTimeout(r, 40));
+      spyMsgs.length = 0;
+
+      // Track onControl calls on desktop host for /morphX
+      const hostControlTicks = [];
+      host.onControl((ch) => {
+        if (ch.name === 'morphX') hostControlTicks.push(ch.value);
+      });
+
+      // Send 0.56 from remoteWs -> host commits through real Wasm (f32 round-trip!)
+      remoteWs.send(JSON.stringify({ kind: 'parameter', path: '/morphX', value: 0.56 }));
+      await waitForCondition(
+        () => Math.abs(host.values.morphX - 0.56) < 1e-4,
+        3000,
+        'host.values.morphX == 0.56',
+      );
+      // Wait past microtask + Wasm ack round-trip
+      await new Promise((r) => setTimeout(r, 120));
+
+      assert.equal(
+        hostControlTicks.length,
+        1,
+        'host must fire exactly 1 onControl tick (no duplicate f32 round-trip tick)',
+      );
+      const echoedBackToSpy = spyMsgs.filter(
+        (m) => m.kind === 'parameter' && m.path === '/morphX',
+      );
+      assert.equal(
+        echoedBackToSpy.length,
+        0,
+        'host MUST NOT echo an inbound remote parameter edit back over WS after Wasm f32 commit',
+      );
+
+      // Now send an inbound OSC UDP packet (/morphY = 0.37) -> host + remote update, ZERO OSC feedback echo!
+      oscReceivedPackets.length = 0;
+      const oscSender = createSocket('udp4');
+      try {
+        const pkt = encodeOscMessage('/morphY', [{ type: 'f', value: 0.37 }]);
+        await new Promise((resolve, reject) =>
+          oscSender.send(pkt, st2.oscPort, '127.0.0.1', (err) => (err ? reject(err) : resolve())),
+        );
+        await waitForCondition(
+          () => Math.abs(host.values.morphY - 0.37) < 1e-4,
+          3000,
+          'host.values.morphY == 0.37',
+        );
+        await waitForCondition(
+          () => Math.abs(remoteClient.values.morphY - 0.37) < 1e-4,
+          3000,
+          'remoteClient.values.morphY == 0.37',
+        );
+        await new Promise((r) => setTimeout(r, 120));
+        assert.equal(
+          oscReceivedPackets.length,
+          0,
+          'inbound OSC edit MUST NOT echo back to oscFeedbackTarget after host Wasm commit',
+        );
+      } finally {
+        oscSender.close();
+      }
+
+      await host.close();
+    });
+  } finally {
+    await remoteClient?.close().catch(() => {});
+    if (remoteWs && remoteWs.readyState <= 1) remoteWs.close();
+    oscReceiver.close();
+    apiBridge.close();
+    await new Promise((r) => apiSrv.close(r));
   }
 });
