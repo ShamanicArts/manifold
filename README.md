@@ -1,5 +1,7 @@
 # Manifold
 
+[![BloodPkg](https://bloodpkg.org/badge/shamanicarts/manifold.svg)](https://bloodpkg.org/pkg/shamanicarts/manifold/)
+
 **An MIT-licensed Rust audio engine and plug-in framework — authored in JavaScript/TypeScript or Rust — for building instruments, effects, web audio widgets, and plug-ins that make plug-ins.**
 
 ## Quick Start
