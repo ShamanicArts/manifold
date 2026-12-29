@@ -13,6 +13,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -29,11 +30,16 @@ use tungstenite::{HandshakeError, Message, WebSocket, accept_hdr_with_config};
 /// and local WebSocket clients without adding extra workspace dependencies.
 pub use tungstenite as ws;
 
-use crate::remote_ui_page::render_touch_page;
+use crate::remote_ui_page::{render_full_ui_bridge_script, render_touch_page_with_mode};
+
+/// Preferred default sticky port for Remote Touch Surface HTTP servers when `http_port == 0`
+/// and `RemoteUiOptions::prefer_sticky_port` is enabled (automatically falls back to OS ephemeral
+/// on `EADDRINUSE` so concurrent instances never collide).
+pub const DEFAULT_REMOTE_UI_PORT: u16 = 4780;
 
 const MAX_WS_CLIENTS: usize = 16;
 const MAX_PENDING_HANDSHAKES: usize = 16;
-const MAX_WS_MESSAGE_BYTES: usize = 16_384;
+const MAX_WS_MESSAGE_BYTES: usize = 262_144;
 const MAX_CLIENT_OUTBOX: usize = 128;
 const MAX_INBOUND_COMMANDS: usize = 256;
 const MAX_PATH_LEN: usize = 256;
@@ -179,6 +185,23 @@ pub enum RemoteUiCommand {
     QualitySetMode {
         mode: String,
     },
+    /// Full Plugin UI remote client forwarding a native WebView IPC message.
+    EditorIpc {
+        message: Value,
+    },
+}
+
+/// Optional configuration for [`RemoteUiServer::start_with_options`].
+#[derive(Clone, Debug, Default)]
+pub struct RemoteUiOptions {
+    /// Optional directory containing the plugin's authored web UI bundle (`index.html`,
+    /// `editor.js`, `editor.css`, etc.) served in Full Plugin UI Remote Mode.
+    pub full_ui_dir: Option<PathBuf>,
+    /// Optional pre-existing session token to preserve URLs across disable/enable toggles.
+    pub session_token: Option<String>,
+    /// When `true` and the requested port is `0` (or occupied), try [`DEFAULT_REMOTE_UI_PORT`]
+    /// first and fall back cleanly to OS ephemeral port `0` on `EADDRINUSE`.
+    pub prefer_sticky_port: bool,
 }
 
 enum WsOutMsg {
@@ -245,6 +268,8 @@ pub struct RemoteUiServer {
     ws_addr: SocketAddr,
     http_url: String,
     ws_url: String,
+    reachable_urls: Vec<String>,
+    has_full_ui: bool,
     session_token: String,
     active: Arc<AtomicBool>,
     client_count: Arc<AtomicUsize>,
@@ -264,11 +289,12 @@ impl RemoteUiServer {
         http_port: u16,
         initial_snapshot: RemoteUiSnapshot,
     ) -> Result<Self, String> {
-        Self::start_with_counter(
+        Self::start_with_options(
             bind_ip,
             http_port,
             initial_snapshot,
             Arc::new(AtomicUsize::new(0)),
+            RemoteUiOptions::default(),
         )
     }
 
@@ -280,10 +306,47 @@ impl RemoteUiServer {
         initial_snapshot: RemoteUiSnapshot,
         client_count: Arc<AtomicUsize>,
     ) -> Result<Self, String> {
+        Self::start_with_options(
+            bind_ip,
+            http_port,
+            initial_snapshot,
+            client_count,
+            RemoteUiOptions::default(),
+        )
+    }
+
+    /// Full-featured constructor supporting Full Plugin UI serving, sticky port selection,
+    /// and session token reuse across disable/enable toggles.
+    pub fn start_with_options(
+        bind_ip: IpAddr,
+        http_port: u16,
+        initial_snapshot: RemoteUiSnapshot,
+        client_count: Arc<AtomicUsize>,
+        options: RemoteUiOptions,
+    ) -> Result<Self, String> {
         client_count.store(0, Ordering::Release);
-        let http_bind = SocketAddr::new(bind_ip, http_port);
-        let http_server = tiny_http::Server::http(http_bind)
-            .map_err(|err| format!("Remote UI HTTP bind failed on {http_bind}: {err}"))?;
+        let http_server = if http_port > 0 {
+            let requested = SocketAddr::new(bind_ip, http_port);
+            match tiny_http::Server::http(requested) {
+                Ok(srv) => srv,
+                Err(err) if options.prefer_sticky_port => {
+                    tiny_http::Server::http(SocketAddr::new(bind_ip, 0)).map_err(|fallback_err| {
+                        format!("Remote UI HTTP bind failed on {requested} ({err}) and ephemeral fallback ({fallback_err})")
+                    })?
+                }
+                Err(err) => {
+                    return Err(format!("Remote UI HTTP bind failed on {requested}: {err}"));
+                }
+            }
+        } else if options.prefer_sticky_port {
+            tiny_http::Server::http(SocketAddr::new(bind_ip, DEFAULT_REMOTE_UI_PORT))
+                .or_else(|_| tiny_http::Server::http(SocketAddr::new(bind_ip, 0)))
+                .map_err(|err| format!("Remote UI HTTP bind failed on {bind_ip}: {err}"))?
+        } else {
+            let http_bind = SocketAddr::new(bind_ip, 0);
+            tiny_http::Server::http(http_bind)
+                .map_err(|err| format!("Remote UI HTTP bind failed on {http_bind}: {err}"))?
+        };
         let http_addr = http_server
             .server_addr()
             .to_ip()
@@ -299,8 +362,17 @@ impl RemoteUiServer {
             .set_nonblocking(true)
             .map_err(|err| format!("Remote UI WebSocket nonblocking failed: {err}"))?;
 
+        let full_ui_dir = options
+            .full_ui_dir
+            .and_then(|dir| std::fs::canonicalize(dir).ok())
+            .filter(|dir| dir.join("index.html").is_file());
+        let has_full_ui = full_ui_dir.is_some();
+
         let advertise_host = format_advertise_host(bind_ip);
-        let session_token = generate_session_token();
+        let session_token = options
+            .session_token
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(generate_session_token);
         let http_url = format!(
             "http://{advertise_host}:{}/?token={session_token}",
             http_addr.port()
@@ -309,6 +381,10 @@ impl RemoteUiServer {
             "ws://{advertise_host}:{}/?token={session_token}",
             ws_addr.port()
         );
+        let reachable_urls: Vec<String> = collect_reachable_ipv4s(bind_ip)
+            .into_iter()
+            .map(|host| format!("http://{host}:{}/?token={session_token}", http_addr.port()))
+            .collect();
         let allowed_hosts = build_allowed_hosts(bind_ip, &advertise_host);
         let token_arc: Arc<str> = Arc::from(session_token.as_str());
         let hosts_arc: Arc<[String]> = Arc::from(allowed_hosts);
@@ -326,6 +402,7 @@ impl RemoteUiServer {
             let snapshot = Arc::clone(&snapshot);
             let http_url_c = http_url.clone();
             let ws_url_c = ws_url.clone();
+            let reachable_c = reachable_urls.clone();
             let bind_str = bind_ip.to_string();
             let http_port_bound = http_addr.port();
             let ws_port_bound = ws_addr.port();
@@ -341,11 +418,13 @@ impl RemoteUiServer {
                         snapshot,
                         http_url_c,
                         ws_url_c,
+                        reachable_c,
                         bind_str,
                         http_port_bound,
                         ws_port_bound,
                         http_token,
                         http_hosts,
+                        full_ui_dir,
                     );
                 })
                 .map_err(|err| format!("Failed to spawn remote UI HTTP thread: {err}"))?
@@ -386,6 +465,8 @@ impl RemoteUiServer {
             ws_addr,
             http_url,
             ws_url,
+            reachable_urls,
+            has_full_ui,
             session_token,
             active,
             client_count,
@@ -414,8 +495,35 @@ impl RemoteUiServer {
         &self.ws_url
     }
 
+    pub fn reachable_urls(&self) -> &[String] {
+        &self.reachable_urls
+    }
+
+    pub fn has_full_ui(&self) -> bool {
+        self.has_full_ui
+    }
+
     pub fn session_token(&self) -> &str {
         &self.session_token
+    }
+
+    /// Push a full WebView presentation document to all connected Full Plugin UI clients.
+    pub fn update_presentation(&self, document: Value) {
+        if let Ok(mut guard) = self.snapshot.lock() {
+            guard.presentation = Some(document.clone());
+        }
+        if self.client_count() > 0 {
+            let msg = json!({ "kind": "presentation", "document": document }).to_string();
+            let _ = self.ws_tx.send(WsOutMsg::Text(msg));
+        }
+    }
+
+    /// Forward an off-audio `resource-result` ACK to connected Full Plugin UI clients.
+    pub fn send_resource_result(&self, result: Value) {
+        if self.client_count() > 0 {
+            let msg = json!({ "kind": "resource-result", "result": result }).to_string();
+            let _ = self.ws_tx.send(WsOutMsg::Text(msg));
+        }
     }
 
     pub fn client_count(&self) -> usize {
@@ -533,18 +641,19 @@ impl Drop for RemoteUiServer {
     }
 }
 
-fn format_advertise_host(bind_ip: IpAddr) -> String {
+pub fn format_advertise_host(bind_ip: IpAddr) -> String {
     match bind_ip {
-        IpAddr::V4(v4) if v4.is_unspecified() => {
-            detect_lan_ipv4().unwrap_or(Ipv4Addr::LOCALHOST).to_string()
-        }
+        IpAddr::V4(v4) if v4.is_unspecified() => detect_lan_ipv4()
+            .or_else(detect_tailscale_ipv4)
+            .unwrap_or(Ipv4Addr::LOCALHOST)
+            .to_string(),
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) if v6.is_unspecified() => "[::1]".to_owned(),
         IpAddr::V6(v6) => format!("[{v6}]"),
     }
 }
 
-fn detect_lan_ipv4() -> Option<Ipv4Addr> {
+pub fn detect_lan_ipv4() -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     // Connect on UDP sets the routing table interface without sending packets.
     socket.connect((Ipv4Addr::new(192, 0, 2, 1), 80)).ok()?;
@@ -552,6 +661,42 @@ fn detect_lan_ipv4() -> Option<Ipv4Addr> {
         IpAddr::V4(ip) if !ip.is_unspecified() && !ip.is_loopback() => Some(ip),
         _ => None,
     }
+}
+
+pub fn detect_tailscale_ipv4() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    // Tailscale MagicDNS CGNAT route probe (zero packets sent).
+    socket
+        .connect((Ipv4Addr::new(100, 100, 100, 100), 53))
+        .ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) if ip.octets()[0] == 100 && (ip.octets()[1] & 0xC0) == 64 => Some(ip),
+        _ => None,
+    }
+}
+
+/// Collect ordered reachable host strings (primary LAN IPv4 + Tailscale CGNAT IPv4 when bound
+/// on an unspecified address, or the single explicit bind IP otherwise).
+pub fn collect_reachable_ipv4s(bind_ip: IpAddr) -> Vec<String> {
+    let mut hosts = Vec::new();
+    match bind_ip {
+        IpAddr::V4(v4) if v4.is_unspecified() => {
+            if let Some(lan) = detect_lan_ipv4() {
+                hosts.push(lan.to_string());
+            }
+            if let Some(ts) = detect_tailscale_ipv4() {
+                let ts_str = ts.to_string();
+                if !hosts.contains(&ts_str) {
+                    hosts.push(ts_str);
+                }
+            }
+            if hosts.is_empty() {
+                hosts.push(Ipv4Addr::LOCALHOST.to_string());
+            }
+        }
+        _ => hosts.push(format_advertise_host(bind_ip)),
+    }
+    hosts
 }
 
 fn generate_session_token() -> String {
@@ -675,10 +820,32 @@ fn is_allowed_origin(origin: &str, allowed_hosts: &[String]) -> bool {
     is_allowed_host(authority, allowed_hosts)
 }
 
+fn extract_query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    let prefix = format!("{name}=");
+    for pair in query.split('&') {
+        if let Some(val) = pair.strip_prefix(&prefix) {
+            return Some(val);
+        }
+    }
+    None
+}
+
 fn extract_query_token(query: &str) -> Option<&str> {
     for pair in query.split('&') {
         if let Some(val) = pair.strip_prefix("token=") {
             return Some(val);
+        }
+    }
+    None
+}
+
+fn extract_cookie_token(header_val: &str) -> Option<&str> {
+    for part in header_val.split(';') {
+        if let Some(val) = part.trim().strip_prefix("manifold_remote_token=") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
         }
     }
     None
@@ -699,8 +866,48 @@ fn extract_http_token(request: &tiny_http::Request) -> Option<&str> {
         {
             return Some(bearer.trim());
         }
+        if h.field.equiv("Cookie")
+            && let Some(tok) = extract_cookie_token(h.value.as_str())
+        {
+            return Some(tok);
+        }
     }
     None
+}
+
+fn mime_for_asset_path(path: &Path) -> &'static str {
+    match path.extension().and_then(|s| s.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        _ => "application/octet-stream",
+    }
+}
+
+fn inject_bridge_into_html(html: &str, bridge_script: &str) -> String {
+    if let Some(pos) = html.find("</head>") {
+        let mut out = String::with_capacity(html.len() + bridge_script.len() + 2);
+        out.push_str(&html[..pos]);
+        out.push_str(bridge_script);
+        out.push_str(&html[pos..]);
+        out
+    } else if let Some(pos) = html.find("<body") {
+        let mut out = String::with_capacity(html.len() + bridge_script.len() + 2);
+        out.push_str(&html[..pos]);
+        out.push_str(bridge_script);
+        out.push_str(&html[pos..]);
+        out
+    } else {
+        format!("{bridge_script}\n{html}")
+    }
 }
 
 fn ws_error_response(status: StatusCode, msg: &str) -> ErrorResponse {
@@ -718,12 +925,17 @@ fn run_http_loop(
     snapshot: Arc<Mutex<RemoteUiSnapshot>>,
     http_url: String,
     ws_url: String,
+    reachable_urls: Vec<String>,
     bind_addr: String,
     http_port: u16,
     ws_port: u16,
     session_token: Arc<str>,
     allowed_hosts: Arc<[String]>,
+    full_ui_dir: Option<PathBuf>,
 ) {
+    let has_full_ui = full_ui_dir.is_some();
+    let cookie_val =
+        format!("manifold_remote_token={session_token}; Path=/; SameSite=Strict; HttpOnly");
     while active.load(Ordering::Acquire) {
         let request = match server.recv_timeout(HTTP_POLL_INTERVAL) {
             Ok(Some(req)) => req,
@@ -764,17 +976,35 @@ fn run_http_loop(
             let _ = request.respond(response);
             continue;
         }
-        let path = request.url().split('?').next().unwrap_or("/");
+        let (path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
+        let mode = extract_query_param(query, "mode");
         match path {
             "/" | "/index.html" => {
+                let want_compact = mode == Some("compact");
+                if !want_compact
+                    && let Some(ref root) = full_ui_dir
+                    && let Ok(raw_html) = std::fs::read_to_string(root.join("index.html"))
+                {
+                    let bridge = render_full_ui_bridge_script(ws_port, &session_token);
+                    let html = inject_bridge_into_html(&raw_html, &bridge);
+                    let response = tiny_http::Response::from_string(html)
+                        .with_status_code(200)
+                        .with_header(header("Content-Type", "text/html; charset=utf-8"))
+                        .with_header(header("Set-Cookie", &cookie_val))
+                        .with_header(header("Cache-Control", "no-store"));
+                    let _ = request.respond(response);
+                    continue;
+                }
                 let title = snapshot
                     .lock()
                     .map(|s| s.name.clone())
                     .unwrap_or_else(|_| "Manifold".to_owned());
-                let html = render_touch_page(&title, ws_port, &session_token);
+                let html =
+                    render_touch_page_with_mode(&title, ws_port, &session_token, has_full_ui);
                 let response = tiny_http::Response::from_string(html)
                     .with_status_code(200)
                     .with_header(header("Content-Type", "text/html; charset=utf-8"))
+                    .with_header(header("Set-Cookie", &cookie_val))
                     .with_header(header("Cache-Control", "no-store"));
                 let _ = request.respond(response);
             }
@@ -790,6 +1020,8 @@ fn run_http_loop(
                 body["connect"] = json!({
                     "httpUrl": http_url,
                     "wsUrl": ws_url,
+                    "reachableUrls": reachable_urls,
+                    "hasFullUi": has_full_ui,
                     "httpPort": http_port,
                     "wsPort": ws_port,
                     "bindAddr": bind_addr,
@@ -811,6 +1043,8 @@ fn run_http_loop(
                     "name": name,
                     "httpUrl": http_url,
                     "wsUrl": ws_url,
+                    "reachableUrls": reachable_urls,
+                    "hasFullUi": has_full_ui,
                     "httpPort": http_port,
                     "wsPort": ws_port,
                     "bindAddr": bind_addr,
@@ -822,7 +1056,23 @@ fn run_http_loop(
                     .with_header(header("Cache-Control", "no-store"));
                 let _ = request.respond(response);
             }
-            _ => {
+            other => {
+                let rel = other.trim_start_matches('/');
+                if let Some(ref root) = full_ui_dir
+                    && !rel.is_empty()
+                    && !rel.contains("..")
+                    && let Ok(candidate) = std::fs::canonicalize(root.join(rel))
+                    && candidate.starts_with(root)
+                    && candidate.is_file()
+                    && let Ok(bytes) = std::fs::read(&candidate)
+                {
+                    let response = tiny_http::Response::from_data(bytes)
+                        .with_status_code(200)
+                        .with_header(header("Content-Type", mime_for_asset_path(&candidate)))
+                        .with_header(header("Cache-Control", "no-store"));
+                    let _ = request.respond(response);
+                    continue;
+                }
                 let response = tiny_http::Response::from_string("Not Found")
                     .with_status_code(404)
                     .with_header(header("Cache-Control", "no-store"));
@@ -1090,6 +1340,14 @@ pub fn parse_client_command(text: &str) -> Option<RemoteUiCommand> {
         "quality.setMode" | "quality-set-mode" => Some(RemoteUiCommand::QualitySetMode {
             mode: parse_quality_mode_str(&msg["mode"])?,
         }),
+        "editor-ipc" => {
+            let message = msg.get("message")?.clone();
+            if message.is_object() {
+                Some(RemoteUiCommand::EditorIpc { message })
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -1097,6 +1355,7 @@ pub fn parse_client_command(text: &str) -> Option<RemoteUiCommand> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote_ui_page::render_touch_page;
 
     #[test]
     fn touch_page_is_self_contained_with_zero_external_cdns() {
@@ -1107,6 +1366,83 @@ mod tests {
         assert!(!html.contains("\"</script>"));
         assert!(!html.contains("https://"));
         assert!(!html.contains("http://"));
+    }
+
+    #[test]
+    fn full_ui_remote_mode_serves_injected_html_static_assets_and_compact_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "manifold-remote-full-ui-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("index.html"),
+            "<!doctype html><html><head><title>Morphulator</title></head><body><div id=\"app\"></div><script src=\"/editor.js\"></script></body></html>",
+        )
+        .unwrap();
+        std::fs::write(dir.join("editor.js"), "window.__loaded = true;").unwrap();
+
+        let snap = RemoteUiSnapshot {
+            name: "Morphulator".into(),
+            ..RemoteUiSnapshot::default()
+        };
+        let mut srv = RemoteUiServer::start_with_options(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            snap,
+            Arc::new(AtomicUsize::new(0)),
+            RemoteUiOptions {
+                full_ui_dir: Some(dir.clone()),
+                session_token: Some("sticky0123456789".into()),
+                prefer_sticky_port: false,
+            },
+        )
+        .expect("start remote UI server with full_ui_dir");
+
+        assert!(srv.has_full_ui());
+        assert_eq!(srv.session_token(), "sticky0123456789");
+
+        let fetch = |req_line: &str, extra_hdr: &str| -> String {
+            use std::io::{Read, Write};
+            let mut stream = TcpStream::connect(srv.http_addr()).unwrap();
+            let raw = format!(
+                "{req_line} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{extra_hdr}Connection: close\r\n\r\n",
+                srv.http_addr().port()
+            );
+            stream.write_all(raw.as_bytes()).unwrap();
+            let mut out = String::new();
+            stream.read_to_string(&mut out).unwrap();
+            out
+        };
+
+        // Default GET / serves the real Full Plugin UI HTML with injected IPC bridge & Set-Cookie!
+        let full = fetch("GET /?token=sticky0123456789", "");
+        assert!(full.contains("200 OK"), "{full}");
+        assert!(full.contains("Set-Cookie: manifold_remote_token=sticky0123456789"));
+        assert!(full.contains("window.ipc = {"));
+        assert!(full.contains("<div id=\"app\"></div>"));
+
+        // Sub-resources authenticate via the cookie set on `/`!
+        let js = fetch(
+            "GET /editor.js",
+            "Cookie: manifold_remote_token=sticky0123456789\r\n",
+        );
+        assert!(js.contains("200 OK"), "{js}");
+        assert!(js.contains("window.__loaded = true;"));
+
+        // Explicit ?mode=compact falls back to the compact touch controller with Full UI switcher!
+        let compact = fetch("GET /?mode=compact&token=sticky0123456789", "");
+        assert!(compact.contains("200 OK"), "{compact}");
+        assert!(compact.contains("XY Performance Pad"));
+        assert!(compact.contains("Full UI"));
+
+        // Path traversal is rejected!
+        let trav = fetch("GET /../etc/passwd?token=sticky0123456789", "");
+        assert!(trav.contains("404 Not Found"), "{trav}");
+
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

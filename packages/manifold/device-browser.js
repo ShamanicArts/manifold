@@ -212,6 +212,10 @@ export class BrowserDeviceHost {
   #pendingControlFlush = false;
   #modQueue = Promise.resolve();
   #networkBridgeUrl = '';
+  #networkBridgeActive = false;
+  #networkReconnectTimer = null;
+  #networkReconnectMs = 500;
+  #remoteClientMode = false;
   #networkWs = null;
   #networkWsUrl = null;
   #morphSiteIds = [];
@@ -222,6 +226,7 @@ export class BrowserDeviceHost {
 
   constructor(context, options = {}) {
     this.#context = context;
+    this.#remoteClientMode = Boolean(options.remoteClient ?? globalThis.__MANIFOLD_REMOTE_CLIENT__);
     if (typeof options.bridgeUrl === 'string') {
       this.#networkBridgeUrl = normalizeBridgeBase(options.bridgeUrl);
     }
@@ -419,10 +424,27 @@ export class BrowserDeviceHost {
     const lowered = lowerDevice(device);
     const { project } = lowered;
     this.#started = true;
+    if (this.#remoteClientMode) {
+      this.#adoptDevice(device, lowered);
+      this.#connectRemoteClientWs();
+      return this;
+    }
     await this.#host.prepare(project);
     if (this.#closed) throw new Error('Device host was closed during preparation');
     this.#routing = new BrowserAudioRouting(this.#context, this.#host);
     this.#adoptDevice(device, lowered);
+    // Quietly auto-reattach to an already-active local preview network bridge after a page reload.
+    if (typeof globalThis.WebSocket === 'function' && typeof globalThis.fetch === 'function') {
+      this.getNetworkStatus()
+        .then((status) => {
+          if (status?.active && !this.#closed) {
+            this.#networkBridgeActive = true;
+            const wsUrl = resolveBridgeWsUrl(this.#networkBridgeUrl);
+            if (wsUrl) this.#connectNetworkWs(wsUrl);
+          }
+        })
+        .catch(() => {});
+    }
     return this;
   }
 
@@ -541,6 +563,10 @@ export class BrowserDeviceHost {
 
   sendMidi(input, event) {
     this.#requireReady();
+    if (this.#remoteClientMode) {
+      this.#sendRemoteWs({ kind: 'midi-event', input, event });
+      return Promise.resolve(true);
+    }
     const nodeId = this.#midi.get(input);
     const encoded = encodeMidiEvent(nodeId, event);
     return Promise.resolve(this.#host.sendEvent(encoded));
@@ -564,6 +590,10 @@ export class BrowserDeviceHost {
     const seq = ++this.#controlSeq;
     this.#latestControlSeq.set(entry.name, seq);
     this.#publish([[entry, edit.value]]);
+    if (this.#remoteClientMode) {
+      this.#latestControlSeq.delete(entry.name);
+      return Promise.resolve(edit.value);
+    }
     return new Promise((resolve, reject) => {
       const existing = this.#pendingControlBatch.get(entry.name);
       if (existing) {
@@ -681,6 +711,10 @@ export class BrowserDeviceHost {
     const seq = ++this.#controlSeq;
     for (const { entry } of edits) this.#latestControlSeq.set(entry.name, seq);
     this.#publish(edits.map(({ entry, value }) => [entry, value]));
+    if (this.#remoteClientMode) {
+      for (const { entry } of edits) this.#latestControlSeq.delete(entry.name);
+      return this.#snapshot;
+    }
     try {
       const acceptedValues =
         edits.length === 1
@@ -1863,7 +1897,14 @@ export class BrowserDeviceHost {
     return out;
   }
 
-  #disconnectNetworkWs() {
+  #disconnectNetworkWs({ clearIntent = false } = {}) {
+    if (clearIntent) {
+      this.#networkBridgeActive = false;
+    }
+    if (this.#networkReconnectTimer !== null) {
+      clearTimeout(this.#networkReconnectTimer);
+      this.#networkReconnectTimer = null;
+    }
     if (this.#networkControlUnsub) {
       try {
         this.#networkControlUnsub();
@@ -1883,6 +1924,17 @@ export class BrowserDeviceHost {
           ws.close();
         }
       } catch {}
+    }
+  }
+
+  #sendRemoteWs(payload) {
+    const ws = this.#networkWs;
+    if (!ws || ws.readyState !== 1) return false;
+    try {
+      ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -1909,25 +1961,144 @@ export class BrowserDeviceHost {
     }
   }
 
+  #connectRemoteClientWs() {
+    if (typeof globalThis.WebSocket !== 'function' || this.#closed) return;
+    const cfg = globalThis.__MANIFOLD_REMOTE_CLIENT__ ?? {};
+    const loc = globalThis.location;
+    if (!loc || !loc.host) return;
+    const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsPath = typeof cfg.wsPath === 'string' ? cfg.wsPath : '/__manifold/ws?role=remote';
+    const wsUrl = `${proto}//${loc.host}${wsPath}`;
+    this.#networkBridgeActive = true;
+    this.#disconnectNetworkWs();
+    let ws;
+    try {
+      ws = new globalThis.WebSocket(wsUrl);
+    } catch {
+      return;
+    }
+    this.#networkWs = ws;
+    this.#networkWsUrl = wsUrl;
+
+    const setPill = (state, label) => {
+      try {
+        globalThis.__manifoldSetRemotePill?.(state, label);
+      } catch {}
+    };
+
+    this.#networkControlUnsub = this.onControl((change) => {
+      if (this.#suppressNetworkOut || this.#networkWs !== ws || ws.readyState !== 1) return;
+      this.#sendRemoteWs({
+        kind: 'parameter',
+        path: change.path,
+        name: change.name,
+        value: change.value,
+      });
+    });
+
+    ws.onopen = () => {
+      if (this.#networkWs !== ws || this.#closed) return;
+      this.#networkReconnectMs = 500;
+      setPill('wait', 'Connecting…');
+      this.#sendRemoteWs({ kind: 'hello', role: 'remote' });
+    };
+
+    ws.onmessage = (ev) => {
+      if (this.#networkWs !== ws || this.#closed) return;
+      let msg;
+      try {
+        msg = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data ?? ''));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.kind === 'snapshot') {
+        setPill(
+          msg.hostConnected ? 'live' : 'wait',
+          msg.hostConnected ? 'Live' : 'Host Reloading…',
+        );
+        if (Object.hasOwn(msg, 'morphEditorMeta')) {
+          this.#morphEditorMeta = msg.morphEditorMeta ?? null;
+        }
+        if (Array.isArray(msg.morphBankSlots)) {
+          this.#morphBankSlots = new Set(msg.morphBankSlots);
+        }
+        if (msg.values && typeof msg.values === 'object') {
+          this.#suppressNetworkOut = true;
+          try {
+            const pairs = [];
+            for (const [k, v] of Object.entries(msg.values)) {
+              const entry = k.startsWith('/') ? this.#byPath.get(k) : this.#byName.get(k);
+              if (entry && typeof v === 'number' && Number.isFinite(v)) {
+                pairs.push([entry, v]);
+              }
+            }
+            if (pairs.length) this.#publish(pairs);
+          } finally {
+            this.#suppressNetworkOut = false;
+          }
+        }
+      } else if (msg.kind === 'host-status') {
+        setPill(
+          msg.hostConnected ? 'live' : 'wait',
+          msg.hostConnected ? 'Live' : 'Host Reloading…',
+        );
+      } else if (msg.kind === 'parameter') {
+        const target = typeof msg.path === 'string' ? msg.path : msg.name;
+        this.#applyInboundNetworkControl(target, msg.value, msg.normalized);
+      } else if (msg.kind === 'morph-state') {
+        if (Object.hasOwn(msg, 'morphEditorMeta')) {
+          this.#morphEditorMeta = msg.morphEditorMeta ?? null;
+        }
+        if (Array.isArray(msg.morphBankSlots)) {
+          this.#morphBankSlots = new Set(msg.morphBankSlots);
+        }
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (this.#networkWs !== ws) return;
+      setPill('err', 'Reconnecting…');
+      this.#disconnectNetworkWs();
+      if (this.#closed || !this.#networkBridgeActive) return;
+      const delay = this.#networkReconnectMs;
+      this.#networkReconnectMs = Math.min(Math.round(delay * 1.5), 4000);
+      this.#networkReconnectTimer = setTimeout(() => {
+        this.#networkReconnectTimer = null;
+        if (!this.#closed && this.#networkBridgeActive) {
+          this.#connectRemoteClientWs();
+        }
+      }, delay);
+    };
+    ws.onclose = scheduleReconnect;
+    ws.onerror = scheduleReconnect;
+  }
+
+  #buildHostHelloPayload() {
+    const loc = globalThis.location;
+    return {
+      kind: 'hello',
+      role: 'host',
+      name: this.#device?.name ?? 'Manifold Device',
+      ...(loc?.origin ? { appOrigin: loc.origin } : {}),
+      ...(loc?.pathname ? { appPath: loc.pathname } : {}),
+      controls: this.#serializeBridgeControls(),
+      values: { ...this.#snapshot },
+      morphEditorMeta: this.#morphEditorMeta,
+      morphBankSlots: [...this.#morphBankSlots],
+    };
+  }
+
   #connectNetworkWs(wsUrl) {
     if (!wsUrl || typeof globalThis.WebSocket !== 'function' || this.#closed) return;
+    this.#networkBridgeActive = true;
     if (
       this.#networkWs &&
       this.#networkWsUrl === wsUrl &&
       (this.#networkWs.readyState === 0 || this.#networkWs.readyState === 1)
     ) {
       if (this.#networkWs.readyState === 1 && this.#byName.size > 0) {
-        try {
-          this.#networkWs.send(
-            JSON.stringify({
-              kind: 'hello',
-              role: 'host',
-              name: this.#device?.name ?? 'Manifold Device',
-              controls: this.#serializeBridgeControls(),
-              values: { ...this.#snapshot },
-            }),
-          );
-        } catch {}
+        this.#sendRemoteWs(this.#buildHostHelloPayload());
       }
       return;
     }
@@ -1944,31 +2115,18 @@ export class BrowserDeviceHost {
 
     this.#networkControlUnsub = this.onControl((change) => {
       if (this.#suppressNetworkOut || this.#networkWs !== ws || ws.readyState !== 1) return;
-      try {
-        ws.send(
-          JSON.stringify({
-            kind: 'parameter',
-            path: change.path,
-            name: change.name,
-            value: change.value,
-          }),
-        );
-      } catch {}
+      this.#sendRemoteWs({
+        kind: 'parameter',
+        path: change.path,
+        name: change.name,
+        value: change.value,
+      });
     });
 
     ws.onopen = () => {
       if (this.#networkWs !== ws || this.#closed) return;
-      try {
-        ws.send(
-          JSON.stringify({
-            kind: 'hello',
-            role: 'host',
-            name: this.#device?.name ?? 'Manifold Device',
-            controls: this.#serializeBridgeControls(),
-            values: { ...this.#snapshot },
-          }),
-        );
-      } catch {}
+      this.#networkReconnectMs = 500;
+      this.#sendRemoteWs(this.#buildHostHelloPayload());
     };
 
     ws.onmessage = (ev) => {
@@ -1990,22 +2148,46 @@ export class BrowserDeviceHost {
         if (typeof msg.yPath === 'string' && msg.yPath !== msg.xPath) {
           this.#applyInboundNetworkControl(msg.yPath, msg.y, msg.ny);
         }
+      } else if (msg.kind === 'midi-event' && msg.event && this.ready) {
+        this.sendMidi(msg.input, msg.event).catch(() => {});
+      } else if (msg.kind === 'morph-move-site' && this.ready) {
+        this.moveMorphSite(msg.idOrIndex, msg.x, msg.y).catch(() => {});
+      } else if (msg.kind === 'morph-locks' && this.ready) {
+        this.setMorphLocks(msg.options ?? {}).catch(() => {});
+      } else if (msg.kind === 'morph-quality-tier' && this.ready) {
+        this.setMorphQualityTier(msg.tier).catch(() => {});
+      } else if (msg.kind === 'morph-smoothing' && this.ready) {
+        this.setMorphSmoothing(msg.ms, msg.prewarm).catch(() => {});
+      } else if (msg.kind === 'morph-clear' && this.ready) {
+        this.clearMorphBank().catch(() => {});
+      } else if (msg.kind === 'morph-bank-install' && msg.spec && this.ready) {
+        this.setMorphBank(msg.spec).catch(() => {});
+      } else if (msg.kind === 'mod-route-set' && msg.route && this.ready) {
+        this.setModRoute(msg.route).catch(() => {});
+      } else if (msg.kind === 'mod-route-remove' && msg.id && this.ready) {
+        this.removeModRoute(msg.id).catch(() => {});
+      } else if (msg.kind === 'mod-routes-clear' && this.ready) {
+        this.clearModRoutes().catch(() => {});
       } else if (msg.kind === 'quality.setMode' && msg.mode !== undefined && this.ready) {
         this.setQualityMode(msg.mode).catch(() => {});
       }
     };
 
-    ws.onclose = () => {
-      if (this.#networkWs === ws) {
-        this.#disconnectNetworkWs();
-      }
+    const handleDisconnect = () => {
+      if (this.#networkWs !== ws) return;
+      this.#disconnectNetworkWs();
+      if (this.#closed || !this.#networkBridgeActive) return;
+      const delay = this.#networkReconnectMs;
+      this.#networkReconnectMs = Math.min(Math.round(delay * 1.5), 4000);
+      this.#networkReconnectTimer = setTimeout(() => {
+        this.#networkReconnectTimer = null;
+        if (!this.#closed && this.#networkBridgeActive) {
+          this.#connectNetworkWs(wsUrl);
+        }
+      }, delay);
     };
-
-    ws.onerror = () => {
-      if (this.#networkWs === ws) {
-        this.#disconnectNetworkWs();
-      }
-    };
+    ws.onclose = handleDisconnect;
+    ws.onerror = handleDisconnect;
   }
 
   /** Query the opt-in `manifold preview` local OSC/OSCQuery/Remote Touch bridge status. Fails gracefully offline/on static hosts. */
@@ -2078,7 +2260,7 @@ export class BrowserDeviceHost {
       const wsUrl = resolveBridgeWsUrl(base);
       if (wsUrl) this.#connectNetworkWs(wsUrl);
     } else {
-      this.#disconnectNetworkWs();
+      this.#disconnectNetworkWs({ clearIntent: true });
     }
     return status;
   }
@@ -2151,6 +2333,11 @@ export class BrowserDeviceHost {
   setMorphBank(spec) {
     this.#requireReady();
     return this.#enqueueMod(async () => {
+      if (this.#remoteClientMode) {
+        this.#sendRemoteWs({ kind: 'morph-bank-install', spec });
+        if (spec?.editorMeta !== undefined) this.#morphEditorMeta = spec.editorMeta ?? null;
+        return true;
+      }
       const compiled = compileMorphBank(spec, this.#morphCompileContext());
       const ok = await this.#host.uploadNodeResource(0, {
         slot: 0,
@@ -2172,6 +2359,11 @@ export class BrowserDeviceHost {
       this.#morphBankSlots = new Set(compiled.allocatedSlots);
       this.#morphSiteIds = compiled.siteIds;
       this.#morphEditorMeta = compiled.editorMeta;
+      this.#sendRemoteWs({
+        kind: 'morph-state',
+        morphEditorMeta: this.#morphEditorMeta,
+        morphBankSlots: [...this.#morphBankSlots],
+      });
       return true;
     });
   }
@@ -2180,6 +2372,14 @@ export class BrowserDeviceHost {
   moveMorphSite(idOrIndex, x, y) {
     this.#requireReady();
     return this.#enqueueMod(async () => {
+      if (this.#remoteClientMode) {
+        return this.#sendRemoteWs({
+          kind: 'morph-move-site',
+          idOrIndex,
+          x: Number(x),
+          y: Number(y),
+        });
+      }
       const index = resolveMorphSiteIndex(
         idOrIndex,
         this.#morphSiteIds.length > 0 ? this.#morphSiteIds : this.#morphEditorMeta,
@@ -2201,6 +2401,9 @@ export class BrowserDeviceHost {
    */
   setMorphLocks(options = {}) {
     this.#requireReady();
+    if (this.#remoteClientMode) {
+      return this.#enqueueMod(async () => this.#sendRemoteWs({ kind: 'morph-locks', options }));
+    }
     const shouldClear = Boolean(options.clear);
     const clearLocked = options.clearLocked === false ? 0 : 1;
     const clearProtected = options.clearProtected === false ? 0 : 1;
@@ -2243,6 +2446,9 @@ export class BrowserDeviceHost {
   /** Override Voronoi quality pruning tier (`'auto' | null` = follow engine, `'studio' | 'live' | 'eco'`). */
   setMorphQualityTier(tier) {
     this.#requireReady();
+    if (this.#remoteClientMode) {
+      return this.#enqueueMod(async () => this.#sendRemoteWs({ kind: 'morph-quality-tier', tier }));
+    }
     let code = -1;
     if (tier === 'studio' || tier === 0) code = 0;
     else if (tier === 'live' || tier === 1) code = 1;
@@ -2255,6 +2461,11 @@ export class BrowserDeviceHost {
   /** Update RT morph smoothing time constant (ms) and optional silent pre-warm toggle. */
   setMorphSmoothing(ms, prewarm) {
     this.#requireReady();
+    if (this.#remoteClientMode) {
+      return this.#enqueueMod(async () =>
+        this.#sendRemoteWs({ kind: 'morph-smoothing', ms, prewarm }),
+      );
+    }
     const args = prewarm === undefined ? [Number(ms)] : [Number(ms), prewarm ? 1 : 0];
     return this.#enqueueMod(() =>
       this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_SMOOTHING, args),
@@ -2265,6 +2476,12 @@ export class BrowserDeviceHost {
   clearMorphBank() {
     this.#requireReady();
     return this.#enqueueMod(async () => {
+      if (this.#remoteClientMode) {
+        this.#morphBankSlots.clear();
+        this.#morphSiteIds = [];
+        this.#morphEditorMeta = null;
+        return this.#sendRemoteWs({ kind: 'morph-clear' });
+      }
       const ok = await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR, []);
       if (ok) {
         // Rust `MORPH_CLEAR` atomically retires every bank-owned modulation route slot.
@@ -2276,6 +2493,11 @@ export class BrowserDeviceHost {
         this.#morphBankSlots.clear();
         this.#morphSiteIds = [];
         this.#morphEditorMeta = null;
+        this.#sendRemoteWs({
+          kind: 'morph-state',
+          morphEditorMeta: null,
+          morphBankSlots: [],
+        });
       }
       return ok;
     });
@@ -2307,11 +2529,13 @@ export class BrowserDeviceHost {
 
   async close() {
     this.#closed = true;
-    this.#disconnectNetworkWs();
+    this.#disconnectNetworkWs({ clearIntent: true });
     this.#listeners.clear();
     this.#modListeners.clear();
     try {
-      await this.#host.close();
+      if (!this.#remoteClientMode) {
+        await this.#host.close();
+      }
     } finally {
       this.#routing?.close();
     }

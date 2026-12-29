@@ -6,6 +6,7 @@ import { cmdDescribe, cmdPacks } from './cli/describe.js';
 import { cmdGuide } from './cli/guide.js';
 import { cmdInit } from './cli/init.js';
 import { cmdInspect, cmdRender } from './cli/inspect-render.js';
+import { cmdMcp } from './cli/mcp.js';
 import { cmdExport, cmdPackage } from './cli/package-export.js';
 import { cmdPreview } from './cli/preview.js';
 import { PKG_META } from './cli/shared.js';
@@ -34,6 +35,7 @@ Usage:
                     [--target <triple>] [--no-web-build] [--json]
   manifold init     <dir> [--effect | --instrument | --rack | --blood] [--web]
   manifold build    [dir] [--wasm | --native | --all] [--opt 3|z] [--no-test] [--out <dir>] [--json]
+  manifold mcp      [list | proxy] [--instance <id-or-name>] [--json]
   manifold upgrade  [--check] [--force] [--nightly] [--version <semver>] [--json]
 
 Run 'manifold <command> --help' for command options.`;
@@ -70,6 +72,8 @@ async function main() {
       return await cmdInit(positionals, flags);
     case 'build':
       return await cmdBuild(positionals, flags);
+    case 'mcp':
+      return await cmdMcp(positionals, flags);
     case 'upgrade':
     case 'update':
       return await cmdUpgrade(positionals, flags);

@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::atomic::{
     AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
 };
@@ -31,13 +32,15 @@ use manifold_core::custom_node::{NodeRegistry, QualityMode, QualityTier};
 use manifold_native::host_values::ValueBank;
 use manifold_native::parameters::{HostSlots, host_parameter_displays};
 use manifold_native::project::NativeProject;
-use manifold_services::ServiceSession;
 use manifold_services::remote_ui::{
-    RemoteUiCommand, RemoteUiMeters, RemoteUiParam, RemoteUiServer, RemoteUiSnapshot,
+    RemoteUiCommand, RemoteUiMeters, RemoteUiOptions, RemoteUiParam, RemoteUiServer,
+    RemoteUiSnapshot, format_advertise_host,
 };
+use manifold_services::{McpHttpServer, McpServerOptions, ServiceSession};
 use serde_json::{Value, json};
 
 use crate::NodeMetersMailbox;
+use crate::mcp_backend::HostMcpBackend;
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const FEEDBACK_THROTTLE: Duration = Duration::from_millis(20);
@@ -68,12 +71,22 @@ pub struct NetworkConfig {
     /// Optional bind IP address for the Remote Touch Surface (defaults to `"127.0.0.1"`;
     /// accepts `"0.0.0.0"` for LAN/Tailscale phones/tablets).
     pub remote_bind_addr: Option<String>,
+    /// Opt-in per-plugin Streamable HTTP MCP server (`POST /mcp`, strictly OFF by default).
+    pub mcp_enabled: bool,
+    /// TCP port for the per-plugin MCP HTTP server (`0` = OS ephemeral port).
+    pub mcp_port: u16,
+    /// Optional bind IP address for the MCP server (defaults to `"127.0.0.1"`).
+    pub mcp_bind_addr: Option<String>,
 }
 
 impl NetworkConfig {
     /// Returns `true` if any network service is requested.
     pub const fn any_enabled(&self) -> bool {
-        self.osc_enabled || self.osc_query_enabled || self.link_enabled || self.remote_ui_enabled
+        self.osc_enabled
+            || self.osc_query_enabled
+            || self.link_enabled
+            || self.remote_ui_enabled
+            || self.mcp_enabled
     }
 
     /// Decode and validate a `network.configure` IPC payload.
@@ -120,6 +133,9 @@ impl NetworkConfig {
             remote_ui_enabled: parse_bool("remoteUiEnabled")?,
             remote_ui_port: parse_port("remoteUiPort")?,
             remote_bind_addr: parse_opt_addr("remoteBindAddr")?,
+            mcp_enabled: parse_bool("mcpEnabled")?,
+            mcp_port: parse_port("mcpPort")?,
+            mcp_bind_addr: parse_opt_addr("mcpBindAddr")?,
         })
     }
 
@@ -135,6 +151,9 @@ impl NetworkConfig {
             "remoteUiEnabled": self.remote_ui_enabled,
             "remoteUiPort": self.remote_ui_port,
             "remoteBindAddr": self.remote_bind_addr,
+            "mcpEnabled": self.mcp_enabled,
+            "mcpPort": self.mcp_port,
+            "mcpBindAddr": self.mcp_bind_addr,
         })
     }
 }
@@ -151,7 +170,13 @@ pub struct NetworkStatus {
     pub remote_ui_enabled: bool,
     pub remote_ui_url: Option<String>,
     pub remote_ws_url: Option<String>,
+    pub reachable_urls: Vec<String>,
+    pub has_full_ui: bool,
     pub remote_clients: usize,
+    pub mcp_enabled: bool,
+    pub mcp_url: Option<String>,
+    pub mcp_token: Option<String>,
+    pub mcp_instance_id: Option<String>,
     pub error: Option<String>,
 }
 
@@ -167,13 +192,28 @@ impl NetworkStatus {
             "remoteUiEnabled": self.remote_ui_enabled,
             "remoteUiUrl": self.remote_ui_url,
             "remoteWsUrl": self.remote_ws_url,
+            "reachableUrls": self.reachable_urls,
+            "hasFullUi": self.has_full_ui,
             "remoteClients": self.remote_clients,
+            "mcpEnabled": self.mcp_enabled,
+            "mcpUrl": self.mcp_url,
+            "mcpToken": self.mcp_token,
+            "mcpInstanceId": self.mcp_instance_id,
             "error": self.error,
         })
     }
 
     /// Decode a serialized [`NetworkStatus`] JSON payload (used across VST3 controller/processor IPC).
     pub fn from_json(value: &Value) -> Option<Self> {
+        let reachable_urls = value
+            .get("reachableUrls")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
         Some(Self {
             active: value["active"].as_bool()?,
             osc_port: u16::try_from(value["oscPort"].as_u64()?).ok()?,
@@ -193,10 +233,31 @@ impl NetworkStatus {
                 .get("remoteWsUrl")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            reachable_urls,
+            has_full_ui: value
+                .get("hasFullUi")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             remote_clients: value
                 .get("remoteClients")
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as usize,
+            mcp_enabled: value
+                .get("mcpEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            mcp_url: value
+                .get("mcpUrl")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            mcp_token: value
+                .get("mcpToken")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            mcp_instance_id: value
+                .get("mcpInstanceId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             error: value["error"].as_str().map(str::to_owned),
         })
     }
@@ -340,18 +401,18 @@ impl Default for LinkTransportMailbox {
 }
 
 #[derive(Clone, Debug)]
-struct MappedParameter {
-    path: String,
-    label: String,
-    unit: String,
-    group: String,
-    slot: Option<usize>,
-    node: u32,
-    local_id: u32,
-    min: f32,
-    max: f32,
-    discrete: bool,
-    initial: f32,
+pub(crate) struct MappedParameter {
+    pub(crate) path: String,
+    pub(crate) label: String,
+    pub(crate) unit: String,
+    pub(crate) group: String,
+    pub(crate) slot: Option<usize>,
+    pub(crate) node: u32,
+    pub(crate) local_id: u32,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+    pub(crate) discrete: bool,
+    pub(crate) initial: f32,
 }
 
 impl MappedParameter {
@@ -383,7 +444,7 @@ impl MappedParameter {
     /// `[min, max]`) or normalized `0..=1` (when `[0, 1]` falls outside `[min, max]`,
     /// e.g. `/filterCutoff 0.5` on a `20..20000` Hz cutoff). Out-of-range values
     /// clamp cleanly to `[min, max]`.
-    fn parse_inbound_value(&self, raw: f64) -> Option<(f32, f32)> {
+    pub(crate) fn parse_inbound_value(&self, raw: f64) -> Option<(f32, f32)> {
         if !raw.is_finite() {
             return None;
         }
@@ -446,9 +507,9 @@ fn extract_presentation(document: Option<&Value>) -> Option<Value> {
 }
 
 pub(crate) struct ParamCatalog {
-    params: Vec<MappedParameter>,
-    by_path: HashMap<String, usize>,
-    values: Arc<ValueBank>,
+    pub(crate) params: Vec<MappedParameter>,
+    pub(crate) by_path: HashMap<String, usize>,
+    pub(crate) values: Arc<ValueBank>,
     presentation: Option<Value>,
 }
 
@@ -618,7 +679,7 @@ impl ParamCatalog {
         }
     }
 
-    fn current_physical(&self, index: usize, fallback_values: &[f32]) -> f32 {
+    pub(crate) fn current_physical(&self, index: usize, fallback_values: &[f32]) -> f32 {
         let param = &self.params[index];
         if let Some(slot) = param.slot {
             param.physical_from_normalized(self.values.read_slot(slot))
@@ -687,6 +748,8 @@ impl ParamCatalog {
 
 enum WorkerCommand {
     SyncCatalog(Arc<ParamCatalog>),
+    PushPresentation(Value),
+    PushResourceResult(Value),
     Stop,
 }
 
@@ -710,10 +773,11 @@ impl Drop for ActiveWorker {
     }
 }
 
-struct NetworkShared {
-    pending_inbound: ArrayQueue<NetworkInbound>,
-    applied_host_events: ArrayQueue<NetworkHostEvent>,
-    audio_active: AtomicBool,
+pub(crate) struct NetworkShared {
+    pub(crate) pending_inbound: ArrayQueue<NetworkInbound>,
+    pub(crate) applied_host_events: ArrayQueue<NetworkHostEvent>,
+    pub(crate) pending_editor_ipc: ArrayQueue<Value>,
+    pub(crate) audio_active: AtomicBool,
     graph_swap_epoch: AtomicU64,
     remote_clients: Arc<AtomicUsize>,
     remote_rms: AtomicU32,
@@ -723,7 +787,12 @@ struct NetworkShared {
     offline_rendering: Arc<AtomicBool>,
     effective_quality_tier: Arc<AtomicU8>,
     staged_catalog: Mutex<Option<Arc<ParamCatalog>>>,
-    active_catalog: Mutex<Arc<ParamCatalog>>,
+    pub(crate) active_catalog: Mutex<Arc<ParamCatalog>>,
+    pub(crate) last_presentation: Mutex<Option<Value>>,
+    full_ui_dir: Mutex<Option<PathBuf>>,
+    sticky_remote_port: Mutex<Option<u16>>,
+    sticky_remote_token: Mutex<Option<String>>,
+    sticky_mcp_token: Mutex<Option<String>>,
     status: Mutex<NetworkStatus>,
     link_transport: LinkTransportMailbox,
 }
@@ -753,7 +822,7 @@ impl NetworkShared {
         }
     }
 
-    fn quality_status_json(&self) -> Value {
+    pub(crate) fn quality_status_json(&self) -> Value {
         let mode = QualityMode::from_u8(self.quality_mode.load(Ordering::Acquire));
         let offline = self.offline_rendering.load(Ordering::Acquire);
         let effective = match mode {
@@ -775,7 +844,7 @@ impl NetworkShared {
         })
     }
 
-    fn snapshot_remote_meters(&self) -> RemoteUiMeters {
+    pub(crate) fn snapshot_remote_meters(&self) -> RemoteUiMeters {
         let rms = f32::from_bits(self.remote_rms.load(Ordering::Relaxed));
         let peak = f32::from_bits(self.remote_peak.load(Ordering::Relaxed));
         let node_meters = node_meters_to_json(&self.node_meters);
@@ -786,7 +855,7 @@ impl NetworkShared {
         }
     }
 
-    fn status_with_live_clients(&self) -> NetworkStatus {
+    pub(crate) fn status_with_live_clients(&self) -> NetworkStatus {
         let mut status = self.status.lock().map(|st| st.clone()).unwrap_or_default();
         if status.remote_ui_enabled {
             status.remote_clients = self.remote_clients.load(Ordering::Acquire);
@@ -847,6 +916,7 @@ impl NetworkBridge {
             shared: Arc::new(NetworkShared {
                 pending_inbound: ArrayQueue::new(PARAM_QUEUE_CAPACITY),
                 applied_host_events: ArrayQueue::new(PARAM_QUEUE_CAPACITY),
+                pending_editor_ipc: ArrayQueue::new(64),
                 audio_active: AtomicBool::new(false),
                 graph_swap_epoch: AtomicU64::new(0),
                 remote_clients: Arc::new(AtomicUsize::new(0)),
@@ -858,11 +928,55 @@ impl NetworkBridge {
                 effective_quality_tier,
                 staged_catalog: Mutex::new(None),
                 active_catalog: Mutex::new(Arc::new(initial_catalog)),
+                last_presentation: Mutex::new(None),
+                full_ui_dir: Mutex::new(None),
+                sticky_remote_port: Mutex::new(None),
+                sticky_remote_token: Mutex::new(None),
+                sticky_mcp_token: Mutex::new(None),
                 status: Mutex::new(NetworkStatus::default()),
                 link_transport: LinkTransportMailbox::new(),
             }),
             worker: Mutex::new(None),
         }
+    }
+
+    /// Register the plugin's authored web UI directory so Remote Touch Surface can serve
+    /// the real Full Plugin UI alongside the compact fallback sheet.
+    pub fn set_full_ui_dir(&self, dir: Option<PathBuf>) {
+        if let Ok(mut slot) = self.shared.full_ui_dir.lock() {
+            *slot = dir;
+        }
+    }
+
+    /// Push a full WebView presentation document to connected Remote Full Plugin UI clients
+    /// and refresh the off-audio presentation snapshot read by MCP inspection tools.
+    pub fn push_remote_presentation(&self, document: Value) {
+        if let Ok(mut slot) = self.shared.last_presentation.lock() {
+            *slot = Some(document.clone());
+        }
+        if let Ok(slot) = self.worker.lock()
+            && let Some(worker) = slot.as_ref()
+        {
+            let _ = worker
+                .sender
+                .send(WorkerCommand::PushPresentation(document));
+        }
+    }
+
+    /// Forward an off-audio `resource-result` ACK to connected Remote Full Plugin UI clients.
+    pub fn push_remote_resource_result(&self, result: Value) {
+        if let Ok(slot) = self.worker.lock()
+            && let Some(worker) = slot.as_ref()
+        {
+            let _ = worker
+                .sender
+                .send(WorkerCommand::PushResourceResult(result));
+        }
+    }
+
+    /// Pop one inbound WebView IPC message sent by a Remote Full Plugin UI client.
+    pub fn pop_remote_editor_ipc(&self) -> Option<Value> {
+        self.shared.pending_editor_ipc.pop()
     }
 
     /// Reconfigure or disable the network bridge.
@@ -918,8 +1032,8 @@ impl NetworkBridge {
             None => None,
         };
 
-        // Validate optional Remote Touch Surface bind IP before binding any sockets.
-        let remote_bind_ip = if config.remote_ui_enabled {
+        // Validate optional LAN/Tailscale bind IP for OSC, OSCQuery, and Remote Touch Surface.
+        let remote_bind_ip = if config.remote_ui_enabled || config.remote_bind_addr.is_some() {
             match parse_bind_ip(config.remote_bind_addr.as_deref()) {
                 Ok(ip) => ip,
                 Err(err) => {
@@ -1148,7 +1262,7 @@ impl Drop for NetworkBridge {
     }
 }
 
-fn push_overwrite<T>(queue: &ArrayQueue<T>, item: T) {
+pub(crate) fn push_overwrite<T>(queue: &ArrayQueue<T>, item: T) {
     if let Err(item) = queue.push(item) {
         let _ = queue.pop();
         let _ = queue.push(item);
@@ -1291,9 +1405,11 @@ fn run_worker(
         .map(|i| catalog.current_physical(i, &fallback_values))
         .collect();
 
-    // 1. Optional inbound/outbound OSC UDP socket.
+    let advertise_host = format_advertise_host(remote_bind_ip);
+
+    // 1. Optional inbound/outbound OSC UDP socket (honors remote_bind_ip for LAN/Tailscale).
     if config.osc_enabled {
-        let bind_addr = format!("127.0.0.1:{}", config.osc_port);
+        let bind_addr = SocketAddr::new(remote_bind_ip, config.osc_port).to_string();
         match session.request(&json!({
             "operation": "osc.bind",
             "address": bind_addr,
@@ -1322,7 +1438,7 @@ fn run_worker(
             let _ = ready_tx.send(Err(format!("OSCQuery endpoint publish failed: {err}")));
             return;
         }
-        let query_addr = format!("127.0.0.1:{}", config.osc_query_port);
+        let query_addr = SocketAddr::new(remote_bind_ip, config.osc_query_port).to_string();
         match session.request(&json!({
             "operation": "oscQuery.start",
             "address": query_addr,
@@ -1331,7 +1447,12 @@ fn run_worker(
         })) {
             Ok(started) => {
                 if let Some(addr) = started["address"].as_str() {
-                    osc_query_url = Some(format!("http://{addr}"));
+                    let bound_port = parse_bound_port(addr).unwrap_or(config.osc_query_port);
+                    osc_query_url = Some(if remote_bind_ip.is_unspecified() {
+                        format!("http://{advertise_host}:{bound_port}")
+                    } else {
+                        format!("http://{addr}")
+                    });
                 }
             }
             Err(err) => {
@@ -1367,10 +1488,26 @@ fn run_worker(
     // 4. Optional HTTP + WebSocket Remote Touch Surface server (strictly opt-in).
     let mut remote_ui_url: Option<String> = None;
     let mut remote_ws_url: Option<String> = None;
+    let mut reachable_urls: Vec<String> = Vec::new();
+    let mut has_full_ui = false;
     let mut remote_ui: Option<RemoteUiServer> = None;
     let mut last_quality_json = shared.quality_status_json();
 
     if config.remote_ui_enabled {
+        let full_ui_dir = shared.full_ui_dir.lock().ok().and_then(|g| g.clone());
+        let prev_sticky_port = shared.sticky_remote_port.lock().ok().and_then(|g| *g);
+        let prev_sticky_token = shared
+            .sticky_remote_token
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let (target_port, prefer_sticky_port) = if config.remote_ui_port > 0 {
+            (config.remote_ui_port, false)
+        } else if let Some(prev) = prev_sticky_port {
+            (prev, true)
+        } else {
+            (0, true)
+        };
         let prelim_status = NetworkStatus {
             active: true,
             osc_port,
@@ -1381,7 +1518,13 @@ fn run_worker(
             remote_ui_enabled: true,
             remote_ui_url: None,
             remote_ws_url: None,
+            reachable_urls: Vec::new(),
+            has_full_ui: full_ui_dir.is_some(),
             remote_clients: 0,
+            mcp_enabled: config.mcp_enabled,
+            mcp_url: None,
+            mcp_token: None,
+            mcp_instance_id: None,
             error: None,
         };
         let initial_snapshot = catalog.remote_snapshot(
@@ -1391,16 +1534,73 @@ fn run_worker(
             last_quality_json.clone(),
             prelim_status.to_json(),
         );
-        match RemoteUiServer::start_with_counter(
+        match RemoteUiServer::start_with_options(
             remote_bind_ip,
-            config.remote_ui_port,
+            target_port,
             initial_snapshot,
             Arc::clone(&shared.remote_clients),
+            RemoteUiOptions {
+                full_ui_dir,
+                session_token: prev_sticky_token,
+                prefer_sticky_port,
+            },
         ) {
             Ok(server) => {
+                if let Ok(mut sp) = shared.sticky_remote_port.lock() {
+                    *sp = Some(server.http_addr().port());
+                }
+                if let Ok(mut st) = shared.sticky_remote_token.lock() {
+                    *st = Some(server.session_token().to_owned());
+                }
                 remote_ui_url = Some(server.http_url().to_owned());
                 remote_ws_url = Some(server.ws_url().to_owned());
+                reachable_urls = server.reachable_urls().to_vec();
+                has_full_ui = server.has_full_ui();
                 remote_ui = Some(server);
+            }
+            Err(err) => {
+                let _ = ready_tx.send(Err(err));
+                return;
+            }
+        }
+    }
+
+    // 5. Optional per-plugin Streamable HTTP MCP server (strictly opt-in).
+    let mut mcp_url: Option<String> = None;
+    let mut mcp_token: Option<String> = None;
+    let mut mcp_instance_id: Option<String> = None;
+    let mut _mcp_server: Option<McpHttpServer> = None;
+
+    if config.mcp_enabled {
+        let mcp_bind_ip = match parse_bind_ip(config.mcp_bind_addr.as_deref()) {
+            Ok(ip) => ip,
+            Err(err) => {
+                let _ = ready_tx.send(Err(err));
+                return;
+            }
+        };
+        let sticky_token = shared.sticky_mcp_token.lock().ok().and_then(|g| g.clone());
+        let backend = Arc::new(HostMcpBackend::new(product_name, Arc::clone(&shared)));
+        match McpHttpServer::start(
+            mcp_bind_ip,
+            config.mcp_port,
+            backend,
+            McpServerOptions {
+                require_token_on_loopback: false,
+                bearer_token: sticky_token,
+                skip_registry: cfg!(test),
+            },
+        ) {
+            Ok(server) => {
+                if let Some(tok) = server.bearer_token()
+                    && let Ok(mut slot) = shared.sticky_mcp_token.lock()
+                {
+                    *slot = Some(tok.to_owned());
+                }
+                mcp_url = Some(server.url().to_owned());
+                mcp_token = server.bearer_token().map(str::to_owned);
+                mcp_instance_id = Some(server.instance_id().to_owned());
+                _mcp_server = Some(server);
             }
             Err(err) => {
                 let _ = ready_tx.send(Err(err));
@@ -1419,7 +1619,13 @@ fn run_worker(
         remote_ui_enabled: config.remote_ui_enabled,
         remote_ui_url: remote_ui_url.clone(),
         remote_ws_url: remote_ws_url.clone(),
+        reachable_urls,
+        has_full_ui,
         remote_clients: 0,
+        mcp_enabled: config.mcp_enabled,
+        mcp_url,
+        mcp_token,
+        mcp_instance_id,
         error: None,
     };
     if let Some(ref server) = remote_ui {
@@ -1454,6 +1660,16 @@ fn run_worker(
                     &mut last_remote_values,
                 );
             }
+            Ok(WorkerCommand::PushPresentation(doc)) => {
+                if let Some(ref server) = remote_ui {
+                    server.update_presentation(doc);
+                }
+            }
+            Ok(WorkerCommand::PushResourceResult(res)) => {
+                if let Some(ref server) = remote_ui {
+                    server.send_resource_result(res);
+                }
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
 
@@ -1464,6 +1680,16 @@ fn run_worker(
                 WorkerCommand::Stop => {
                     should_stop = true;
                     break;
+                }
+                WorkerCommand::PushPresentation(doc) => {
+                    if let Some(ref server) = remote_ui {
+                        server.update_presentation(doc);
+                    }
+                }
+                WorkerCommand::PushResourceResult(res) => {
+                    if let Some(ref server) = remote_ui {
+                        server.send_resource_result(res);
+                    }
                 }
                 WorkerCommand::SyncCatalog(next_catalog) => {
                     adopt_catalog(
@@ -1656,6 +1882,9 @@ fn run_worker(
                             server.update_quality(q);
                         }
                     }
+                    RemoteUiCommand::EditorIpc { message } => {
+                        push_overwrite(&shared.pending_editor_ipc, message);
+                    }
                 }
             }
         }
@@ -1832,5 +2061,120 @@ fn update_link_state(
         }
     } else {
         shared.link_transport.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    fn test_bridge_with_cutoff() -> (NetworkBridge, ParamCatalog, Arc<ValueBank>) {
+        let values = Arc::new(ValueBank::new([0.5, 0.0, 0.0, 0.0]));
+        let param = MappedParameter {
+            path: "/cutoff".into(),
+            label: "Cutoff".into(),
+            unit: "Hz".into(),
+            group: "Filter".into(),
+            slot: Some(0),
+            node: 1,
+            local_id: 0,
+            min: 20.0,
+            max: 20_000.0,
+            discrete: false,
+            initial: 1000.0,
+        };
+        let mut by_path = HashMap::new();
+        by_path.insert("/cutoff".into(), 0);
+        let catalog = ParamCatalog {
+            params: vec![param],
+            by_path,
+            values: Arc::clone(&values),
+            presentation: None,
+        };
+        let catalog2 = ParamCatalog {
+            params: catalog.params.clone(),
+            by_path: catalog.by_path.clone(),
+            values: Arc::clone(&values),
+            presentation: None,
+        };
+        let bridge = NetworkBridge::new(
+            "TestPlugin",
+            catalog,
+            Arc::new(NodeMetersMailbox::default()),
+            Arc::new(AtomicU8::new(0)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU8::new(0)),
+        );
+        (bridge, catalog2, values)
+    }
+
+    #[test]
+    fn sticky_remote_port_and_token_survive_disable_enable_and_mcp_sets_controls() {
+        let (bridge, cat1, values) = test_bridge_with_cutoff();
+        let cat2 = ParamCatalog {
+            params: cat1.params.clone(),
+            by_path: cat1.by_path.clone(),
+            values: Arc::clone(&values),
+            presentation: None,
+        };
+        let cat3 = ParamCatalog {
+            params: cat1.params.clone(),
+            by_path: cat1.by_path.clone(),
+            values: Arc::clone(&values),
+            presentation: None,
+        };
+
+        let st1 = bridge.configure(
+            NetworkConfig {
+                remote_ui_enabled: true,
+                mcp_enabled: true,
+                ..NetworkConfig::default()
+            },
+            cat1,
+        );
+        assert!(st1.active, "{st1:?}");
+        assert!(st1.remote_ui_enabled);
+        assert!(st1.mcp_enabled);
+        let url1 = st1.remote_ui_url.clone().expect("remote url");
+        let mcp_url = st1.mcp_url.clone().expect("mcp url");
+        let mcp_port: u16 = mcp_url
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .unwrap()
+            .rsplit_once(':')
+            .unwrap()
+            .1
+            .parse()
+            .unwrap();
+
+        // Call POST /mcp set_controls on the native plugin MCP server.
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_controls","arguments":{"controls":{"/cutoff":5000}}}}"#;
+        let mut stream = TcpStream::connect(("127.0.0.1", mcp_port)).unwrap();
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{mcp_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        assert!(resp.contains("200 OK"), "{resp}");
+        assert!(resp.contains("\"isError\":false"), "{resp}");
+        let expected_norm = ((5000.0 - 20.0) / (20_000.0 - 20.0)) as f32;
+        assert!((values.read_slot(0) - expected_norm).abs() < 1e-4);
+
+        // Disable then re-enable: Remote UI MUST preserve the exact same sticky port & session token!
+        let st_off = bridge.configure(NetworkConfig::default(), cat2);
+        assert!(!st_off.active);
+        let st2 = bridge.configure(
+            NetworkConfig {
+                remote_ui_enabled: true,
+                ..NetworkConfig::default()
+            },
+            cat3,
+        );
+        assert_eq!(st2.remote_ui_url.as_deref(), Some(url1.as_str()));
     }
 }

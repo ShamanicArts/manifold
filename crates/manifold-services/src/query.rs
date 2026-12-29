@@ -28,20 +28,29 @@ impl QueryServer {
         let alive = active.clone();
         let count = Arc::new(AtomicUsize::new(0));
         let host_name = Arc::new(host_name);
+        let default_osc_ip = Arc::new(crate::remote_ui::format_advertise_host(address.ip()));
         let worker = std::thread::spawn(move || {
             let mut clients = vec![];
             while alive.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) if count.load(Ordering::Relaxed) < 16 => {
-                        let (alive, endpoints, count, host_name) = (
+                        let (alive, endpoints, count, host_name, default_osc_ip) = (
                             alive.clone(),
                             endpoints.clone(),
                             count.clone(),
                             host_name.clone(),
+                            default_osc_ip.clone(),
                         );
                         count.fetch_add(1, Ordering::Relaxed);
                         clients.push(std::thread::spawn(move || {
-                            serve(stream, endpoints, osc_port, &host_name, alive);
+                            serve(
+                                stream,
+                                endpoints,
+                                osc_port,
+                                &host_name,
+                                &default_osc_ip,
+                                alive,
+                            );
                             count.fetch_sub(1, Ordering::Relaxed);
                         }));
                     }
@@ -86,6 +95,7 @@ fn serve(
     endpoints: Arc<Mutex<Value>>,
     osc_port: u16,
     host_name: &str,
+    default_osc_ip: &str,
     active: Arc<AtomicBool>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
@@ -192,9 +202,31 @@ fn serve(
     }
     let url = words.next().unwrap_or("/");
     let (path, attribute) = url.split_once('?').unwrap_or((url, ""));
+    let req_osc_ip = text
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            if !k.trim().eq_ignore_ascii_case("host") {
+                return None;
+            }
+            let raw = v.trim();
+            let host = raw
+                .strip_prefix('[')
+                .and_then(|rest| rest.split(']').next())
+                .or_else(|| raw.split(':').next())
+                .unwrap_or("")
+                .trim();
+            if host.parse::<std::net::IpAddr>().is_ok() {
+                Some(host.to_owned())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| default_osc_ip.to_owned());
     let current = endpoints.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let result = if attribute == "HOST_INFO" {
-        json!({"NAME":host_name,"OSC_IP":"127.0.0.1","OSC_PORT":osc_port,"OSC_TRANSPORT":"UDP","EXTENSIONS":{"ACCESS":true,"VALUE":true,"RANGE":true,"UNIT":true,"LISTEN":true,"PATH_CHANGED":true}})
+        json!({"NAME":host_name,"OSC_IP":req_osc_ip,"OSC_PORT":osc_port,"OSC_TRANSPORT":"UDP","EXTENSIONS":{"ACCESS":true,"VALUE":true,"RANGE":true,"UNIT":true,"LISTEN":true,"PATH_CHANGED":true}})
     } else {
         node(path, &current).unwrap_or(Value::Null)
     };

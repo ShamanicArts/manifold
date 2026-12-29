@@ -118,6 +118,7 @@ export {
 export { openContextMenu, attachContextMenu, closeContextMenu } from './context-menu.js';
 export { mountPieDial } from './pie-dial.js';
 export { createModulationSession } from './mod-session.js';
+export { encodeQrMatrix, renderQrSvg, mountPluginSettings } from './plugin-settings.js';
 export { attachPieModOverlay } from './pie-mod-overlay.js';
 export { mountValueCell, mountStepSelector, mountReadoutField } from './value-controls.js';
 export {

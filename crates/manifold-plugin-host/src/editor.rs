@@ -2504,6 +2504,9 @@ mod tests {
                 remote_ui_enabled: true,
                 remote_ui_port: 9003,
                 remote_bind_addr: Some("0.0.0.0".into()),
+                mcp_enabled: false,
+                mcp_port: 0,
+                mcp_bind_addr: None,
             }))
         );
 
@@ -2564,7 +2567,13 @@ mod tests {
                 "remoteUiEnabled": false,
                 "remoteUiUrl": null,
                 "remoteWsUrl": null,
+                "reachableUrls": [],
+                "hasFullUi": false,
                 "remoteClients": 0,
+                "mcpEnabled": false,
+                "mcpUrl": null,
+                "mcpToken": null,
+                "mcpInstanceId": null,
                 "error": null
             })
         );

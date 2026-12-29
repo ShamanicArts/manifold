@@ -83,6 +83,24 @@ function normalizeNetworkConfig(raw) {
     }
     out.remoteBindAddr = out.remoteBindAddr.trim();
   }
+  if ('mcpEnabled' in out && out.mcpEnabled !== undefined) {
+    if (typeof out.mcpEnabled !== 'boolean') {
+      throw new TypeError('network.configure mcpEnabled must be a boolean');
+    }
+  }
+  if ('mcpPort' in out && out.mcpPort !== undefined && out.mcpPort !== null) {
+    const port = Number(out.mcpPort);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new RangeError('network.configure invalid mcpPort: ' + out.mcpPort);
+    }
+    out.mcpPort = port;
+  }
+  if ('mcpBindAddr' in out && out.mcpBindAddr !== undefined && out.mcpBindAddr !== null) {
+    if (typeof out.mcpBindAddr !== 'string') {
+      throw new TypeError('network.configure mcpBindAddr must be a string');
+    }
+    out.mcpBindAddr = out.mcpBindAddr.trim();
+  }
   return out;
 }
 
@@ -106,6 +124,24 @@ function normalizeNetworkStatus(raw) {
   }
   if (out.remoteClients === undefined && raw.remote_clients !== undefined) {
     out.remoteClients = raw.remote_clients;
+  }
+  if (out.reachableUrls === undefined && raw.reachable_urls !== undefined) {
+    out.reachableUrls = raw.reachable_urls;
+  }
+  if (out.hasFullUi === undefined && raw.has_full_ui !== undefined) {
+    out.hasFullUi = Boolean(raw.has_full_ui);
+  }
+  if (out.mcpEnabled === undefined && raw.mcp_enabled !== undefined) {
+    out.mcpEnabled = Boolean(raw.mcp_enabled);
+  }
+  if (out.mcpUrl === undefined && raw.mcp_url !== undefined) {
+    out.mcpUrl = raw.mcp_url;
+  }
+  if (out.mcpToken === undefined && raw.mcp_token !== undefined) {
+    out.mcpToken = raw.mcp_token;
+  }
+  if (out.mcpInstanceId === undefined && raw.mcp_instance_id !== undefined) {
+    out.mcpInstanceId = raw.mcp_instance_id;
   }
   return out;
 }

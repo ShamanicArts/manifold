@@ -4,13 +4,22 @@
 // Uses only Node.js built-ins (`node:crypto`, `node:dgram`, `node:http`, `node:os`).
 import { createHash } from 'node:crypto';
 import { createSocket } from 'node:dgram';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { networkInterfaces } from 'node:os';
+import {
+  MCP_PROTOCOL_VERSION,
+  constantTimeTokenEquals,
+  deregisterMcpInstance,
+  generateMcpToken,
+  handleMcpJsonRpc,
+  registerMcpInstance,
+} from './mcp.js';
 
 const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_HTTP_BODY_BYTES = 128 * 1024;
 const MAX_WS_FRAME_BYTES = 256 * 1024;
 const MAX_WS_CLIENTS = 32;
+const DEFAULT_REMOTE_UI_PORT = 4780;
 const BUNDLE_HEADER = Buffer.from('#bundle\0', 'ascii');
 const OSC_EPOCH_IMMEDIATE = 1n;
 
@@ -471,18 +480,119 @@ function isLoopbackOrigin(origin) {
   }
 }
 
-function pickLanIpv4() {
+const VIRTUAL_IFACE_RE = /^(lo|docker|br-|veth|virbr|cni|flannel|kube|podman|lxc|vmnet|vboxnet)/i;
+
+function isTailscaleIpv4(ip) {
+  const parts = String(ip).split('.').map(Number);
+  return parts.length === 4 && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
+}
+
+function isPrivateLanIpv4(ip) {
+  const parts = String(ip).split('.').map(Number);
+  if (parts.length !== 4) return false;
+  if (parts[0] === 10) return true;
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  if (parts[0] === 192 && parts[1] === 168) return true;
+  return false;
+}
+
+export function collectReachableIpv4s(bindAddr = '0.0.0.0') {
+  if (bindAddr && bindAddr !== '0.0.0.0' && bindAddr !== '::') {
+    return [bindAddr];
+  }
+  const lan = [];
+  const tailscale = [];
+  const other = [];
   try {
     const ifaces = networkInterfaces();
-    for (const entries of Object.values(ifaces)) {
+    for (const [ifaceName, entries] of Object.entries(ifaces)) {
+      const virtual = VIRTUAL_IFACE_RE.test(ifaceName);
       for (const entry of entries ?? []) {
-        if (entry && entry.family === 'IPv4' && !entry.internal && entry.address) {
-          return entry.address;
+        if (!entry || entry.family !== 'IPv4' || entry.internal || !entry.address) continue;
+        if (isTailscaleIpv4(entry.address)) {
+          if (!tailscale.includes(entry.address)) tailscale.push(entry.address);
+        } else if (!virtual && isPrivateLanIpv4(entry.address)) {
+          if (!lan.includes(entry.address)) lan.push(entry.address);
+        } else if (!virtual) {
+          if (!other.includes(entry.address)) other.push(entry.address);
         }
       }
     }
   } catch {}
-  return '127.0.0.1';
+  const combined = [...lan, ...tailscale, ...other];
+  return combined.length > 0 ? combined : ['127.0.0.1'];
+}
+
+function pickLanIpv4() {
+  return collectReachableIpv4s('0.0.0.0')[0] ?? '127.0.0.1';
+}
+
+function extractRequestHostIp(req) {
+  const raw = String(req?.headers?.host ?? '').trim();
+  if (!raw) return null;
+  const host = raw.startsWith('[') ? raw.slice(1, raw.indexOf(']')) : raw.split(':')[0];
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ? host : null;
+}
+
+function renderFullUiRemoteBridgeScript(compactUrl = '/__manifold/remote?mode=compact') {
+  const safeCompact = JSON.stringify(compactUrl).replace(/</g, '\\u003c');
+  return `<script>
+(() => {
+  const COMPACT_URL = ${safeCompact};
+  window.__MANIFOLD_REMOTE_CLIENT__ = {
+    wsPath: '/__manifold/ws?role=remote',
+    compactUrl: COMPACT_URL,
+    mode: 'full',
+  };
+  let pillDot = null;
+  let pillText = null;
+  window.__manifoldSetRemotePill = (state, label) => {
+    if (pillDot) {
+      pillDot.style.background =
+        state === 'live' ? '#34d399' : state === 'wait' ? '#fbbf24' : '#f87171';
+    }
+    if (pillText) pillText.textContent = label;
+  };
+  const mountPill = () => {
+    if (document.getElementById('mf-remote-pill')) return;
+    const pill = document.createElement('div');
+    pill.id = 'mf-remote-pill';
+    pill.style.cssText =
+      'position:fixed;right:10px;bottom:10px;z-index:2147483647;display:inline-flex;align-items:center;gap:7px;' +
+      'padding:5px 10px;border-radius:999px;background:rgba(12,16,24,0.86);color:#e6edf6;' +
+      'border:1px solid rgba(148,163,184,0.32);font:600 11px/1 system-ui,sans-serif;backdrop-filter:blur(8px);';
+    pillDot = document.createElement('span');
+    pillDot.style.cssText =
+      'width:7px;height:7px;border-radius:50%;background:#fbbf24;display:inline-block;';
+    pillText = document.createElement('span');
+    pillText.textContent = 'Connecting…';
+    const link = document.createElement('a');
+    link.href = COMPACT_URL;
+    link.textContent = 'Compact';
+    link.style.cssText =
+      'color:#38bdf8;text-decoration:none;margin-left:4px;padding-left:6px;border-left:1px solid rgba(148,163,184,0.28);';
+    pill.append(pillDot, pillText, link);
+    document.body.appendChild(pill);
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mountPill, { once: true });
+  } else {
+    mountPill();
+  }
+})();
+</script>`;
+}
+
+function injectHtmlBridge(html, snippet) {
+  const headEnd = html.indexOf('</head>');
+  if (headEnd >= 0) {
+    return html.slice(0, headEnd) + snippet + html.slice(headEnd);
+  }
+  const bodyStart = html.indexOf('<body');
+  if (bodyStart >= 0) {
+    return html.slice(0, bodyStart) + snippet + html.slice(bodyStart);
+  }
+  return snippet + '\n' + html;
 }
 
 function parseHostPortTarget(raw) {
@@ -810,6 +920,7 @@ function renderRemoteTouchHtml(deviceName) {
     <span class="wordmark">MANIFOLD REMOTE</span>
     <span class="title" id="devName">${safeName}</span>
     <span class="spacer"></span>
+    <a class="qual" id="fullUiLink" href="/" style="display:none;text-decoration:none;color:var(--accent)">Full UI</a>
     <select class="qual" id="qualitySelect" aria-label="DSP Quality Mode">
       <option value="auto">Quality: Auto</option>
       <option value="studio">Quality: Studio</option>
@@ -825,6 +936,7 @@ function renderRemoteTouchHtml(deviceName) {
         <span class="spacer"></span>
         <label style="font-size:11px;color:var(--muted)">X <select class="qual" id="xySelectX"></select></label>
         <label style="font-size:11px;color:var(--muted)">Y <select class="qual" id="xySelectY"></select></label>
+        <button type="button" class="qual" id="xyInvertY" title="Flip vertical Y axis orientation">Y: Up</button>
       </div>
       <div class="xy-wrap" id="xyPad">
         <div class="xy-grid-x"></div>
@@ -848,6 +960,7 @@ function renderRemoteTouchHtml(deviceName) {
   const connPill = document.getElementById('connPill');
   const connText = document.getElementById('connText');
   const devNameEl = document.getElementById('devName');
+  const fullUiLink = document.getElementById('fullUiLink');
   const grid = document.getElementById('controlsGrid');
   const countEl = document.getElementById('paramCount');
   const xyPad = document.getElementById('xyPad');
@@ -855,16 +968,41 @@ function renderRemoteTouchHtml(deviceName) {
   const xyReadout = document.getElementById('xyReadout');
   const xySelectX = document.getElementById('xySelectX');
   const xySelectY = document.getElementById('xySelectY');
+  const xyInvertYBtn = document.getElementById('xyInvertY');
   const qualitySelect = document.getElementById('qualitySelect');
   const meterFill = document.getElementById('meterFill');
 
   let ws = null;
+  let reconnectMs = 400;
+  let hostConnected = false;
   let controls = [];
   const byPath = new Map();
   const values = new Map();
   const painters = new Map();
   let xPath = '';
   let yPath = '';
+  let xyInvertYOverride = null;
+
+  const isStageYAxis = (path) => {
+    if (!path) return false;
+    const low = String(path).toLowerCase();
+    return low.endsWith('/morphy') || low.endsWith('morphy') || low.endsWith('stagey') || low.endsWith('pady');
+  };
+  const effectiveInvertY = () =>
+    typeof xyInvertYOverride === 'boolean' ? xyInvertYOverride : !isStageYAxis(yPath);
+
+  const syncConnPill = () => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      connPill.className = 'pill err';
+      connText.textContent = 'Reconnecting…';
+    } else if (hostConnected) {
+      connPill.className = 'pill live';
+      connText.textContent = 'Live';
+    } else {
+      connPill.className = 'pill';
+      connText.textContent = 'Host Reloading…';
+    }
+  };
 
   const fmt = (ctrl, v) => {
     if (ctrl.choices && ctrl.choices.length) {
@@ -891,8 +1029,10 @@ function renderRemoteTouchHtml(deviceName) {
     }
     const nx = cx ? Math.max(0, Math.min(1, ((values.get(xPath) ?? cx.default) - cx.min) / Math.max(1e-9, cx.max - cx.min))) : 0.5;
     const ny = cy ? Math.max(0, Math.min(1, ((values.get(yPath) ?? cy.default) - cy.min) / Math.max(1e-9, cy.max - cy.min))) : 0.5;
+    const invY = effectiveInvertY();
     xyPuck.style.left = (nx * 100).toFixed(1) + '%';
-    xyPuck.style.top = ((1 - ny) * 100).toFixed(1) + '%';
+    xyPuck.style.top = ((invY ? (1 - ny) : ny) * 100).toFixed(1) + '%';
+    xyInvertYBtn.textContent = invY ? 'Y: Up' : 'Y: Stage';
     const xTxt = cx ? cx.label + ': ' + fmt(cx, values.get(xPath) ?? cx.default) : '—';
     const yTxt = cy ? cy.label + ': ' + fmt(cy, values.get(yPath) ?? cy.default) : '—';
     xyReadout.textContent = xTxt + ' · ' + yTxt;
@@ -919,8 +1059,10 @@ function renderRemoteTouchHtml(deviceName) {
         sel.append(opt);
       }
     }
-    if (!byPath.has(xPath)) xPath = controls[0]?.path ?? '';
-    if (!byPath.has(yPath)) yPath = controls[1]?.path ?? controls[0]?.path ?? '';
+    const defX = controls.find((c) => c.path.toLowerCase().endsWith('/morphx'))?.path ?? controls[0]?.path ?? '';
+    const defY = controls.find((c) => c.path.toLowerCase().endsWith('/morphy'))?.path ?? controls[1]?.path ?? controls[0]?.path ?? '';
+    if (!byPath.has(xPath)) xPath = defX;
+    if (!byPath.has(yPath)) yPath = defY;
     xySelectX.value = xPath;
     xySelectY.value = yPath;
 
@@ -1002,7 +1144,8 @@ function renderRemoteTouchHtml(deviceName) {
   };
 
   xySelectX.addEventListener('change', () => { xPath = xySelectX.value; paintXY(); });
-  xySelectY.addEventListener('change', () => { yPath = xySelectY.value; paintXY(); });
+  xySelectY.addEventListener('change', () => { yPath = xySelectY.value; xyInvertYOverride = null; paintXY(); });
+  xyInvertYBtn.addEventListener('click', () => { xyInvertYOverride = !effectiveInvertY(); paintXY(); });
   qualitySelect.addEventListener('change', () => {
     send({ kind: 'quality.setMode', mode: qualitySelect.value });
   });
@@ -1010,7 +1153,8 @@ function renderRemoteTouchHtml(deviceName) {
   const driveXY = (ev) => {
     const r = xyPad.getBoundingClientRect();
     const nx = Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width)));
-    const ny = Math.max(0, Math.min(1, 1 - (ev.clientY - r.top) / Math.max(1, r.height)));
+    const rawY = Math.max(0, Math.min(1, (ev.clientY - r.top) / Math.max(1, r.height)));
+    const ny = effectiveInvertY() ? (1 - rawY) : rawY;
     const cx = byPath.get(xPath);
     const cy = byPath.get(yPath);
     const xv = cx ? (cx.discrete ? Math.round(cx.min + nx * (cx.max - cx.min)) : cx.min + nx * (cx.max - cx.min)) : nx;
@@ -1040,17 +1184,20 @@ function renderRemoteTouchHtml(deviceName) {
   function connect() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     connPill.className = 'pill';
-    connText.textContent = 'Connecting';
+    connText.textContent = 'Connecting…';
     ws = new WebSocket(proto + '//' + location.host + '/__manifold/ws?role=remote');
     ws.onopen = () => {
-      connPill.className = 'pill live';
-      connText.textContent = 'Connected';
+      reconnectMs = 400;
+      syncConnPill();
       send({ kind: 'hello', role: 'remote' });
     };
     ws.onmessage = (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.kind === 'snapshot') {
+        if (typeof msg.hostConnected === 'boolean') hostConnected = msg.hostConnected;
+        if (msg.hasFullUi) fullUiLink.style.display = 'inline-block';
+        syncConnPill();
         if (msg.name) devNameEl.textContent = msg.name;
         controls = Array.isArray(msg.controls) ? msg.controls : [];
         byPath.clear();
@@ -1062,7 +1209,12 @@ function renderRemoteTouchHtml(deviceName) {
           }
         }
         renderControls();
+      } else if (msg.kind === 'host-status') {
+        hostConnected = Boolean(msg.hostConnected);
+        if (msg.hasFullUi) fullUiLink.style.display = 'inline-block';
+        syncConnPill();
       } else if (msg.kind === 'parameter' && typeof msg.path === 'string' && typeof msg.value === 'number') {
+        if (xyActive && (msg.path === xPath || msg.path === yPath)) return;
         applyLocal(msg.path, msg.value);
       } else if (msg.kind === 'meters') {
         const level = typeof msg.peak === 'number' ? msg.peak : Array.isArray(msg.values) ? Math.max(...msg.values.map(Math.abs), 0) : 0;
@@ -1070,9 +1222,10 @@ function renderRemoteTouchHtml(deviceName) {
       }
     };
     ws.onclose = () => {
-      connPill.className = 'pill err';
-      connText.textContent = 'Reconnecting';
-      setTimeout(connect, 1200);
+      hostConnected = false;
+      syncConnPill();
+      setTimeout(connect, reconnectMs);
+      reconnectMs = Math.min(Math.round(reconnectMs * 1.5), 4000);
     };
     ws.onerror = () => {
       try { ws.close(); } catch {}
@@ -1161,13 +1314,55 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
   let remoteBindAddr = '127.0.0.1';
   let remoteServer = null;
   let remoteUiPort = 0;
+  let stickyRemotePort = 0;
+  let remoteAppOrigin = null;
+  let remoteAppPath = '/';
+
+  let mcpEnabled = false;
+  let mcpBindAddr = '127.0.0.1';
+  let mcpServer = null;
+  let mcpPort = 0;
+  let mcpToken = null;
+  let mcpInstanceId = null;
+  let lastMeters = { rms: 0, peak: 0, nodeMeters: null };
 
   let lastError = null;
   let overrideDeviceName = null;
   let overrideControls = null;
+  let latestMorphEditorMeta = null;
+  let latestMorphBankSlots = [];
+  let latestModRoutes = [];
 
   const liveValues = new Map();
   const wsClients = new Set();
+
+  function countHostClients() {
+    let count = 0;
+    for (const client of wsClients) {
+      if (!client.closed && client.role === 'host') count++;
+    }
+    return count;
+  }
+
+  function resolveUpstreamAppTarget() {
+    if (remoteAppOrigin) {
+      try {
+        const parsed = new URL(remoteAppOrigin);
+        if (isLoopbackAddress(parsed.hostname)) {
+          return {
+            hostname: '127.0.0.1',
+            port: Number(parsed.port) || 80,
+            appPath: remoteAppPath || '/',
+          };
+        }
+      } catch {}
+    }
+    const previewPort = getPreviewPort();
+    if (previewPort > 0) {
+      return { hostname: '127.0.0.1', port: previewPort, appPath: remoteAppPath || '/' };
+    }
+    return null;
+  }
 
   function getDeviceInfo() {
     let meta = null;
@@ -1211,36 +1406,55 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
   }
 
   function isActive() {
-    return oscEnabled || oscQueryEnabled || remoteUiEnabled;
+    return oscEnabled || oscQueryEnabled || remoteUiEnabled || mcpEnabled;
   }
 
   function getStatus() {
     const { controls } = getDeviceInfo();
     const previewPort = getPreviewPort();
+    const displayHost =
+      remoteBindAddr === '0.0.0.0' || remoteBindAddr === '::' ? pickLanIpv4() : remoteBindAddr;
+    const reachableHosts = collectReachableIpv4s(remoteBindAddr);
     const oscQueryUrl = !oscQueryEnabled
       ? null
       : oscQueryDedicated && oscQueryPort > 0
-        ? `http://127.0.0.1:${oscQueryPort}`
+        ? `http://${displayHost}:${oscQueryPort}`
         : previewPort > 0
-          ? `http://127.0.0.1:${previewPort}/__manifold/oscquery`
+          ? `http://${isLoopbackAddress(remoteBindAddr) ? '127.0.0.1' : displayHost}:${previewPort}/__manifold/oscquery`
           : '/__manifold/oscquery';
 
     let remoteUiUrl = null;
+    let remoteFullUiUrl = null;
     let remoteWsUrl = null;
+    let reachableUrls = [];
     let effectiveRemotePort = 0;
+    const hasFullUi = Boolean(resolveUpstreamAppTarget());
     if (remoteUiEnabled) {
       if (remoteServer && remoteUiPort > 0) {
-        const displayHost =
-          remoteBindAddr === '0.0.0.0' || remoteBindAddr === '::' ? pickLanIpv4() : remoteBindAddr;
         effectiveRemotePort = remoteUiPort;
         remoteUiUrl = `http://${displayHost}:${remoteUiPort}/__manifold/remote`;
+        remoteFullUiUrl = hasFullUi ? `http://${displayHost}:${remoteUiPort}/` : remoteUiUrl;
         remoteWsUrl = `ws://${displayHost}:${remoteUiPort}/__manifold/ws`;
+        reachableUrls = reachableHosts.map(
+          (host) => `http://${host}:${remoteUiPort}${hasFullUi ? '/' : '/__manifold/remote'}`,
+        );
       } else if (previewPort > 0) {
         effectiveRemotePort = previewPort;
         remoteUiUrl = `http://127.0.0.1:${previewPort}/__manifold/remote`;
+        remoteFullUiUrl = hasFullUi ? `http://127.0.0.1:${previewPort}/` : remoteUiUrl;
         remoteWsUrl = `ws://127.0.0.1:${previewPort}/__manifold/ws`;
+        reachableUrls = [remoteFullUiUrl];
       }
     }
+
+    const mcpDisplayHost =
+      mcpBindAddr === '0.0.0.0' || mcpBindAddr === '::' ? pickLanIpv4() : mcpBindAddr;
+    const mcpUrl =
+      mcpEnabled && mcpServer && mcpPort > 0
+        ? `http://${mcpDisplayHost}:${mcpPort}/mcp`
+        : mcpEnabled && previewPort > 0
+          ? `http://127.0.0.1:${previewPort}/__manifold/mcp`
+          : null;
 
     return {
       active: isActive(),
@@ -1253,8 +1467,18 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       remoteUiPort: effectiveRemotePort,
       remoteBindAddr,
       remoteUiUrl,
+      remoteFullUiUrl,
       remoteWsUrl,
+      reachableUrls,
+      hasFullUi,
+      hostConnected: countHostClients() > 0,
       remoteClients: countRemoteClients(),
+      mcpEnabled,
+      mcpPort: mcpEnabled ? mcpPort || previewPort : 0,
+      mcpBindAddr,
+      mcpUrl,
+      mcpToken: mcpEnabled && !isLoopbackAddress(mcpBindAddr) ? mcpToken : null,
+      mcpInstanceId: mcpEnabled ? mcpInstanceId : null,
       paramCount: controls.length,
       error: lastError,
     };
@@ -1271,6 +1495,11 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       name,
       controls,
       values: valuesObj,
+      hostConnected: countHostClients() > 0,
+      hasFullUi: Boolean(resolveUpstreamAppTarget()),
+      morphEditorMeta: latestMorphEditorMeta,
+      morphBankSlots: latestMorphBankSlots,
+      modRoutes: latestModRoutes,
       status: getStatus(),
     };
   }
@@ -1367,6 +1596,23 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       if (msg.controls) {
         overrideControls = normalizeControlsList(msg.controls);
       }
+      if (client.role === 'host') {
+        if (typeof msg.appOrigin === 'string' && msg.appOrigin.trim()) {
+          remoteAppOrigin = msg.appOrigin.trim();
+        }
+        if (typeof msg.appPath === 'string' && msg.appPath.startsWith('/')) {
+          remoteAppPath = msg.appPath;
+        }
+        if (Object.hasOwn(msg, 'morphEditorMeta')) {
+          latestMorphEditorMeta = msg.morphEditorMeta ?? null;
+        }
+        if (Array.isArray(msg.morphBankSlots)) {
+          latestMorphBankSlots = [...msg.morphBankSlots];
+        }
+        if (Array.isArray(msg.modRoutes)) {
+          latestModRoutes = msg.modRoutes;
+        }
+      }
       if (msg.values && typeof msg.values === 'object') {
         for (const [k, v] of Object.entries(msg.values)) {
           if (typeof v === 'number' && Number.isFinite(v)) {
@@ -1376,6 +1622,14 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
         }
       }
       if (client.role === 'host') {
+        broadcastWs(
+          {
+            kind: 'host-status',
+            hostConnected: true,
+            hasFullUi: Boolean(resolveUpstreamAppTarget()),
+          },
+          { exclude: client, roleFilter: 'remote' },
+        );
         broadcastWs(buildSnapshotPayload(), { exclude: client, roleFilter: 'remote' });
       } else if (client.role === 'remote') {
         client.sendJson(buildSnapshotPayload());
@@ -1403,13 +1657,46 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     }
 
     if (msg.kind === 'xy') {
-      broadcastWs(msg, { exclude: client });
+      // Apply and update each axis once without double-sending both `xy` and `parameter` to host.
       if (typeof msg.xPath === 'string' && msg.xPath) {
         applyParameterUpdate(msg.xPath, msg.x, msg.nx, client.role, client);
       }
       if (typeof msg.yPath === 'string' && msg.yPath && msg.yPath !== msg.xPath) {
         applyParameterUpdate(msg.yPath, msg.y, msg.ny, client.role, client);
       }
+      return;
+    }
+
+    if (
+      msg.kind === 'note-on' ||
+      msg.kind === 'note-off' ||
+      msg.kind === 'panic' ||
+      msg.kind === 'mod-route-set' ||
+      msg.kind === 'mod-route-remove' ||
+      msg.kind === 'mod-routes-clear' ||
+      msg.kind === 'morph-move-site' ||
+      msg.kind === 'morph-locks' ||
+      msg.kind === 'morph-quality-tier' ||
+      msg.kind === 'morph-smoothing' ||
+      msg.kind === 'morph-clear' ||
+      msg.kind === 'morph-bank-install' ||
+      msg.kind === 'morph-state' ||
+      msg.kind === 'telemetry' ||
+      msg.kind === 'host-rpc' ||
+      msg.kind === 'host-rpc-result'
+    ) {
+      if (client.role === 'host' && msg.kind === 'morph-state') {
+        if (Object.hasOwn(msg, 'morphEditorMeta')) {
+          latestMorphEditorMeta = msg.morphEditorMeta ?? null;
+        }
+        if (Array.isArray(msg.morphBankSlots)) {
+          latestMorphBankSlots = [...msg.morphBankSlots];
+        }
+        if (Array.isArray(msg.modRoutes)) {
+          latestModRoutes = msg.modRoutes;
+        }
+      }
+      broadcastWs(msg, { exclude: client });
       return;
     }
 
@@ -1422,6 +1709,9 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     }
 
     if (msg.kind === 'meters') {
+      if (typeof msg.rms === 'number' && Number.isFinite(msg.rms)) lastMeters.rms = msg.rms;
+      if (typeof msg.peak === 'number' && Number.isFinite(msg.peak)) lastMeters.peak = msg.peak;
+      if (msg.nodeMeters !== undefined) lastMeters.nodeMeters = msg.nodeMeters;
       broadcastWs(msg, { exclude: client });
       return;
     }
@@ -1468,6 +1758,310 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     }
     oscQueryPort = 0;
     oscQueryDedicated = false;
+  }
+
+  function closeMcpServer() {
+    if (mcpInstanceId) {
+      deregisterMcpInstance(mcpInstanceId);
+      mcpInstanceId = null;
+    }
+    if (mcpServer) {
+      try {
+        mcpServer.closeAllConnections?.();
+      } catch {}
+      try {
+        mcpServer.close();
+      } catch {}
+      mcpServer = null;
+    }
+    mcpPort = 0;
+  }
+
+  function callBrowserMcpTool(toolName, args = {}) {
+    const { name, controls } = getDeviceInfo();
+    if (toolName === 'get_plugin_info') {
+      return {
+        name,
+        kind: 'browser',
+        paramCount: controls.length,
+        network: getStatus(),
+      };
+    }
+    if (toolName === 'list_controls') {
+      const groupFilter =
+        typeof args.group === 'string' && args.group ? args.group.toLowerCase() : null;
+      const searchFilter =
+        typeof args.search === 'string' && args.search ? args.search.toLowerCase() : null;
+      const offset = Number.isInteger(args.offset) && args.offset >= 0 ? args.offset : 0;
+      const limit =
+        Number.isInteger(args.limit) && args.limit >= 1 ? Math.min(args.limit, 512) : 256;
+      const matched = [];
+      for (const ctrl of controls) {
+        if (groupFilter && !ctrl.group.toLowerCase().includes(groupFilter)) continue;
+        if (
+          searchFilter &&
+          !ctrl.path.toLowerCase().includes(searchFilter) &&
+          !ctrl.label.toLowerCase().includes(searchFilter)
+        ) {
+          continue;
+        }
+        matched.push({
+          ...ctrl,
+          value: liveValues.has(ctrl.path) ? liveValues.get(ctrl.path) : ctrl.value,
+        });
+      }
+      const page = matched.slice(offset, offset + limit);
+      return { total: matched.length, offset, count: page.length, controls: page };
+    }
+    if (toolName === 'set_controls') {
+      const applied = [];
+      const errors = [];
+      const raw = args.controls;
+      const entries = Array.isArray(raw)
+        ? raw.map((item) => [item?.path, item?.value])
+        : raw && typeof raw === 'object'
+          ? Object.entries(raw)
+          : null;
+      if (!entries) {
+        throw new Error('set_controls requires `controls` object or array');
+      }
+      for (const [path, val] of entries) {
+        if (typeof path !== 'string' || !path) {
+          errors.push('Missing control path');
+          continue;
+        }
+        const ctrl = findControl(path);
+        if (!ctrl) {
+          errors.push(`Unknown control path: ${path}`);
+          continue;
+        }
+        const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val);
+        if (!Number.isFinite(num)) {
+          errors.push(`Non-numeric value for ${path}`);
+          continue;
+        }
+        applyParameterUpdate(ctrl.path, num, undefined, 'mcp', null);
+        applied.push({ path: ctrl.path, value: liveValues.get(ctrl.path) });
+      }
+      if (!applied.length && errors.length) throw new Error(errors.join('; '));
+      return { applied, errors };
+    }
+    if (toolName === 'list_mod_routes') {
+      return { modRoutes: latestModRoutes };
+    }
+    if (toolName === 'set_mod_route') {
+      broadcastWs({ kind: 'mod-route-set', route: args }, { roleFilter: 'host' });
+      return { queued: true, route: args };
+    }
+    if (toolName === 'remove_mod_route') {
+      broadcastWs(
+        { kind: 'mod-route-remove', id: args.id, slot: args.slot },
+        { roleFilter: 'host' },
+      );
+      return { queued: true, id: args.id ?? null, slot: args.slot ?? null };
+    }
+    if (toolName === 'get_morph_state') {
+      return {
+        x: liveValues.get('/morphX') ?? null,
+        y: liveValues.get('/morphY') ?? null,
+        morphEditorMeta: latestMorphEditorMeta,
+        morphBankSlots: latestMorphBankSlots,
+      };
+    }
+    if (toolName === 'set_morph') {
+      const actions = [];
+      if (typeof args.x === 'number' && Number.isFinite(args.x)) {
+        applyParameterUpdate('/morphX', args.x, undefined, 'mcp', null);
+        actions.push({ axis: 'x', value: liveValues.get('/morphX') });
+      }
+      if (typeof args.y === 'number' && Number.isFinite(args.y)) {
+        applyParameterUpdate('/morphY', args.y, undefined, 'mcp', null);
+        actions.push({ axis: 'y', value: liveValues.get('/morphY') });
+      }
+      if (args.moveSite && typeof args.moveSite === 'object') {
+        broadcastWs(
+          {
+            kind: 'morph-move-site',
+            idOrIndex: args.moveSite.index,
+            x: args.moveSite.x,
+            y: args.moveSite.y,
+          },
+          { roleFilter: 'host' },
+        );
+        actions.push({ movedSite: args.moveSite.index });
+      }
+      if (typeof args.qualityTier === 'string') {
+        broadcastWs({ kind: 'morph-quality-tier', tier: args.qualityTier }, { roleFilter: 'host' });
+        actions.push({ qualityTier: args.qualityTier });
+      }
+      if (typeof args.smoothingMs === 'number') {
+        broadcastWs({ kind: 'morph-smoothing', ms: args.smoothingMs }, { roleFilter: 'host' });
+        actions.push({ smoothingMs: args.smoothingMs });
+      }
+      if (args.clear === true) {
+        broadcastWs({ kind: 'morph-clear' }, { roleFilter: 'host' });
+        actions.push({ cleared: true });
+      }
+      return { actions };
+    }
+    if (toolName === 'list_presets') {
+      return { presets: [] };
+    }
+    if (toolName === 'apply_preset') {
+      broadcastWs(
+        { kind: 'preset-apply', name: args.name, index: args.index },
+        { roleFilter: 'host' },
+      );
+      return { queued: true, name: args.name ?? null, index: args.index ?? null };
+    }
+    if (toolName === 'read_audio_telemetry' || toolName === 'capture_audio_analysis') {
+      const rms = lastMeters.rms || 0;
+      const peak = lastMeters.peak || 0;
+      const rmsDb = rms > 1e-6 ? 20 * Math.log10(rms) : -120;
+      const peakDb = peak > 1e-6 ? 20 * Math.log10(peak) : -120;
+      const crestDb = rms > 1e-6 && peak >= rms ? 20 * Math.log10(peak / rms) : 0;
+      return { rms, peak, rmsDb, peakDb, crestDb, nodeMeters: lastMeters.nodeMeters };
+    }
+    if (toolName === 'audition_notes') {
+      if (args.panic === true) {
+        broadcastWs({ kind: 'midi-event', event: { type: 'panic' } }, { roleFilter: 'host' });
+        return { panic: true };
+      }
+      const notes = Array.isArray(args.notes) ? args.notes : [];
+      const on = args.on !== false;
+      const velocity = Number.isInteger(args.velocity) ? args.velocity : on ? 100 : 0;
+      for (const note of notes) {
+        broadcastWs(
+          {
+            kind: 'midi-event',
+            event: { type: on ? 'note-on' : 'note-off', note, velocity },
+          },
+          { roleFilter: 'host' },
+        );
+      }
+      return { queued: true, on, notes, velocity };
+    }
+    throw new Error(`Unknown MCP tool: ${toolName}`);
+  }
+
+  function handleMcpHttp(req, res) {
+    if (!mcpEnabled) {
+      sendJson(res, 403, { error: 'MCP server is disabled' }, req);
+      return;
+    }
+    const requireAuth = !isLoopbackAddress(mcpBindAddr);
+    if (requireAuth) {
+      const authHeader = String(req.headers.authorization ?? '');
+      const provided = authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : String(req.headers['x-manifold-token'] ?? '').trim();
+      if (!mcpToken || !constantTimeTokenEquals(provided, mcpToken)) {
+        sendJson(res, 401, { error: 'Unauthorized: missing or invalid Bearer token' }, req);
+        return;
+      }
+    }
+    const rawUrl = req.url || '/mcp';
+    const pathPart = rawUrl.split('?')[0];
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers':
+          'Content-Type, Authorization, X-Manifold-Token, Mcp-Session-Id',
+        'Cache-Control': 'no-store',
+      });
+      res.end();
+      return;
+    }
+    if (req.method === 'GET' && pathPart === '/health') {
+      const { name } = getDeviceInfo();
+      sendJson(
+        res,
+        200,
+        { ok: true, instanceId: mcpInstanceId, name, url: getStatus().mcpUrl },
+        req,
+      );
+      return;
+    }
+    if (req.method === 'DELETE' && (pathPart === '/mcp' || pathPart === '/__manifold/mcp')) {
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+    if (req.method === 'GET' && (pathPart === '/mcp' || pathPart === '/__manifold/mcp')) {
+      const { name } = getDeviceInfo();
+      sendJson(
+        res,
+        200,
+        {
+          transport: 'streamable-http',
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          serverInfo: { name, version: '0.2.69' },
+          instanceId: mcpInstanceId,
+        },
+        req,
+      );
+      return;
+    }
+    if (req.method === 'POST' && (pathPart === '/mcp' || pathPart === '/__manifold/mcp')) {
+      readJsonBody(req)
+        .then((body) => {
+          const { name } = getDeviceInfo();
+          const reply = handleMcpJsonRpc(body, {
+            serverName: name,
+            serverVersion: '0.2.69',
+            callTool: callBrowserMcpTool,
+          });
+          if (reply.status === 202) {
+            res.writeHead(202, { 'Cache-Control': 'no-store' });
+            res.end();
+          } else {
+            sendJson(res, reply.status, reply.body, req);
+          }
+        })
+        .catch(() => {
+          sendJson(
+            res,
+            400,
+            { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON-RPC body' } },
+            req,
+          );
+        });
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
+  }
+
+  async function bindMcpServer(requestedPort, bindHost) {
+    closeMcpServer();
+    const srv = createServer((req, res) => handleMcpHttp(req, res));
+    await new Promise((resolveListen, rejectListen) => {
+      srv.once('error', rejectListen);
+      srv.listen(requestedPort, bindHost, () => {
+        srv.removeListener('error', rejectListen);
+        resolveListen();
+      });
+    });
+    mcpServer = srv;
+    mcpPort = srv.address().port;
+    const { name } = getDeviceInfo();
+    const slug =
+      String(name || 'manifold')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'manifold';
+    mcpInstanceId = `${slug}-browser-${process.pid}-${mcpPort}`;
+    const displayHost = bindHost === '0.0.0.0' || bindHost === '::' ? pickLanIpv4() : bindHost;
+    registerMcpInstance({
+      instanceId: mcpInstanceId,
+      pid: process.pid,
+      kind: 'browser',
+      pluginName: name,
+      productId: '',
+      url: `http://${displayHost}:${mcpPort}/mcp`,
+      bindAddr: bindHost,
+      tokenRequired: !isLoopbackAddress(bindHost),
+    });
   }
 
   function closeRemoteServer() {
@@ -1540,11 +2134,14 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       return;
     }
     const { name, controls } = getDeviceInfo();
+    const displayHost =
+      remoteBindAddr === '0.0.0.0' || remoteBindAddr === '::' ? pickLanIpv4() : remoteBindAddr;
+    const oscIp = extractRequestHostIp(req) ?? displayHost;
     const doc = buildOscQueryDocument({
       name,
       controls,
       values: liveValues,
-      oscIp: '127.0.0.1',
+      oscIp,
       oscPort: oscEnabled ? oscPort : 0,
     });
     const resolved = resolveOscQueryRequest(doc, subPath, query);
@@ -1555,7 +2152,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     sendJson(res, 200, resolved, req);
   }
 
-  async function bindOscQueryServer(requestedPort) {
+  async function bindOscQueryServer(requestedPort, bindHost = '127.0.0.1') {
     closeOscQueryServer();
     const srv = createServer((req, res) => {
       const rawUrl = req.url || '/';
@@ -1566,7 +2163,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     });
     await new Promise((resolveListen, rejectListen) => {
       srv.once('error', rejectListen);
-      srv.listen(requestedPort, '127.0.0.1', () => {
+      srv.listen(requestedPort, bindHost, () => {
         srv.removeListener('error', rejectListen);
         resolveListen();
       });
@@ -1641,6 +2238,16 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       onText: handleWsMessage,
       onClose: (c) => {
         if (wsClients.delete(c)) {
+          if (c.role === 'host') {
+            broadcastWs(
+              {
+                kind: 'host-status',
+                hostConnected: countHostClients() > 0,
+                hasFullUi: Boolean(resolveUpstreamAppTarget()),
+              },
+              { roleFilter: 'remote' },
+            );
+          }
           broadcastStatus();
         }
       },
@@ -1656,16 +2263,56 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     }
   }
 
-  async function bindRemoteServer(requestedPort, bindHost) {
-    closeRemoteServer();
-    const srv = createServer((req, res) => {
-      const rawUrl = req.url || '/';
-      const pathPart = rawUrl.split('?')[0];
-      if (!remoteUiEnabled) {
-        sendJson(res, 403, { error: 'Remote Touch UI is disabled' }, req);
-        return;
-      }
-      if (pathPart === '/' || pathPart === '/__manifold/remote') {
+  function proxyFullPluginUi(req, res, rawUrl) {
+    const upstream = resolveUpstreamAppTarget();
+    if (!upstream) return false;
+    const qIdx = rawUrl.indexOf('?');
+    const pathOnly = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+    const queryPart = qIdx >= 0 ? rawUrl.slice(qIdx) : '';
+    const targetPath =
+      pathOnly === '/' && upstream.appPath && upstream.appPath !== '/'
+        ? upstream.appPath + queryPart
+        : rawUrl;
+    const proxyReq = httpRequest(
+      {
+        hostname: upstream.hostname,
+        port: upstream.port,
+        path: targetPath,
+        method: req.method || 'GET',
+        headers: {
+          ...req.headers,
+          host: `${upstream.hostname}:${upstream.port}`,
+          'accept-encoding': 'identity',
+        },
+      },
+      (proxyRes) => {
+        const ct = String(proxyRes.headers['content-type'] ?? '');
+        if (ct.includes('text/html')) {
+          const chunks = [];
+          proxyRes.on('data', (c) => chunks.push(c));
+          proxyRes.on('end', () => {
+            const rawHtml = Buffer.concat(chunks).toString('utf8');
+            const injected = injectHtmlBridge(
+              rawHtml,
+              renderFullUiRemoteBridgeScript('/__manifold/remote?mode=compact'),
+            );
+            const headers = { ...proxyRes.headers };
+            delete headers['content-encoding'];
+            delete headers['transfer-encoding'];
+            headers['content-type'] = 'text/html; charset=utf-8';
+            headers['cache-control'] = 'no-store';
+            headers['content-length'] = Buffer.byteLength(injected);
+            res.writeHead(proxyRes.statusCode || 200, headers);
+            res.end(injected);
+          });
+        } else {
+          res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
+          proxyRes.pipe(res);
+        }
+      },
+    );
+    proxyReq.on('error', () => {
+      if (!res.headersSent) {
         const { name } = getDeviceInfo();
         const html = renderRemoteTouchHtml(name);
         res.writeHead(200, {
@@ -1674,21 +2321,114 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
           'Content-Length': Buffer.byteLength(html),
         });
         res.end(html);
-        return;
       }
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Not Found');
     });
-    srv.on('upgrade', handleUpgrade);
-    await new Promise((resolveListen, rejectListen) => {
-      srv.once('error', rejectListen);
-      srv.listen(requestedPort, bindHost, () => {
-        srv.removeListener('error', rejectListen);
-        resolveListen();
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      req.pipe(proxyReq);
+    } else {
+      proxyReq.end();
+    }
+    return true;
+  }
+
+  async function bindRemoteServer(requestedPort, bindHost, preferSticky = false) {
+    closeRemoteServer();
+    const makeServer = () => {
+      const srv = createServer((req, res) => {
+        const rawUrl = req.url || '/';
+        const qIdx = rawUrl.indexOf('?');
+        const pathPart = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+        const query = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : '';
+        const params = new URLSearchParams(query);
+        if (!remoteUiEnabled) {
+          sendJson(res, 403, { error: 'Remote Touch UI is disabled' }, req);
+          return;
+        }
+        if (pathPart === '/__manifold/remote' || pathPart === '/__manifold/remote/') {
+          if (params.get('mode') === 'full' && resolveUpstreamAppTarget()) {
+            res.writeHead(302, { Location: '/' });
+            res.end();
+            return;
+          }
+          const { name } = getDeviceInfo();
+          const html = renderRemoteTouchHtml(name);
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Content-Length': Buffer.byteLength(html),
+          });
+          res.end(html);
+          return;
+        }
+        if (pathPart === '/' && params.get('mode') === 'compact') {
+          const { name } = getDeviceInfo();
+          const html = renderRemoteTouchHtml(name);
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Content-Length': Buffer.byteLength(html),
+          });
+          res.end(html);
+          return;
+        }
+        if (proxyFullPluginUi(req, res, rawUrl)) {
+          return;
+        }
+        if (pathPart === '/') {
+          const { name } = getDeviceInfo();
+          const html = renderRemoteTouchHtml(name);
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Content-Length': Buffer.byteLength(html),
+          });
+          res.end(html);
+          return;
+        }
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
       });
-    });
+      srv.on('upgrade', handleUpgrade);
+      return srv;
+    };
+
+    const tryListen = (port) =>
+      new Promise((resolveListen, rejectListen) => {
+        const srv = makeServer();
+        srv.once('error', rejectListen);
+        srv.listen(port, bindHost, () => {
+          srv.removeListener('error', rejectListen);
+          resolveListen(srv);
+        });
+      });
+
+    let srv;
+    if (requestedPort > 0) {
+      try {
+        srv = await tryListen(requestedPort);
+      } catch (err) {
+        if (preferSticky && err?.code === 'EADDRINUSE') {
+          srv = await tryListen(0);
+        } else {
+          throw err;
+        }
+      }
+    } else if (preferSticky) {
+      try {
+        srv = await tryListen(stickyRemotePort || DEFAULT_REMOTE_UI_PORT);
+      } catch (err) {
+        if (err?.code === 'EADDRINUSE') {
+          srv = await tryListen(0);
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      srv = await tryListen(0);
+    }
     remoteServer = srv;
     remoteUiPort = srv.address().port;
+    stickyRemotePort = remoteUiPort;
   }
 
   async function configure(config = {}) {
@@ -1716,7 +2456,8 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       config.active !== undefined ||
       config.oscEnabled !== undefined ||
       config.oscQueryEnabled !== undefined ||
-      config.remoteUiEnabled !== undefined;
+      config.remoteUiEnabled !== undefined ||
+      config.mcpEnabled !== undefined;
 
     if (!hasServiceFlags) {
       return getStatus();
@@ -1726,6 +2467,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     const nextOscEnabled = disableAll ? false : Boolean(config.oscEnabled);
     const nextOscQueryEnabled = disableAll ? false : Boolean(config.oscQueryEnabled);
     const nextRemoteUiEnabled = disableAll ? false : Boolean(config.remoteUiEnabled);
+    const nextMcpEnabled = disableAll ? false : Boolean(config.mcpEnabled);
 
     const reqOscPort = config.oscPort == null ? 0 : Number(config.oscPort);
     if (!Number.isInteger(reqOscPort) || reqOscPort < 0 || reqOscPort > 65535) {
@@ -1778,10 +2520,11 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     }
 
     // 2. Configure OSCQuery
+    const oscQueryBindHost = isLoopbackAddress(nextBindAddr) ? '127.0.0.1' : nextBindAddr;
     if (nextOscQueryEnabled) {
       oscQueryEnabled = true;
-      if (hasExplicitOscQueryPort) {
-        await bindOscQueryServer(reqOscQueryPort);
+      if (hasExplicitOscQueryPort || !isLoopbackAddress(nextBindAddr)) {
+        await bindOscQueryServer(reqOscQueryPort, oscQueryBindHost);
       } else {
         closeOscQueryServer();
       }
@@ -1798,7 +2541,15 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
         !isLoopbackAddress(remoteBindAddr) ||
         (hasExplicitRemotePort && reqRemotePort !== getPreviewPort());
       if (needsSeparateRemoteServer) {
-        await bindRemoteServer(reqRemotePort, remoteBindAddr);
+        const targetPort = reqRemotePort > 0 ? reqRemotePort : stickyRemotePort;
+        const preferSticky = reqRemotePort === 0;
+        const alreadyBoundSame =
+          remoteServer &&
+          remoteUiPort > 0 &&
+          (reqRemotePort === 0 || reqRemotePort === remoteUiPort);
+        if (!alreadyBoundSame) {
+          await bindRemoteServer(targetPort, remoteBindAddr, preferSticky);
+        }
       } else {
         closeRemoteServer();
       }
@@ -1806,6 +2557,30 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       remoteUiEnabled = false;
       closeRemoteServer();
       closeAllWsClients((c) => c.role === 'remote');
+    }
+
+    // 4. Configure opt-in Per-Plugin MCP server (`POST /mcp`)
+    const nextMcpBindAddr =
+      typeof config.mcpBindAddr === 'string' && config.mcpBindAddr.trim()
+        ? config.mcpBindAddr.trim()
+        : '127.0.0.1';
+    const reqMcpPort = config.mcpPort == null ? 0 : Number(config.mcpPort);
+    if (!Number.isInteger(reqMcpPort) || reqMcpPort < 0 || reqMcpPort > 65535) {
+      throw new RangeError(`Invalid mcpPort: ${config.mcpPort}`);
+    }
+    mcpBindAddr = nextMcpBindAddr;
+    if (nextMcpEnabled) {
+      mcpEnabled = true;
+      if (!isLoopbackAddress(mcpBindAddr) && !mcpToken) {
+        mcpToken = generateMcpToken();
+      }
+      const alreadyBound = mcpServer && mcpPort > 0 && (reqMcpPort === 0 || reqMcpPort === mcpPort);
+      if (!alreadyBound) {
+        await bindMcpServer(reqMcpPort, mcpBindAddr);
+      }
+    } else {
+      mcpEnabled = false;
+      closeMcpServer();
     }
 
     if (!isActive()) {
@@ -1903,6 +2678,11 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       return true;
     }
 
+    if (urlPath === '/__manifold/mcp' || urlPath === '/mcp') {
+      handleMcpHttp(req, res);
+      return true;
+    }
+
     return false;
   }
 
@@ -1930,10 +2710,12 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     oscEnabled = false;
     oscQueryEnabled = false;
     remoteUiEnabled = false;
+    mcpEnabled = false;
     closeOscSocket();
     closeFeedbackSocket();
     closeOscQueryServer();
     closeRemoteServer();
+    closeMcpServer();
     closeAllWsClients();
     server.removeListener('upgrade', handleUpgrade);
     server.removeListener('request', dispatchRequest);

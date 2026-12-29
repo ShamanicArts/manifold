@@ -9,6 +9,7 @@ pub mod capture;
 pub mod editor;
 pub mod lifecycle;
 pub mod live_edits;
+mod mcp_backend;
 pub mod network;
 pub mod product;
 pub mod script;

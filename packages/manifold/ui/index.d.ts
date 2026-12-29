@@ -343,6 +343,14 @@ export type {
 export { mountPieDial } from './pie-dial.js';
 export type { PieDialChangeMeta, PieDialSpec, PieDialHandle } from './pie-dial.js';
 export { createModulationSession } from './mod-session.js';
+export { encodeQrMatrix, renderQrSvg, mountPluginSettings } from './plugin-settings.js';
+export type {
+  QrMatrix,
+  QrSvgOptions,
+  PluginSettingsTabId,
+  PluginSettingsOptions,
+  PluginSettingsHandle,
+} from './plugin-settings.js';
 export type {
   ModulationSourceDescriptor,
   ModulationTargetDescriptor,

@@ -7,15 +7,50 @@
 /// The page resolves its WebSocket host dynamically from `window.location.hostname`
 /// so phones and tablets connecting over loopback, LAN, or Tailscale automatically
 /// reach the matching WebSocket endpoint with zero external CDN dependencies.
+#[cfg(test)]
 pub(crate) fn render_touch_page(title: &str, ws_port: u16, session_token: &str) -> String {
+    render_touch_page_with_mode(title, ws_port, session_token, false)
+}
+
+/// Render the self-contained Compact Touch/Stage controller page, optionally showing
+/// a one-tap switcher back to the plugin's Full Plugin UI when available.
+pub(crate) fn render_touch_page_with_mode(
+    title: &str,
+    ws_port: u16,
+    session_token: &str,
+    has_full_ui: bool,
+) -> String {
     let escaped_title = escape_html(title);
     let json_title = escape_js_json_string(title);
     let json_token = escape_js_json_string(session_token);
+    let full_ui_btn = if has_full_ui {
+        format!(
+            r#"<a class="badge mode-link" href="/?mode=full&amp;token={}">Full UI</a>"#,
+            escape_html(session_token)
+        )
+    } else {
+        String::new()
+    };
     TOUCH_PAGE_TEMPLATE
         .replace("__MANIFOLD_TITLE_JSON__", &json_title)
         .replace("__MANIFOLD_TOKEN_JSON__", &json_token)
         .replace("__MANIFOLD_TITLE__", &escaped_title)
         .replace("__MANIFOLD_WS_PORT__", &ws_port.to_string())
+        .replace("__MANIFOLD_FULL_UI_BTN__", &full_ui_btn)
+}
+
+/// Render the inline `<script>` shim injected into an authored plugin's `index.html`
+/// so the real Full Plugin UI runs remotely in any phone/tablet browser over the
+/// authenticated Remote WebSocket, speaking the exact native WebView IPC protocol
+/// (`window.ipc.postMessage` <-> `window.manifoldEditorReceive` / `window.manifoldEditorResourceResult`).
+pub(crate) fn render_full_ui_bridge_script(ws_port: u16, session_token: &str) -> String {
+    let json_token = escape_js_json_string(session_token);
+    let compact_href = format!("/?mode=compact&token={session_token}");
+    let json_compact_href = escape_js_json_string(&compact_href);
+    FULL_UI_BRIDGE_TEMPLATE
+        .replace("__MANIFOLD_WS_PORT__", &ws_port.to_string())
+        .replace("__MANIFOLD_TOKEN_JSON__", &json_token)
+        .replace("__MANIFOLD_COMPACT_HREF_JSON__", &json_compact_href)
 }
 
 fn escape_js_json_string(input: &str) -> String {
@@ -467,6 +502,7 @@ header.topbar {
         <button class="quality-btn" data-mode="live">Live</button>
         <button class="quality-btn" data-mode="eco">Eco</button>
       </div>
+      __MANIFOLD_FULL_UI_BTN__
       <span id="clients-badge" class="badge">0 clients</span>
     </div>
   </header>
@@ -486,6 +522,7 @@ header.topbar {
       <div class="xy-controls">
         <select id="xy-x" aria-label="X Parameter"></select>
         <select id="xy-y" aria-label="Y Parameter"></select>
+        <button id="xy-invert-y" type="button" class="quality-btn" title="Flip vertical Y axis orientation">Invert Y</button>
       </div>
     </div>
     <div id="xy-pad" class="xy-pad">
@@ -516,9 +553,21 @@ header.topbar {
     dragging: new Set(),
     xyX: null,
     xyY: null,
+    xyInvertY: null,
     ws: null,
     reconnectMs: 400,
   };
+
+  function isStageYAxis(path) {
+    if (!path) return false;
+    const low = String(path).toLowerCase();
+    return low.endsWith("/morphy") || low.endsWith("morphy") || low.endsWith("stagey") || low.endsWith("pady");
+  }
+
+  function effectiveInvertY() {
+    if (typeof state.xyInvertY === "boolean") return state.xyInvertY;
+    return !isStageYAxis(state.xyY);
+  }
 
   const els = {
     dot: document.getElementById("conn-dot"),
@@ -537,6 +586,7 @@ header.topbar {
     xyCrossY: document.getElementById("xy-cross-y"),
     xyX: document.getElementById("xy-x"),
     xyY: document.getElementById("xy-y"),
+    xyInvertY: document.getElementById("xy-invert-y"),
     xyReadX: document.getElementById("xy-read-x"),
     xyReadY: document.getElementById("xy-read-y"),
     groups: document.getElementById("groups"),
@@ -636,12 +686,17 @@ header.topbar {
     if (!px || !py) return;
     const nx = normOf(px);
     const ny = normOf(py);
+    const invY = effectiveInvertY();
     const leftPct = (nx * 100).toFixed(2) + "%";
-    const topPct = ((1 - ny) * 100).toFixed(2) + "%";
+    const topPct = ((invY ? (1 - ny) : ny) * 100).toFixed(2) + "%";
     els.xyPuck.style.left = leftPct;
     els.xyPuck.style.top = topPct;
     els.xyCrossY.style.left = leftPct;
     els.xyCrossX.style.top = topPct;
+    if (els.xyInvertY) {
+      els.xyInvertY.classList.toggle("active", !invY);
+      els.xyInvertY.textContent = invY ? "Y: Up" : "Y: Stage";
+    }
     els.xyReadX.textContent = `X (${px.label}): ${formatVal(px)}`;
     els.xyReadY.textContent = `Y (${py.label}): ${formatVal(py)}`;
   }
@@ -667,8 +722,10 @@ header.topbar {
       oy.textContent = `Y: ${p.label}`;
       els.xyY.appendChild(oy);
     }
-    state.xyX = state.byPath.has(prevX) ? prevX : list[0].path;
-    state.xyY = state.byPath.has(prevY) ? prevY : list[1].path;
+    const defaultX = list.find((p) => p.path.toLowerCase().endsWith("/morphx"))?.path ?? list[0].path;
+    const defaultY = list.find((p) => p.path.toLowerCase().endsWith("/morphy"))?.path ?? list[1].path;
+    state.xyX = state.byPath.has(prevX) ? prevX : defaultX;
+    state.xyY = state.byPath.has(prevY) ? prevY : defaultY;
     els.xyX.value = state.xyX;
     els.xyY.value = state.xyY;
     syncXyPad();
@@ -827,7 +884,13 @@ header.topbar {
   }
 
   els.xyX.addEventListener("change", () => { state.xyX = els.xyX.value; syncXyPad(); });
-  els.xyY.addEventListener("change", () => { state.xyY = els.xyY.value; syncXyPad(); });
+  els.xyY.addEventListener("change", () => { state.xyY = els.xyY.value; state.xyInvertY = null; syncXyPad(); });
+  if (els.xyInvertY) {
+    els.xyInvertY.addEventListener("click", () => {
+      state.xyInvertY = !effectiveInvertY();
+      syncXyPad();
+    });
+  }
 
   let xyActive = false;
   function updateXyFromPointer(ev) {
@@ -836,7 +899,8 @@ header.topbar {
     if (!px || !py) return;
     const rect = els.xyPad.getBoundingClientRect();
     const nx = rect.width > 0 ? clamp((ev.clientX - rect.left) / rect.width, 0, 1) : 0;
-    const ny = rect.height > 0 ? clamp(1 - (ev.clientY - rect.top) / rect.height, 0, 1) : 0;
+    const rawY = rect.height > 0 ? clamp((ev.clientY - rect.top) / rect.height, 0, 1) : 0;
+    const ny = effectiveInvertY() ? (1 - rawY) : rawY;
     let xv = px.min + nx * (px.max - px.min);
     let yv = py.min + ny * (py.max - py.min);
     if (px.discrete) xv = Math.round(xv);
@@ -928,3 +992,111 @@ header.topbar {
 </body>
 </html>
 "##;
+
+const FULL_UI_BRIDGE_TEMPLATE: &str = r##"<script>
+(() => {
+  const WS_PORT = __MANIFOLD_WS_PORT__;
+  const AUTH_TOKEN = __MANIFOLD_TOKEN_JSON__;
+  const COMPACT_HREF = __MANIFOLD_COMPACT_HREF_JSON__;
+  const queue = [];
+  let ws = null;
+  let reconnectMs = 400;
+  let pillDot = null;
+  let pillText = null;
+
+  function setStatus(state, label) {
+    if (pillDot) {
+      pillDot.style.background = state === "live" ? "#34d399" : state === "wait" ? "#fbbf24" : "#f87171";
+    }
+    if (pillText) pillText.textContent = label;
+  }
+
+  function flushQueue() {
+    while (ws && ws.readyState === WebSocket.OPEN && queue.length > 0) {
+      ws.send(queue.shift());
+    }
+  }
+
+  window.ipc = {
+    postMessage(raw) {
+      let parsed = null;
+      try { parsed = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return; }
+      const payload = JSON.stringify({ kind: "editor-ipc", message: parsed });
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(payload);
+      } else {
+        if (queue.length >= 256) queue.shift();
+        queue.push(payload);
+      }
+    },
+  };
+
+  function deliverDocument(doc) {
+    if (!doc || typeof doc !== "object") return;
+    if (typeof window.manifoldEditorReceive === "function") {
+      window.manifoldEditorReceive(doc);
+    } else {
+      window.__manifoldPendingState = doc;
+    }
+  }
+
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const host = location.hostname || "127.0.0.1";
+    const tokenQuery = AUTH_TOKEN ? `?token=${encodeURIComponent(AUTH_TOKEN)}&mode=full` : "?mode=full";
+    setStatus("wait", "Connecting…");
+    ws = new WebSocket(`${proto}//${host}:${WS_PORT}/${tokenQuery}`);
+    ws.addEventListener("open", () => {
+      reconnectMs = 400;
+      setStatus("live", "Live");
+      flushQueue();
+    });
+    ws.addEventListener("message", (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.kind === "presentation" && msg.document) {
+        deliverDocument(msg.document);
+      } else if (msg.kind === "snapshot" && msg.presentation) {
+        deliverDocument(msg.presentation);
+      } else if (msg.kind === "resource-result" && typeof window.manifoldEditorResourceResult === "function") {
+        window.manifoldEditorResourceResult(msg.result || msg);
+      }
+    });
+    ws.addEventListener("close", () => {
+      setStatus("err", "Reconnecting…");
+      setTimeout(connect, reconnectMs);
+      reconnectMs = Math.min(reconnectMs * 1.5, 4000);
+    });
+    ws.addEventListener("error", () => {
+      try { ws.close(); } catch {}
+    });
+  }
+
+  function mountPill() {
+    if (document.getElementById("mf-remote-pill")) return;
+    const pill = document.createElement("div");
+    pill.id = "mf-remote-pill";
+    pill.style.cssText =
+      "position:fixed;right:10px;bottom:10px;z-index:2147483647;display:inline-flex;align-items:center;gap:7px;" +
+      "padding:5px 10px;border-radius:999px;background:rgba(12,16,24,0.86);color:#e6edf6;" +
+      "border:1px solid rgba(148,163,184,0.32);font:600 11px/1 system-ui,sans-serif;backdrop-filter:blur(8px);";
+    pillDot = document.createElement("span");
+    pillDot.style.cssText = "width:7px;height:7px;border-radius:50%;background:#fbbf24;display:inline-block;";
+    pillText = document.createElement("span");
+    pillText.textContent = "Connecting…";
+    const link = document.createElement("a");
+    link.href = COMPACT_HREF;
+    link.textContent = "Compact";
+    link.style.cssText = "color:#38bdf8;text-decoration:none;margin-left:4px;padding-left:6px;border-left:1px solid rgba(148,163,184,0.28);";
+    pill.append(pillDot, pillText, link);
+    document.body.appendChild(pill);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", mountPill, { once: true });
+  } else {
+    mountPill();
+  }
+  connect();
+})();
+</script>"##;

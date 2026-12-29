@@ -1,11 +1,14 @@
 //! Native networking services. These APIs belong on host/control workers, never
 //! on an audio callback. Each session owns and closes its sockets and Link peer.
 mod link;
+pub mod mcp;
+pub mod mcp_registry;
 mod osc;
 mod query;
 pub mod remote_ui;
 mod remote_ui_page;
 
+pub use mcp::{McpBackend, McpHttpServer, McpServerOptions, McpToolSpec};
 pub use remote_ui::{
     RemoteUiCommand, RemoteUiMeters, RemoteUiParam, RemoteUiServer, RemoteUiSnapshot,
 };

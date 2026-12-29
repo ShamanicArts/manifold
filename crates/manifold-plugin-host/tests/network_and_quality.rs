@@ -134,7 +134,13 @@ fn default_host_has_network_disabled_and_binds_zero_sockets() {
             "remoteUiEnabled": false,
             "remoteUiUrl": null,
             "remoteWsUrl": null,
+            "reachableUrls": [],
+            "hasFullUi": false,
             "remoteClients": 0,
+            "mcpEnabled": false,
+            "mcpUrl": null,
+            "mcpToken": null,
+            "mcpInstanceId": null,
             "error": null
         })
     );
