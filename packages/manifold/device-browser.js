@@ -647,8 +647,12 @@ export class BrowserDeviceHost {
           default: def,
           unit: typeof raw.unit === 'string' ? raw.unit : '',
           group: typeof raw.group === 'string' ? raw.group : 'Controls',
+          ...(typeof raw.scale === 'string' && raw.scale ? { scale: raw.scale } : {}),
           discrete: Boolean(raw.discrete),
           ...(Array.isArray(raw.choices) ? { choices: Object.freeze([...raw.choices]) } : {}),
+          ...(Array.isArray(raw.choiceValues)
+            ? { choiceValues: Object.freeze(raw.choiceValues.map(Number)) }
+            : {}),
         });
         const entry = {
           name: ctrlName,
@@ -2370,8 +2374,10 @@ export class BrowserDeviceHost {
         value: this.#values.get(name) ?? meta.default,
         unit: meta.unit ?? '',
         group: meta.group ?? 'Controls',
+        ...(meta.scale ? { scale: meta.scale } : {}),
         discrete: Boolean(meta.discrete),
         ...(meta.choices ? { choices: [...meta.choices] } : {}),
+        ...(meta.choiceValues ? { choiceValues: [...meta.choiceValues] } : {}),
       });
     }
     return out;

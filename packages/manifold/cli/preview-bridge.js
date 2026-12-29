@@ -633,6 +633,8 @@ function normalizeControlEntry(raw, fallbackKey) {
   const def = Number.isFinite(Number(raw.default)) ? Number(raw.default) : min;
   const val = Number.isFinite(Number(raw.value)) ? Number(raw.value) : def;
   const choices = Array.isArray(raw.choices) ? raw.choices.map(String) : null;
+  const choiceValues = Array.isArray(raw.choiceValues) ? raw.choiceValues.map(Number) : null;
+  const scale = typeof raw.scale === 'string' && raw.scale.trim() ? raw.scale.trim() : null;
   const discrete = Boolean(raw.discrete || (choices && choices.length > 0));
   return {
     name,
@@ -644,8 +646,10 @@ function normalizeControlEntry(raw, fallbackKey) {
     value: val,
     unit: typeof raw.unit === 'string' ? raw.unit : '',
     group: typeof raw.group === 'string' && raw.group ? raw.group : 'Controls',
+    ...(scale ? { scale } : {}),
     discrete,
     choices,
+    ...(choiceValues ? { choiceValues } : {}),
   };
 }
 

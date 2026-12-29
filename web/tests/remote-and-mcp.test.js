@@ -956,6 +956,7 @@ test('Zero-lowering Dumb Remote Client: prepareRemote() hydrates controls/preset
       await dumbRemote.prepare(); // delegates to prepareRemote() automatically!
       assert.equal(dumbRemote.ready, true);
       assert.ok(dumbRemote.controls.cutoff, 'cutoff hydrated from WS snapshot');
+      assert.equal(dumbRemote.controls.cutoff.scale, 'log', 'log scale preserved across WS snapshot');
       assert.ok(dumbRemote.controls.morphX, 'morphX hydrated from WS snapshot');
       assert.deepEqual(
         dumbRemote.presets.map((p) => p.name),
