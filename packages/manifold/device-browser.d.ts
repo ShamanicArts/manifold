@@ -248,6 +248,12 @@ export class BrowserDeviceHost {
     pcm: readonly number[] | Float32Array,
     sourceRate?: number,
   ): Promise<boolean>;
+  /** Purely compile a high-level `MorphBank` spec against this host's controls and live slot owners without mutating state. */
+  compileMorphBank(spec: RtMorphBankSpec): import('./morph-compiler.js').CompiledMorphBank;
+  /** Concrete modulation route slots currently reserved by the active RT `MorphBank`. */
+  readonly morphBankSlots: readonly number[];
+  /** Opaque off-audio editor metadata persisted alongside the active `MorphBank`, if any. */
+  getMorphEditorMeta(): unknown;
   /** Compile and install a low-level RT `MorphBank` on `NodeId(0)` for audio-thread Voronoi/1D/2D morphing. */
   setMorphBank(spec: RtMorphBankSpec): Promise<boolean>;
   /** Move an existing Voronoi morph site `(x, y)` in place on the audio thread (zero alloc). */
@@ -446,9 +452,11 @@ export interface RtMorphSiteSpec {
   readonly y?: number;
   readonly values?: Readonly<Record<string, ParameterInput>>;
   readonly switches?: Readonly<Record<string, ParameterInput>>;
+  readonly modRoutes?: readonly LiveModRouteInput[];
   readonly preset?: {
     readonly values?: Readonly<Record<string, ParameterInput>>;
     readonly switches?: Readonly<Record<string, ParameterInput>>;
+    readonly modRoutes?: readonly LiveModRouteInput[];
   };
 }
 
@@ -470,12 +478,18 @@ export interface RtMorphBankSpec {
   readonly prewarm?: boolean;
   readonly locked?: readonly ControlSelector[];
   readonly protected?: readonly ControlSelector[];
+  readonly gateMap?: Readonly<Record<string, ControlSelector>>;
+  /** Optional opaque off-audio editor metadata round-tripped alongside the persisted bank. */
+  readonly editorMeta?: unknown;
   readonly params?: readonly {
     readonly nodeId: number;
     readonly paramId: number;
     readonly discrete?: boolean;
+    readonly log?: boolean;
     readonly locked?: boolean;
     readonly protected?: boolean;
+    readonly gateControl?: ControlSelector;
+    readonly gateParamIndex?: number;
     readonly prewarm?: 'auto' | 'none' | 'gain' | 'linearBlend' | false;
     readonly min: number;
     readonly max: number;
@@ -483,7 +497,7 @@ export interface RtMorphBankSpec {
     readonly siteValues: readonly number[];
   }[];
   readonly modRoutes?: readonly {
-    readonly slot: number;
+    readonly slot?: number;
     readonly baseCmd?: readonly number[];
     readonly siteDepths: readonly number[];
   }[];
@@ -513,4 +527,5 @@ export interface RtMorphWeightsSnapshot {
   readonly y: number;
   readonly weights: Float32Array;
   readonly siteIds: readonly string[];
+  readonly editorMeta?: unknown;
 }

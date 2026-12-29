@@ -457,3 +457,16 @@ export declare const UI_METRICS: Readonly<Record<string, number>>;
 export declare const GROUP_PALETTES: readonly string[];
 export declare const THEME_SPEC: Readonly<Record<string, unknown>>;
 export type { InjectManifoldStylesOptions } from './styles.js';
+export {
+  MORPH_BANK_SLOT_OWNER,
+  compileMorphBank,
+  createMorphCompileContextFromSnapshot,
+  preflightMorphBankRouteSlots,
+  preflightExplicitMorphBankSlots,
+  resolveMorphSiteIndex,
+} from '../morph-compiler.js';
+export type {
+  CompiledMorphBank,
+  MorphCompileContext,
+  MorphCompileControlEntry,
+} from '../morph-compiler.js';

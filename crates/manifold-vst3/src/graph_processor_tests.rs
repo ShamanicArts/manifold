@@ -3015,6 +3015,7 @@ fn vst3_ipc_parity_handles_mod_routes_presets_resources_commands_and_telemetry()
         kind: 9,
         meta: vec![],
         data: vec![0.0, 0.25, 0.0, 1.0, 0.75, 0.0],
+        editor_meta: None,
     };
     assert!(component.apply_node_resource(&upload));
     let _ = render_block();

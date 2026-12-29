@@ -2174,6 +2174,32 @@ impl ExecutionPlan {
         self.morph_bank.as_mut()
     }
 
+    /// Remove any modulation route slots owned by `previous` that are not carried over by
+    /// `next` (zero heap allocations, audio-thread safe). Permanent/live routes in other
+    /// slots are never touched.
+    fn retire_removed_morph_bank_routes(
+        &mut self,
+        previous: &crate::morph::MorphBank,
+        next: Option<&crate::morph::MorphBank>,
+    ) {
+        if previous.mod_routes().is_empty() {
+            return;
+        }
+        let mut keep = [false; MAX_MOD_ROUTES];
+        if let Some(next_bank) = next {
+            for route in next_bank.mod_routes() {
+                if route.route_slot < MAX_MOD_ROUTES {
+                    keep[route.route_slot] = true;
+                }
+            }
+        }
+        for route in previous.mod_routes() {
+            if route.route_slot < MAX_MOD_ROUTES && !keep[route.route_slot] {
+                self.remove_mod_route(route.route_slot);
+            }
+        }
+    }
+
     /// Install or replace the active RT [`crate::morph::MorphBank`] (returns the previous bank
     /// so RT callers can retire it off the audio thread without dropping on the audio thread).
     #[inline]
@@ -2181,15 +2207,20 @@ impl ExecutionPlan {
         &mut self,
         bank: Option<crate::morph::MorphBank>,
     ) -> Option<crate::morph::MorphBank> {
+        let prev = std::mem::replace(&mut self.morph_bank, bank);
+        if let Some(old_bank) = &prev {
+            let next_ref = self.morph_bank.take();
+            self.retire_removed_morph_bank_routes(old_bank, next_ref.as_ref());
+            self.morph_bank = next_ref;
+        }
         self.demand_dirty.store(true, Ordering::Relaxed);
-        std::mem::replace(&mut self.morph_bank, bank)
+        prev
     }
 
     /// Install or clear the active RT [`crate::morph::MorphBank`] (off-audio convenience).
     #[inline]
     pub fn set_morph_bank(&mut self, bank: Option<crate::morph::MorphBank>) {
-        self.morph_bank = bank;
-        self.demand_dirty.store(true, Ordering::Relaxed);
+        let _ = self.replace_morph_bank(bank);
     }
 
     /// Temporarily take the active [`crate::morph::MorphBank`] out of the plan.
@@ -2262,11 +2293,10 @@ impl ExecutionPlan {
         if let Some(prev) = &self.morph_bank {
             next_bank.carry_state_from(prev);
         }
-        self.morph_bank = Some(next_bank);
+        let _ = self.replace_morph_bank(Some(next_bank));
         if let Some(bind) = binding {
             self.morph_binding = Some(bind);
         }
-        self.demand_dirty.store(true, Ordering::Relaxed);
         true
     }
 
@@ -2384,7 +2414,7 @@ impl ExecutionPlan {
             }
             graph_cmd::MORPH_CLEAR => {
                 self.morph_binding = None;
-                self.morph_bank = None;
+                let _ = self.replace_morph_bank(None);
                 true
             }
             _ => false,

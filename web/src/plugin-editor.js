@@ -46,6 +46,10 @@ window.manifoldEditorReceive = (message) => {
     mount(message.device).catch(error);
   } else runtime.receive(message);
 };
+window.manifoldResourceResult = (message) => {
+  if (disposed) return;
+  runtime?.receiveResourceResult?.(message);
+};
 window.addEventListener(
   'pagehide',
   () => {

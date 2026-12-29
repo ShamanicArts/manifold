@@ -141,3 +141,13 @@ export {
   GROUP_PALETTES,
   THEME_SPEC,
 } from './ui-spec.generated.js';
+export {
+  MORPH_BANK_SLOT_OWNER,
+  preflightMorphBankRouteSlots,
+  preflightExplicitMorphBankSlots,
+} from '../device-modulation.js';
+export {
+  compileMorphBank,
+  createMorphCompileContextFromSnapshot,
+  resolveMorphSiteIndex,
+} from '../morph-compiler.js';

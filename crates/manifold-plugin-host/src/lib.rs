@@ -392,11 +392,12 @@ impl MorphSwapSlot {
             }
             let old = processor.replace_morph_bank(Some(next_bank));
             install.bank = old;
+            if let Some(binding) = install.binding.take() {
+                processor.set_morph_binding(Some(binding));
+            }
         } else {
             install.bank = processor.replace_morph_bank(None);
-        }
-        if let Some(binding) = install.binding.take() {
-            processor.set_morph_binding(Some(binding));
+            processor.set_morph_binding(None);
         }
         let retired_raw = Box::into_raw(install) as usize;
         // If the retirement ring is unexpectedly full, intentionally avoid dropping on the RT thread.
@@ -1391,8 +1392,9 @@ impl<E> GraphHost<E> {
     }
 
     /// Compile and atomically install a `resource::MORPH_BANK` (`nodeId = 0, slot = 0`)
-    /// off the audio thread, persisting it in host state so DAW save/reopen restores the
-    /// morph bank even when the plugin editor is closed. Zero audio interruption.
+    /// off the audio thread, persisting it (plus any opaque off-audio `editor_meta`) in
+    /// host state so DAW save/reopen restores both audio morphing and editor identity even
+    /// when the plugin editor is closed. Zero audio interruption.
     pub fn install_morph_bank_from_resource(&self, upload: &editor::NodeResourceUpload) -> bool {
         if upload.slot != 0
             || upload.kind != manifold_core::resource::MORPH_BANK
@@ -1410,7 +1412,7 @@ impl<E> GraphHost<E> {
             return false;
         };
         if let Ok(mut state) = self.state.lock()
-            && let Some(updated) = Self::patch_node_resource_bytes(state.as_slice(), upload)
+            && let Some(updated) = Self::patch_morph_bank_bytes(state.as_slice(), upload)
         {
             *state = Arc::new(updated);
         } else {
@@ -1418,7 +1420,7 @@ impl<E> GraphHost<E> {
         }
         if let Ok(mut publication) = self.publication.lock()
             && let Some(updated) =
-                Self::patch_node_resource_bytes(publication.committed.bytes.as_slice(), upload)
+                Self::patch_morph_bank_bytes(publication.committed.bytes.as_slice(), upload)
         {
             publication.committed.bytes = Arc::new(updated);
         }
@@ -1427,6 +1429,95 @@ impl<E> GraphHost<E> {
             binding,
         });
         true
+    }
+
+    /// Atomically clear the active RT `MorphBank` (retiring it off the audio thread) and
+    /// remove any persisted `(nodeId = 0, slot = 0, kind = MORPH_BANK)` resource and
+    /// `morphEditorMeta` from host state.
+    pub fn clear_persisted_morph_bank(&self) -> bool {
+        let remove_morph = |bytes: &[u8]| -> Option<Vec<u8>> {
+            let mut doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+            let root = doc.as_object_mut()?;
+            if let Some(resources) = root.get_mut("nodeResources").and_then(|v| v.as_array_mut()) {
+                resources.retain(|entry| {
+                    !(entry["nodeId"].as_u64() == Some(0)
+                        && entry["slot"].as_u64().unwrap_or(0) == 0
+                        && entry["kind"].as_u64()
+                            == Some(u64::from(manifold_core::resource::MORPH_BANK)))
+                });
+            }
+            root.remove("morphEditorMeta");
+            serde_json::to_vec(&doc).ok()
+        };
+        if let Ok(mut state) = self.state.lock()
+            && let Some(updated) = remove_morph(state.as_slice())
+        {
+            *state = Arc::new(updated);
+        }
+        if let Ok(mut publication) = self.publication.lock()
+            && let Some(updated) = remove_morph(publication.committed.bytes.as_slice())
+        {
+            publication.committed.bytes = Arc::new(updated);
+        }
+        self.morph_swap.stage(PendingMorphInstall {
+            bank: None,
+            binding: None,
+        });
+        true
+    }
+
+    /// Patch `nodeResources` + `morphEditorMeta` in a project JSON document for a `MORPH_BANK` upload.
+    fn patch_morph_bank_bytes(
+        bytes: &[u8],
+        upload: &editor::NodeResourceUpload,
+    ) -> Option<Vec<u8>> {
+        let patched = Self::patch_node_resource_bytes(bytes, upload)?;
+        let mut doc: serde_json::Value = serde_json::from_slice(&patched).ok()?;
+        let root = doc.as_object_mut()?;
+        if let Some(editor_meta) = &upload.editor_meta {
+            root.insert("morphEditorMeta".to_owned(), editor_meta.clone());
+        } else {
+            root.remove("morphEditorMeta");
+        }
+        serde_json::to_vec(&doc).ok()
+    }
+
+    /// Extract off-audio `(morphEditorMeta, morphBankSlots)` from persisted project JSON bytes.
+    pub fn morph_editor_state_from_bytes(bytes: &[u8]) -> (Option<serde_json::Value>, Vec<u32>) {
+        let Ok(doc) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            return (None, Vec::new());
+        };
+        let editor_meta = doc.get("morphEditorMeta").cloned().filter(|v| !v.is_null());
+        let mut slots = Vec::new();
+        if let Some(resources) = doc.get("nodeResources").and_then(|v| v.as_array()) {
+            for entry in resources {
+                if entry["nodeId"].as_u64() == Some(0)
+                    && entry["slot"].as_u64().unwrap_or(0) == 0
+                    && entry["kind"].as_u64()
+                        == Some(u64::from(manifold_core::resource::MORPH_BANK))
+                    && let (Some(meta_arr), Some(data_arr)) =
+                        (entry["meta"].as_array(), entry["data"].as_array())
+                {
+                    let meta: Vec<f32> = meta_arr
+                        .iter()
+                        .filter_map(|v| v.as_f64().map(|x| x as f32))
+                        .collect();
+                    let data: Vec<f32> = data_arr
+                        .iter()
+                        .filter_map(|v| v.as_f64().map(|x| x as f32))
+                        .collect();
+                    if meta.len() == meta_arr.len()
+                        && data.len() == data_arr.len()
+                        && let Some(extracted) =
+                            manifold_core::morph::extract_morph_bank_route_slots(&meta, &data)
+                    {
+                        slots = extracted;
+                        break;
+                    }
+                }
+            }
+        }
+        (editor_meta, slots)
     }
 
     /// Persist a live modulation route edit into `self.state` and the committed
@@ -2344,7 +2435,15 @@ pub fn build_presentation(
     let nodes: Vec<_> = document["signal"]["nodes"]
         .as_array()?
         .iter()
-        .map(|node| serde_json::json!({"id": node["id"], "type": node["type"]}))
+        .map(|node| {
+            let mut obj = serde_json::json!({"id": node["id"], "type": node["type"]});
+            if let Some(cfg) = node.get("configuration")
+                && !cfg.is_null()
+            {
+                obj["configuration"] = cfg.clone();
+            }
+            obj
+        })
         .collect();
     let descriptors = host_slots(project, HostSurface::for_product(exported));
     let controls: Vec<_> = descriptors
@@ -2363,18 +2462,26 @@ pub fn build_presentation(
             })
         })
         .collect();
-    Some(serde_json::json!({
+    let (morph_editor_meta, morph_bank_slots) =
+        GraphHost::<()>::morph_editor_state_from_bytes(bytes);
+    let mut pres = serde_json::json!({
         "schemaVersion": 1,
         "id": "manifold.graph",
         "hostSlotCount": if exported { None } else { Some(manifold_native::parameters::STUDIO_HOST_SLOT_COUNT) },
         "nodes": nodes,
         "controls": controls,
         "captureGesture": true,
+        "resourceAck": true,
         "liveRoutes": project.supports_live_routes(),
         "connections": document["signal"]["connections"],
         "captureSources": document["signal"]["captureSources"],
         "selectedCaptureNodeId": document["signal"]["selectedCaptureNodeId"],
-    }))
+        "morphBankSlots": morph_bank_slots,
+    });
+    if let Some(meta) = morph_editor_meta {
+        pres["morphEditorMeta"] = meta;
+    }
+    Some(pres)
 }
 
 pub fn stable_offset_sort<T>(items: &mut [T], offset: impl Fn(&T) -> usize) {
@@ -2991,6 +3098,10 @@ mod tests {
             .prepare_runtime(&bytes, 48_000.0, 128, Arc::clone(&bank), (), |_| true)
             .expect("prepare morph runtime");
 
+        let editor_meta = serde_json::json!({
+            "fieldName": "Test Field",
+            "siteIds": ["alpha", "beta"],
+        });
         let upload = editor::NodeResourceUpload {
             node_ids: vec![0],
             slot: 0,
@@ -3004,11 +3115,17 @@ mod tests {
                 0.0, 0.5, 1.0, 0.5, // site coords
                 6.0, 0.0, 0.0, 0.0, 2.0, 0.25, 0.25, 1.25, // node 6 gain
             ],
+            editor_meta: Some(editor_meta.clone()),
         };
         assert!(host.install_morph_bank_from_resource(&upload));
 
-        // Persisted into state JSON so DAW save/reopen restores the morph bank automatically.
+        // Persisted into state JSON so DAW save/reopen restores both the RT morph bank and
+        // off-audio opaque editor metadata automatically.
         let saved = host.current_state_bytes().expect("saved state");
+        let (persisted_meta, persisted_slots) =
+            GraphHost::<()>::morph_editor_state_from_bytes(&saved);
+        assert_eq!(persisted_meta, Some(editor_meta));
+        assert!(persisted_slots.is_empty());
         let reopened = NativeProject::parse_with_registry(&saved, host.registry())
             .expect("reopen saved project with morph resource")
             .prepare_with_registry(48_000.0, 128, host.registry())

@@ -208,17 +208,26 @@ impl GuiState {
                         self.link.status("Preset unchanged: unknown preset.");
                     }
                 }
-                EditorRequest::ResourceUpload(Ok(upload)) => {
-                    if instance.apply_node_resource(&upload) {
-                        self.refresh.store(true, Ordering::Release);
-                    } else {
-                        self.link
-                            .status("Resource unchanged: node rejected the upload.");
+                EditorRequest::ResourceUpload { request_id, result } => match result {
+                    Ok(upload) => {
+                        if instance.apply_node_resource(&upload) {
+                            self.link.resource_result(request_id, true, None);
+                            self.refresh.store(true, Ordering::Release);
+                        } else {
+                            self.link.resource_result(
+                                request_id,
+                                false,
+                                Some("node rejected the upload"),
+                            );
+                            self.link
+                                .status("Resource unchanged: node rejected the upload.");
+                        }
                     }
-                }
-                EditorRequest::ResourceUpload(Err(reason)) => {
-                    self.link.status(&format!("Resource unchanged: {reason}."));
-                }
+                    Err(reason) => {
+                        self.link.resource_result(request_id, false, Some(reason));
+                        self.link.status(&format!("Resource unchanged: {reason}."));
+                    }
+                },
                 EditorRequest::NetworkConfigure(cfg) => {
                     let status = instance.set_network_config(cfg);
                     let _ = self.link.network_status(&status);
@@ -467,11 +476,21 @@ pub(crate) fn handle(instance: &Instance, request: EditorRequest) {
             instance.push_gui_midi(manifold_plugin_host::GuiMidiEvent::Panic);
         }
         EditorRequest::NodeCommand { node_ids, op, args } => {
-            for node_id in node_ids {
-                if let Some(cmd) =
-                    manifold_plugin_host::LiveNodeCommand::apply(u64::from(node_id), op, &args)
+            if op == manifold_core::graph_cmd::MORPH_CLEAR && node_ids.contains(&0) {
+                let _ = instance.clear_persisted_morph_bank();
+                gui.refresh.store(true, Ordering::Release);
+                if let Some(host) = unsafe { instance.host.as_ref() }
+                    && let Some(request_callback) = host.request_callback
                 {
-                    let _ = instance.push_live_node_command(cmd);
+                    unsafe { request_callback(instance.host) };
+                }
+            } else {
+                for node_id in node_ids {
+                    if let Some(cmd) =
+                        manifold_plugin_host::LiveNodeCommand::apply(u64::from(node_id), op, &args)
+                    {
+                        let _ = instance.push_live_node_command(cmd);
+                    }
                 }
             }
         }
@@ -483,7 +502,7 @@ pub(crate) fn handle(instance: &Instance, request: EditorRequest) {
         | EditorRequest::ModRouteRemove { .. }
         | EditorRequest::ModRoutesClear
         | EditorRequest::PresetApply { .. }
-        | EditorRequest::ResourceUpload(_)
+        | EditorRequest::ResourceUpload { .. }
         | EditorRequest::NetworkConfigure(_)
         | EditorRequest::NetworkStatus
         | EditorRequest::QualitySetMode(_)) => gui.submit(instance.host, action),

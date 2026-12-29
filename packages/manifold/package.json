@@ -416,6 +416,8 @@
     "device-controls.js",
     "device-lowering.js",
     "device-modulation.js",
+    "morph-compiler.js",
+    "morph-compiler.d.ts",
     "device-live.js",
     "ui-compose.js",
     "ui-compose.d.ts",

@@ -242,6 +242,7 @@ impl NativeView {
             match message["kind"].as_str() {
                 Some("state")=>{if let Some(agent) = &view.agent {message["document"]["agentAddress"]=agent.address.clone().into();}let document=&message["document"];view.webview.evaluate_script(&format!("window.manifoldEditorReceive?window.manifoldEditorReceive({document}):(window.__manifoldPendingState={document});")).is_ok()},
                 Some("creator-result")=>view.webview.evaluate_script(&format!("window.manifoldCreatorResult?.({message});")).is_ok(),
+                Some("resource-result")=>view.webview.evaluate_script(&format!("window.manifoldResourceResult?.({message});")).is_ok(),
                 Some("show")=>view.webview.set_visible(true).is_ok(),
                 Some("hide")=>view.webview.set_visible(false).is_ok(),
                 Some("resize")=>{

@@ -2,6 +2,165 @@ import { devices, fail, named, ownerOf, references } from './device-ports.js';
 
 export const MAX_MOD_ROUTES = 256;
 
+/** Reserved slot-owner tag for concrete modulation routes driven by the RT `MorphBank`. */
+export const MORPH_BANK_SLOT_OWNER = '__manifold_morph_bank__';
+
+/**
+ * Atomically preflight slot allocation for a batch of RT `MorphBank` concrete routes
+ * against `slotOwners` without mutating `slotOwners`.
+ *
+ * - Preserves every slot owned by permanent or live/global routes (`owner !== null && owner !== ownerTag`).
+ * - Reuses existing `ownerTag` slots first, then claims free (`null`) slots up to `maxSlots`.
+ * - Rejects overflow cleanly by throwing before any state is mutated or any commands are sent.
+ * - Returns `{ slots, retiredSlots }` where `retiredSlots` lists previously owned bank slots
+ *   no longer needed by the replacement bank.
+ */
+export function preflightMorphBankRouteSlots(
+  slotOwners,
+  needed,
+  maxSlots = slotOwners.length,
+  ownerTag = MORPH_BANK_SLOT_OWNER,
+) {
+  const limit = Math.min(slotOwners.length, maxSlots);
+  const existingBankSlots = [];
+  const freeSlots = [];
+  let nonBankCount = 0;
+  for (let s = 0; s < limit; s++) {
+    const owner = slotOwners[s];
+    if (owner === ownerTag) existingBankSlots.push(s);
+    else if (owner === null) freeSlots.push(s);
+    else nonBankCount += 1;
+  }
+  const available = existingBankSlots.length + freeSlots.length;
+  if (needed > available) {
+    fail(
+      `Exceeded the ${limit} active modulation route slots (MorphBank requires ${needed}, only ${available} available after preserving ${nonBankCount} permanent/live route slots)`,
+    );
+  }
+  const slots = [];
+  for (let i = 0; i < existingBankSlots.length && slots.length < needed; i++) {
+    slots.push(existingBankSlots[i]);
+  }
+  for (let i = 0; i < freeSlots.length && slots.length < needed; i++) {
+    slots.push(freeSlots[i]);
+  }
+  const assignedSet = new Set(slots);
+  const retiredSlots = existingBankSlots.filter((s) => !assignedSet.has(s));
+  return { slots, retiredSlots };
+}
+
+/**
+ * Validate explicit slot assignments for a caller-supplied `MorphBank.modRoutes` array
+ * against `slotOwners` without mutating `slotOwners`. Rejects out-of-range slots,
+ * duplicates, and collisions with non-bank route owners.
+ */
+export function preflightExplicitMorphBankSlots(
+  slotOwners,
+  requestedSlots,
+  maxSlots = slotOwners.length,
+  ownerTag = MORPH_BANK_SLOT_OWNER,
+) {
+  const limit = Math.min(slotOwners.length, maxSlots);
+  const seen = new Set();
+  const slots = [];
+  for (const rawSlot of requestedSlots) {
+    if (!Number.isInteger(rawSlot) || rawSlot < 0 || rawSlot >= limit) {
+      fail(`MorphBank modulation route slot ${rawSlot} is out of range [0, ${limit - 1}]`);
+    }
+    if (seen.has(rawSlot)) {
+      fail(`MorphBank modulation route slot ${rawSlot} is duplicated`);
+    }
+    const owner = slotOwners[rawSlot];
+    if (owner !== null && owner !== ownerTag) {
+      fail(`MorphBank modulation route slot ${rawSlot} collides with active route "${owner}"`);
+    }
+    seen.add(rawSlot);
+    slots.push(rawSlot);
+  }
+  const retiredSlots = [];
+  for (let s = 0; s < limit; s++) {
+    if (slotOwners[s] === ownerTag && !seen.has(s)) {
+      retiredSlots.push(s);
+    }
+  }
+  return { slots, retiredSlots };
+}
+
+/**
+ * Build the shared modulation catalog (`polyTargetsByPath`, `modSources`, `modSourceByKey`)
+ * from lowered/snapshot graph topology (`endpoints`, `nodes`, `connections`, `rawSources`).
+ * Single source of truth shared between `BrowserDeviceHost` and custom-view `compileMorphBank`.
+ */
+export function buildModulationCatalog(
+  endpoints,
+  nodes,
+  connections,
+  rawSources,
+  resolveWorkspaceType,
+) {
+  const polyTargetsByPath = new Map();
+  const nodesById = new Map((nodes ?? []).map((n) => [n.id, n]));
+  for (const ep of endpoints ?? []) {
+    const node = nodesById.get(ep.nodeId);
+    if (node?.type !== 'control-value') continue;
+    const fanout = [];
+    for (const edge of connections ?? []) {
+      if (edge.from !== ep.nodeId) continue;
+      const dstNode = nodesById.get(edge.to);
+      if (!dstNode) continue;
+      const spec = resolveWorkspaceType(dstNode);
+      const paramId = spec?.inputParameters?.[edge.inputPort];
+      if (Number.isInteger(paramId)) {
+        fanout.push({ nodeId: edge.to, paramId });
+      }
+    }
+    if (fanout.length > 0) {
+      polyTargetsByPath.set(ep.path, fanout);
+    }
+  }
+
+  const modSourceByKey = new Map();
+  const logicalSources = [];
+  const voiceChildSlots = new Map();
+  for (const src of rawSources ?? []) {
+    if (src.voiceScope && src.voiceScope.startsWith('voice-')) {
+      const idx = Number(src.voiceScope.slice(6));
+      const baseKey = src.key?.replace(/#\d+$/, '') ?? '';
+      if (baseKey && Number.isInteger(idx)) {
+        const arr = voiceChildSlots.get(baseKey) ?? [];
+        arr[idx] = src.slot;
+        voiceChildSlots.set(baseKey, arr);
+      }
+      modSourceByKey.set(src.key, Object.freeze({ ...src, voiceSlots: null }));
+      continue;
+    }
+    logicalSources.push({ ...src });
+  }
+  const modSources = Object.freeze(
+    logicalSources.map((src) => {
+      const vs = voiceChildSlots.get(src.key) ?? null;
+      const meta = Object.freeze({
+        key: src.key,
+        slot: src.slot,
+        label: src.label ?? src.key,
+        bipolar: Boolean(src.bipolar),
+        reduction: src.reduction ?? 'first',
+        ...(src.colour ? { colour: src.colour } : {}),
+        ...(src.voiceScope ? { voiceScope: src.voiceScope } : {}),
+        ...(vs ? { voiceSlots: Object.freeze([...vs]) } : {}),
+      });
+      modSourceByKey.set(meta.key, meta);
+      const shortKey = meta.key.includes('/') ? meta.key.split('/').at(-1) : null;
+      if (shortKey && !modSourceByKey.has(shortKey)) {
+        modSourceByKey.set(shortKey, meta);
+      }
+      return meta;
+    }),
+  );
+
+  return { polyTargetsByPath, modSources, modSourceByKey };
+}
+
 /**
  * Atomically preflight slot allocation for a logical modulation route without
  * mutating `slotOwners`. Reuses slots already owned by `id` first, then claims

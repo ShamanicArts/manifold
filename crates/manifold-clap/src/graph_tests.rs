@@ -3722,13 +3722,17 @@ fn clap_editor_ipc_parity_handles_mod_routes_presets_resources_commands_and_tele
     // 3. ResourceUpload into manifold/mseg (MSEG_POINTS = 9) persists and swaps cleanly.
     crate::graph_gui::handle(
         &instance,
-        EditorRequest::ResourceUpload(Ok(NodeResourceUpload {
-            node_ids: vec![6],
-            slot: 0,
-            kind: 9,
-            meta: vec![],
-            data: vec![0.0, 0.25, 0.0, 1.0, 0.75, 0.0],
-        })),
+        EditorRequest::ResourceUpload {
+            request_id: None,
+            result: Ok(NodeResourceUpload {
+                node_ids: vec![6],
+                slot: 0,
+                kind: 9,
+                meta: vec![],
+                data: vec![0.0, 0.25, 0.0, 1.0, 0.75, 0.0],
+                editor_meta: None,
+            }),
+        },
     );
     unsafe { main_thread(plugin) };
     let _ = render_block(plugin);

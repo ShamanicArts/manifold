@@ -367,6 +367,59 @@ pub struct MorphTelemetrySnapshot {
     pub weights: [f32; MAX_VORONOI_SITES],
 }
 
+/// Off-audio helper: parse a persisted `resource::MORPH_BANK` `(meta, data)` payload and
+/// return the sorted unique concrete modulation route slots owned by that bank.
+/// Used by native hosts to expose `morphBankSlots` to reopened editors without touching the
+/// audio thread.
+pub fn extract_morph_bank_route_slots(meta: &[f32], data: &[f32]) -> Option<Vec<u32>> {
+    if meta.len() < MORPH_BANK_META_LEN || !meta.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let raw_mode = meta[0].round() as u32;
+    let mode = match raw_mode {
+        0 => MorphMode::OneD,
+        1 => MorphMode::TwoD,
+        2 => MorphMode::Voronoi,
+        _ => return None,
+    };
+    let site_count = meta[1].round() as usize;
+    let expected_sites = match mode {
+        MorphMode::OneD => 2,
+        MorphMode::TwoD => 4,
+        MorphMode::Voronoi => site_count,
+    };
+    if expected_sites == 0 || expected_sites > MAX_VORONOI_SITES || site_count != expected_sites {
+        return None;
+    }
+    let param_count = meta[2].round() as usize;
+    let mod_route_count = meta[3].round() as usize;
+    if param_count > 4096 || mod_route_count > MAX_MOD_ROUTES {
+        return None;
+    }
+    let coords_floats = site_count * 2;
+    let param_stride = 6 + site_count;
+    let route_stride = 13 + site_count;
+    let route_base = coords_floats.checked_add(param_count.checked_mul(param_stride)?)?;
+    let required_data = route_base.checked_add(mod_route_count.checked_mul(route_stride)?)?;
+    if data.len() < required_data || !data[..required_data].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let mut slots = Vec::with_capacity(mod_route_count);
+    let mut seen = [false; MAX_MOD_ROUTES];
+    for r in 0..mod_route_count {
+        let raw_slot = data[route_base + r * route_stride].round();
+        if raw_slot >= 0.0 {
+            let slot = raw_slot as usize;
+            if slot < MAX_MOD_ROUTES && !seen[slot] {
+                seen[slot] = true;
+                slots.push(slot as u32);
+            }
+        }
+    }
+    slots.sort_unstable();
+    Some(slots)
+}
+
 /// Pre-allocated, RT-safe Tier-1 patch morph bank.
 #[derive(Clone, Debug)]
 pub struct MorphBank {
@@ -2515,5 +2568,177 @@ mod tests {
             "returning to x=0.0 must wake from settled state and zero depth, got {:?}",
             plan.mod_target_effective(100, 0)
         );
+
+        // Verify off-audio slot extractor matches all 128 bank route slots.
+        let extracted = extract_morph_bank_route_slots(&meta, &data).expect("extract slots");
+        assert_eq!(extracted.len(), route_count);
+        assert_eq!(extracted[0], 0);
+        assert_eq!(extracted[route_count - 1], (route_count - 1) as u32);
+    }
+
+    #[test]
+    fn replacing_or_clearing_morph_bank_retires_only_bank_routes_and_preserves_live_routes() {
+        use crate::graph::{
+            Connection, GraphDescription, ModReduction, ModRouteSpec, ModScale, ModSourceSpec,
+            NodeKind, NodeSpec,
+        };
+        use manifold_node::resource;
+
+        let desc = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::ControlValue { value: 1.0 }, // morphX
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::ControlValue { value: 0.5 }, // morphY
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::ControlValue { value: 1.0 }, // mod src = 1.0
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Gain { gain: 1.0 },
+                },
+                NodeSpec {
+                    id: 10,
+                    kind: NodeKind::ControlValue { value: 0.0 }, // permanent/live target (slot 0)
+                },
+                NodeSpec {
+                    id: 11,
+                    kind: NodeKind::ControlValue { value: 0.0 }, // bank target A (slot 1)
+                },
+                NodeSpec {
+                    id: 12,
+                    kind: NodeKind::ControlValue { value: 0.0 }, // bank target B (slot 2)
+                },
+                NodeSpec {
+                    id: 99,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 5,
+                    output_port: 0,
+                    to: 99,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = desc.compile(48_000.0, 128).expect("compile");
+        plan.set_mod_telemetry_active(true);
+        assert!(plan.register_mod_source(&ModSourceSpec {
+            slot: 0,
+            lanes: vec![(3, 0)],
+            reduction: ModReduction::First,
+            bipolar: false,
+        }));
+        // Install a permanent/live route in slot 0 -> node 10 = 0.75.
+        assert!(plan.set_mod_route(&ModRouteSpec {
+            slot: 0,
+            active: true,
+            bypass: false,
+            bipolar: false,
+            stereo: false,
+            src_slot: 0,
+            dst_node: 10,
+            dst_param: 0,
+            amount: 0.75,
+            power: 0.0,
+            scale: ModScale::Linear,
+            min: 0.0,
+            max: 1.0,
+            aux_src_slot: None,
+            aux_amount: 1.0,
+        }));
+
+        // Bank 1 owns slots 1 and 2 (preserving slot 0!).
+        let make_bank = |routes: &[(usize, u64, f32)]| -> ([f32; MORPH_BANK_META_LEN], Vec<f32>) {
+            let meta = [
+                2.0,
+                2.0,
+                0.0,
+                routes.len() as f32,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                1.0,
+                2.0,
+                0.0,
+                0.0,
+                1.0,
+            ];
+            let mut data = vec![0.0, 0.5, 1.0, 0.5];
+            for &(slot, dst_node, site1_depth) in routes {
+                data.push(slot as f32);
+                data.extend_from_slice(&[
+                    slot as f32,
+                    MOD_FLAG_ACTIVE as f32,
+                    0.0,
+                    dst_node as f32,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                ]);
+                data.push(0.0);
+                data.push(site1_depth);
+            }
+            (meta, data)
+        };
+
+        let in_l = [0.0f32; 128];
+        let in_r = [0.0f32; 128];
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+
+        let (m1, d1) = make_bank(&[(1, 11, 0.4), (2, 12, 0.6)]);
+        assert!(plan.load_node_resource(0, 0, resource::MORPH_BANK, &m1, &d1));
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        assert!((plan.mod_target_effective(10, 0).unwrap().0 - 0.75).abs() < 1e-3);
+        assert!((plan.mod_target_effective(11, 0).unwrap().0 - 0.4).abs() < 1e-3);
+        assert!((plan.mod_target_effective(12, 0).unwrap().0 - 0.6).abs() < 1e-3);
+
+        // Replace with Bank 2 owning only slot 1 -> slot 2 must be retired automatically while slot 0 stays intact.
+        let (m2, d2) = make_bank(&[(1, 11, 0.2)]);
+        assert!(plan.load_node_resource(0, 0, resource::MORPH_BANK, &m2, &d2));
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        assert!((plan.mod_target_effective(10, 0).unwrap().0 - 0.75).abs() < 1e-3);
+        assert!((plan.mod_target_effective(11, 0).unwrap().0 - 0.2).abs() < 1e-3);
+        assert!(
+            plan.mod_target_effective(12, 0).is_none(),
+            "retired bank slot 2 must be removed from active targets"
+        );
+
+        // Clearing MorphBank retires slot 1 while still preserving permanent slot 0.
+        assert!(plan.apply_node_command(0, graph_cmd::MORPH_CLEAR, &[]));
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        assert!((plan.mod_target_effective(10, 0).unwrap().0 - 0.75).abs() < 1e-3);
+        assert!(plan.mod_target_effective(11, 0).is_none());
     }
 }

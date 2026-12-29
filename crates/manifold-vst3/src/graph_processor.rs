@@ -1326,11 +1326,15 @@ impl IConnectionPointTrait for GraphProcessor {
             if cur != bytes.len() {
                 return kResultFalse;
             }
-            for node_id in node_ids {
-                if let Some(cmd) =
-                    manifold_plugin_host::LiveNodeCommand::apply(u64::from(node_id), op, &args)
-                {
-                    let _ = self.core.push_live_node_command(cmd);
+            if op == manifold_core::graph_cmd::MORPH_CLEAR && node_ids.contains(&0) {
+                let _ = self.core.clear_persisted_morph_bank();
+            } else {
+                for node_id in node_ids {
+                    if let Some(cmd) =
+                        manifold_plugin_host::LiveNodeCommand::apply(u64::from(node_id), op, &args)
+                    {
+                        let _ = self.core.push_live_node_command(cmd);
+                    }
                 }
             }
             return kResultOk;

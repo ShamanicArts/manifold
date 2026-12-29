@@ -146,7 +146,7 @@ impl State {
                     | EditorRequest::Import(_)
                     | EditorRequest::Assign { .. }
                     | EditorRequest::Route { .. }
-                    | EditorRequest::ResourceUpload(_)
+                    | EditorRequest::ResourceUpload { .. }
             );
             let status = match action {
                 EditorRequest::Creator { id, command } => {
@@ -272,15 +272,22 @@ impl State {
                         Err(reason) => Some((format!("Preset unchanged: {reason}."), None)),
                     }
                 }
-                EditorRequest::ResourceUpload(Ok(upload)) => {
-                    match self.shared.upload_node_resource(&upload) {
-                        Ok(()) => None,
-                        Err(reason) => Some((format!("Resource unchanged: {reason}."), None)),
+                EditorRequest::ResourceUpload { request_id, result } => match result {
+                    Ok(upload) => match self.shared.upload_node_resource(&upload) {
+                        Ok(()) => {
+                            self.link.resource_result(request_id, true, None);
+                            None
+                        }
+                        Err(reason) => {
+                            self.link.resource_result(request_id, false, Some(reason));
+                            Some((format!("Resource unchanged: {reason}."), None))
+                        }
+                    },
+                    Err(reason) => {
+                        self.link.resource_result(request_id, false, Some(reason));
+                        Some((format!("Resource unchanged: {reason}."), None))
                     }
-                }
-                EditorRequest::ResourceUpload(Err(reason)) => {
-                    Some((format!("Resource unchanged: {reason}."), None))
-                }
+                },
                 EditorRequest::NodeCommand { node_ids, op, args } => {
                     match self.shared.send_node_command(&node_ids, op, &args) {
                         Ok(()) => None,

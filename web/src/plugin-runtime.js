@@ -124,6 +124,11 @@ export function pluginRuntime(device, send) {
   let latestModulation = device.modulation ?? { sources: [], routes: [] };
   let latestModTelemetry = null;
   let latestMorph = device.morph ?? null;
+  let latestMorphEditorMeta = device.morphEditorMeta ?? null;
+  let latestMorphBankSlots = Array.isArray(device.morphBankSlots) ? [...device.morphBankSlots] : [];
+  let supportsResourceAck = Boolean(device.resourceAck);
+  let nextResourceRequestId = 1;
+  const pendingResourceUploads = new Map();
   let latestNodeMeters = {};
   let latestInstances = Array.isArray(device.instances) ? device.instances : [];
   let latestPresets = device.presets ?? [];
@@ -182,17 +187,30 @@ export function pluginRuntime(device, send) {
     if (document.modulation !== undefined) latestModulation = document.modulation;
     if (document.modTelemetry !== undefined) latestModTelemetry = document.modTelemetry;
     if (document.morph !== undefined) latestMorph = document.morph;
+    if (Object.hasOwn(document, 'morphEditorMeta')) {
+      latestMorphEditorMeta = document.morphEditorMeta ?? null;
+    }
+    if (Array.isArray(document.morphBankSlots)) {
+      latestMorphBankSlots = [...document.morphBankSlots];
+    }
+    if (document.resourceAck === true) supportsResourceAck = true;
     if (document.nodeMeters !== undefined) latestNodeMeters = document.nodeMeters ?? {};
     if (Array.isArray(document.instances)) latestInstances = document.instances;
     if (document.presets !== undefined) latestPresets = document.presets;
     if (document.network !== undefined) latestNetwork = normalizeNetworkStatus(document.network);
     if (document.quality !== undefined) latestQuality = document.quality;
+    const decoratedMorph =
+      latestMorph && latestMorphEditorMeta !== null && typeof latestMorph === 'object'
+        ? { ...latestMorph, editorMeta: latestMorphEditorMeta }
+        : latestMorph;
     state = {
       view,
       presets: latestPresets,
       modulation: latestModulation,
       modTelemetry: latestModTelemetry,
-      morph: latestMorph,
+      morph: decoratedMorph,
+      morphEditorMeta: latestMorphEditorMeta,
+      morphBankSlots: latestMorphBankSlots,
       nodeMeters: latestNodeMeters,
       analysis: latestAnalysis,
       network: latestNetwork,
@@ -350,15 +368,51 @@ export function pluginRuntime(device, send) {
         }
         f32[i] = v;
       }
+      let editorMetaBytes = null;
+      if (command.editorMeta !== undefined && command.editorMeta !== null) {
+        const encoded = new TextEncoder().encode(JSON.stringify(command.editorMeta));
+        if (encoded.byteLength > 512 * 1024) {
+          throw new RangeError('resource.editorMeta exceeds 512 KiB limit');
+        }
+        editorMetaBytes = encoded;
+      }
       const bytes = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
-      send({
+      const requestId = nextResourceRequestId++;
+      let settled = false;
+      let syncOutcome = null;
+      let resolvePending;
+      let rejectPending;
+      const ackPromise = new Promise((resolve, reject) => {
+        resolvePending = resolve;
+        rejectPending = reject;
+      });
+      // Prevent spurious unhandledRejection if the host settles synchronously inside `send()`.
+      ackPromise.catch(() => {});
+      pendingResourceUploads.set(requestId, {
+        resolve: (ok) => {
+          settled = true;
+          syncOutcome = { ok: true, value: ok };
+          resolvePending(ok);
+        },
+        reject: (err) => {
+          settled = true;
+          syncOutcome = { ok: false, error: err };
+          rejectPending(err);
+        },
+      });
+      const startMsg = {
         kind: 'resource-start',
+        requestId,
         nodeIds,
         slot,
         resourceKind,
         meta,
         size: bytes.byteLength,
-      });
+      };
+      if (editorMetaBytes) {
+        startMsg.editorMetaSize = editorMetaBytes.byteLength;
+      }
+      send(startMsg);
       for (let offset = 0; offset < bytes.byteLength; offset += RESOURCE_CHUNK_BYTES) {
         const slice = bytes.subarray(
           offset,
@@ -366,8 +420,36 @@ export function pluginRuntime(device, send) {
         );
         send({ kind: 'resource-chunk', data: bytesToBase64(slice) });
       }
+      if (editorMetaBytes) {
+        for (let offset = 0; offset < editorMetaBytes.byteLength; offset += RESOURCE_CHUNK_BYTES) {
+          const slice = editorMetaBytes.subarray(
+            offset,
+            Math.min(offset + RESOURCE_CHUNK_BYTES, editorMetaBytes.byteLength),
+          );
+          send({ kind: 'resource-meta-chunk', data: bytesToBase64(slice) });
+        }
+      }
       send({ kind: 'resource-end' });
-      return;
+      if (settled) {
+        pendingResourceUploads.delete(requestId);
+        if (!syncOutcome.ok) throw syncOutcome.error;
+        if (allowGraphNode && nodeIds.length === 1 && nodeIds[0] === 0) {
+          latestMorphEditorMeta = command.editorMeta ?? null;
+        }
+        return syncOutcome.value;
+      }
+      if (supportsResourceAck || command.awaitAck === true) {
+        const ok = await ackPromise;
+        if (ok && allowGraphNode && nodeIds.length === 1 && nodeIds[0] === 0) {
+          latestMorphEditorMeta = command.editorMeta ?? null;
+        }
+        return ok;
+      }
+      pendingResourceUploads.delete(requestId);
+      if (allowGraphNode && nodeIds.length === 1 && nodeIds[0] === 0) {
+        latestMorphEditorMeta = command.editorMeta ?? null;
+      }
+      return true;
     }
 
     if (command.operation === 'node.command') {
@@ -382,6 +464,10 @@ export function pluginRuntime(device, send) {
         throw new RangeError(`node.command args length exceeds ${MAX_NODE_CMD_ARGS}`);
       }
       send({ kind: 'node-command', nodeIds, op, args });
+      if (op === 16 && nodeIds.includes(0)) {
+        latestMorphEditorMeta = null;
+        latestMorphBankSlots = [];
+      }
       return;
     }
 
@@ -473,8 +559,25 @@ export function pluginRuntime(device, send) {
     return typeof v === 'number' && Number.isFinite(v) ? v : null;
   }
 
+  function receiveResourceResult(message) {
+    if (!message || typeof message !== 'object') return;
+    const reqId = Number.isInteger(message.requestId)
+      ? message.requestId
+      : pendingResourceUploads.keys().next().value;
+    if (reqId === undefined) return;
+    const pending = pendingResourceUploads.get(reqId);
+    if (!pending) return;
+    pendingResourceUploads.delete(reqId);
+    if (message.ok === false) {
+      pending.reject(new Error(message.error || 'Host rejected node resource upload'));
+    } else {
+      pending.resolve(true);
+    }
+  }
+
   return {
     receive,
+    receiveResourceResult,
     request,
     beginGesture,
     endGesture,
@@ -487,6 +590,8 @@ export function pluginRuntime(device, send) {
     quality: () => state?.quality ?? latestQuality,
     setQualityMode: (mode) => request({ operation: 'quality.setMode', mode }),
     morph: () => state?.morph ?? latestMorph,
+    morphEditorMeta: () => state?.morphEditorMeta ?? latestMorphEditorMeta,
+    morphBankSlots: () => state?.morphBankSlots ?? latestMorphBankSlots,
     moveMorphSite: (index, x, y) =>
       request({ operation: 'node.command', nodeIds: [0], op: 11, args: [index, x, y] }),
     setMorphQualityTier: (tier) => {

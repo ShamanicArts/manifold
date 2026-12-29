@@ -12,7 +12,6 @@ import {
   NODE_RESOURCE,
   decodeMorphMeters,
   encodeModRouteCommand,
-  encodeMorphBankPayload,
 } from './wasm-bridge.js';
 import {
   GraphContractError,
@@ -22,7 +21,13 @@ import {
 } from './graph-workspace.js';
 import { configuredWorkspaceType } from './workspace-types.js';
 import { lowerDevice, deviceControlPath } from './device.js';
-import { MAX_MOD_ROUTES, preflightModRouteSlots } from './device-modulation.js';
+import {
+  MAX_MOD_ROUTES,
+  MORPH_BANK_SLOT_OWNER,
+  buildModulationCatalog,
+  preflightModRouteSlots,
+} from './device-modulation.js';
+import { compileMorphBank, resolveMorphSiteIndex } from './morph-compiler.js';
 import {
   PRESET_SCHEMA_VERSION,
   createPresetV2,
@@ -117,9 +122,24 @@ function controlTable(device, { graph, project, view }) {
     const component = byPath.get(path) ?? { type: 'parameter', path };
     const endpoint = graph.findParameter(path);
     if (!endpoint) continue;
-    const description = graph
-      .describeNode(graph.find(endpoint.nodeId))
+    const node = graph.find(endpoint.nodeId);
+    let description = graph
+      .describeNode(node)
       .parameters.find((parameter) => parameter.id === endpoint.id);
+    if (node?.type === 'control-value') {
+      const firstEdge = (project.signal?.connections ?? []).find((e) => e.from === endpoint.nodeId);
+      if (firstEdge) {
+        const dstNode = graph.find(firstEdge.to);
+        if (dstNode) {
+          const dstSpec = configuredWorkspaceType(dstNode);
+          const dstParamId = dstSpec?.inputParameters?.[firstEdge.inputPort];
+          if (Number.isInteger(dstParamId)) {
+            const fanoutDesc = dstSpec.parameters?.find((p) => p.id === dstParamId);
+            if (fanoutDesc) description = fanoutDesc;
+          }
+        }
+      }
+    }
     const name = path.slice(1);
     const choices = description?.choices ?? component.choices;
     const choiceValues = description?.choiceValues ?? component.choiceValues;
@@ -133,7 +153,7 @@ function controlTable(device, { graph, project, view }) {
       ...(component.unit ? { unit: component.unit } : {}),
       ...(component.group ? { group: component.group } : {}),
       ...(component.scale ? { scale: component.scale } : {}),
-      discrete: Boolean(description?.discrete ?? component.discrete),
+      discrete: Boolean(component.discrete || description?.discrete),
       ...(choices
         ? {
             choices: Object.freeze([...choices]),
@@ -195,6 +215,8 @@ export class BrowserDeviceHost {
   #networkWs = null;
   #networkWsUrl = null;
   #morphSiteIds = [];
+  #morphBankSlots = new Set();
+  #morphEditorMeta = null;
   #networkControlUnsub = null;
   #suppressNetworkOut = false;
 
@@ -753,8 +775,7 @@ export class BrowserDeviceHost {
         await this.#enqueueMod(async () => {
           this.#modPreview = null;
           this.#modRoutes.clear();
-          this.#modSlotOwners.fill(null);
-          await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
+          await this.#clearNonBankModRoutes();
           for (const route of preset.modRoutes) {
             await this.#applyModRoute(route, { commit: true });
           }
@@ -893,74 +914,33 @@ export class BrowserDeviceHost {
     this.#modSourceByKey.clear();
     this.#modRoutes.clear();
     this.#modSlotOwners.fill(null);
+    this.#morphBankSlots.clear();
+    this.#morphSiteIds = [];
+    this.#morphEditorMeta = null;
     this.#modPreview = null;
     this.#modTelemetryActive = project.modulation?.telemetryActive;
     this.#polyTargetsByPath.clear();
 
-    const nodesById = new Map((project.signal?.nodes ?? []).map((n) => [n.id, n]));
-    for (const ep of project.endpoints ?? []) {
-      const node = nodesById.get(ep.nodeId);
-      if (node?.type !== 'control-value') continue;
-      const fanout = [];
-      for (const edge of project.signal?.connections ?? []) {
-        if (edge.from !== ep.nodeId) continue;
-        const dstNode = nodesById.get(edge.to);
-        if (!dstNode) continue;
-        const spec = configuredWorkspaceType(dstNode);
-        const paramId = spec?.inputParameters?.[edge.inputPort];
-        if (Number.isInteger(paramId)) {
-          fanout.push({ nodeId: edge.to, paramId });
-        }
-      }
-      if (fanout.length > 0) {
-        this.#polyTargetsByPath.set(ep.path, fanout);
-      }
-    }
-
-    const rawSources = project.modulation?.sources ?? [];
-    const logicalSources = [];
-    const voiceChildSlots = new Map();
-    for (const src of rawSources) {
-      if (src.voiceScope && src.voiceScope.startsWith('voice-')) {
-        const idx = Number(src.voiceScope.slice(6));
-        const baseKey = src.key?.replace(/#\d+$/, '') ?? '';
-        if (baseKey && Number.isInteger(idx)) {
-          const arr = voiceChildSlots.get(baseKey) ?? [];
-          arr[idx] = src.slot;
-          voiceChildSlots.set(baseKey, arr);
-        }
-        this.#modSourceByKey.set(src.key, Object.freeze({ ...src, voiceSlots: null }));
-        continue;
-      }
-      const entry = { ...src };
-      logicalSources.push(entry);
-    }
-    const frozenSources = logicalSources.map((src) => {
-      const vs = voiceChildSlots.get(src.key) ?? null;
-      const meta = Object.freeze({
-        key: src.key,
-        slot: src.slot,
-        label: src.label ?? src.key,
-        bipolar: Boolean(src.bipolar),
-        reduction: src.reduction ?? 'first',
-        ...(src.colour ? { colour: src.colour } : {}),
-        ...(src.voiceScope ? { voiceScope: src.voiceScope } : {}),
-        ...(vs ? { voiceSlots: Object.freeze([...vs]) } : {}),
-      });
-      this.#modSourceByKey.set(meta.key, meta);
-      const shortKey = meta.key.includes('/') ? meta.key.split('/').at(-1) : null;
-      if (shortKey && !this.#modSourceByKey.has(shortKey)) {
-        this.#modSourceByKey.set(shortKey, meta);
-      }
-      return meta;
-    });
-    this.#modSources = Object.freeze(frozenSources);
+    const catalog = buildModulationCatalog(
+      project.endpoints ?? [],
+      project.signal?.nodes ?? [],
+      project.signal?.connections ?? [],
+      project.modulation?.sources ?? [],
+      configuredWorkspaceType,
+    );
+    for (const [k, v] of catalog.polyTargetsByPath) this.#polyTargetsByPath.set(k, v);
+    for (const [k, v] of catalog.modSourceByKey) this.#modSourceByKey.set(k, v);
+    this.#modSources = catalog.modSources;
     this.#rebuildLogicalRoutes(project.modulation?.routes ?? []);
   }
 
   #rebuildLogicalRoutes(rawRoutes) {
     this.#modRoutes.clear();
-    this.#modSlotOwners.fill(null);
+    for (let s = 0; s < this.#modSlotOwners.length; s++) {
+      if (this.#modSlotOwners[s] !== MORPH_BANK_SLOT_OWNER) {
+        this.#modSlotOwners[s] = null;
+      }
+    }
     for (let i = 0; i < rawRoutes.length; i++) {
       const r = rawRoutes[i];
       const slot = Number.isInteger(r.slot) ? r.slot : i;
@@ -988,7 +968,7 @@ export class BrowserDeviceHost {
         };
         this.#modRoutes.set(id, existing);
       }
-      if (Number.isInteger(slot) && slot >= 0 && slot < 256) {
+      if (Number.isInteger(slot) && slot >= 0 && slot < this.#modSlotOwners.length) {
         existing.slots.push(slot);
         existing.concreteRoutes.push({ ...r, slot });
         this.#modSlotOwners[slot] = id;
@@ -1095,23 +1075,65 @@ export class BrowserDeviceHost {
     return preflightModRouteSlots(this.#modSlotOwners, id, count, reuseSlots, this.#maxModRoutes);
   }
 
+  async #clearNonBankModRoutes() {
+    if (this.#morphBankSlots.size === 0) {
+      this.#modSlotOwners.fill(null);
+      await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
+      return;
+    }
+    const toRemove = [];
+    for (let s = 0; s < this.#modSlotOwners.length; s++) {
+      const owner = this.#modSlotOwners[s];
+      if (owner !== null && owner !== MORPH_BANK_SLOT_OWNER) {
+        this.#modSlotOwners[s] = null;
+        toRemove.push(s);
+      }
+    }
+    if (toRemove.length > 0) {
+      await Promise.all(
+        toRemove.map((slot) => this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [slot])),
+      );
+    }
+  }
+
   async #applyRawModRoutes(rawRoutes) {
     this.#modPreview = null;
-    await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
-    const cmds = [];
+    // Preflight slot assignments when an active MorphBank occupies reserved slots so
+    // permanent/preset routes never collide with bank slots and overflow rejects atomically.
+    const staged = [];
+    const shadowOwners = this.#modSlotOwners.map((owner) =>
+      owner === MORPH_BANK_SLOT_OWNER ? MORPH_BANK_SLOT_OWNER : null,
+    );
     for (let i = 0; i < rawRoutes.length; i++) {
       const r = rawRoutes[i];
-      const slot = Number.isInteger(r.slot) ? r.slot : i;
+      const preferred = Number.isInteger(r.slot) ? r.slot : i;
+      let slot = preferred;
+      if (slot < 0 || slot >= this.#maxModRoutes || shadowOwners[slot] !== null) {
+        const free = preflightModRouteSlots(
+          shadowOwners,
+          r.id ?? `raw-${i}`,
+          1,
+          [],
+          this.#maxModRoutes,
+        );
+        slot = free[0];
+      }
+      shadowOwners[slot] = r.id ?? `raw-${i}`;
+      staged.push({ ...r, slot });
+    }
+    await this.#clearNonBankModRoutes();
+    const cmds = [];
+    for (const r of staged) {
       cmds.push(
         this.#host.sendNodeCommand(
           0,
           GRAPH_CMD.MOD_SET_ROUTE,
-          encodeModRouteCommand({ ...r, slot }, slot),
+          encodeModRouteCommand({ ...r, slot: r.slot }, r.slot),
         ),
       );
     }
     await Promise.all(cmds);
-    this.#rebuildLogicalRoutes(rawRoutes);
+    this.#rebuildLogicalRoutes(staged);
     this.#syncSessionModulation();
   }
 
@@ -1351,16 +1373,15 @@ export class BrowserDeviceHost {
     return this.#enqueueMod(() => this.#removeModRouteImpl(id));
   }
 
-  /** Clear all active modulation routes, restoring unmodulated base values. */
+  /** Clear all active non-MorphBank modulation routes, restoring unmodulated base values. */
   clearModRoutes() {
     this.#requireReady();
     return this.#enqueueMod(async () => {
       this.#modPreview = null;
       this.#modRoutes.clear();
-      this.#modSlotOwners.fill(null);
+      await this.#clearNonBankModRoutes();
       this.#syncSessionModulation();
       this.#publishModRoutes();
-      await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
       return true;
     });
   }
@@ -2062,262 +2083,112 @@ export class BrowserDeviceHost {
     return status;
   }
 
+  #morphCompileContext() {
+    return {
+      maxModRoutes: this.#maxModRoutes,
+      slotOwners: this.#modSlotOwners,
+      resolveControl: (selector, { required = false } = {}) => {
+        if (required) {
+          const entry = this.#entry(selector);
+          return {
+            ...entry,
+            value: this.#values.get(entry.name) ?? entry.endpoint.default,
+          };
+        }
+        if (typeof selector === 'string') {
+          const entry = selector.startsWith('/')
+            ? (this.#byPath.get(selector) ?? this.#byName.get(selector.replace(/^\//, '')) ?? null)
+            : (this.#byName.get(selector) ?? this.#byPath.get(`/${selector}`) ?? null);
+          return entry
+            ? { ...entry, value: this.#values.get(entry.name) ?? entry.endpoint.default }
+            : null;
+        }
+        try {
+          const entry = this.#entry(selector);
+          return {
+            ...entry,
+            value: this.#values.get(entry.name) ?? entry.endpoint.default,
+          };
+        } catch {
+          return null;
+        }
+      },
+      normalizeControlValue: (entry, rawValue) => this.#edit(entry.name, rawValue).value,
+      resolveModSource: (src) => this.#resolveModSource(src),
+      resolveModDestination: (dst) => this.#resolveModDestination(dst),
+    };
+  }
+
+  /**
+   * Purely compile a high-level `MorphBank` spec against this host's control catalog,
+   * polyphonic voice fanout, and live modulation slot owners without mutating state.
+   */
+  compileMorphBank(spec) {
+    this.#requireReady();
+    return compileMorphBank(spec, this.#morphCompileContext());
+  }
+
+  /** Concrete modulation route slots currently reserved by the active RT `MorphBank`. */
+  get morphBankSlots() {
+    return Object.freeze([...this.#morphBankSlots].sort((a, b) => a - b));
+  }
+
+  /** Opaque off-audio editor metadata stored alongside the active `MorphBank`, if any. */
+  getMorphEditorMeta() {
+    return this.#morphEditorMeta;
+  }
+
   /**
    * Compile and install a low-level RT `MorphBank` directly in Rust/Wasm (`NodeId(0)`,
    * `NODE_RESOURCE.MORPH_BANK`). Once installed and bound to `axes` (e.g. `{ x: 'morphX', y: 'morphY' }`),
    * moving those two controls (from UI or DAW automation) drives all morphed parameters +
    * modulation route depths natively on the audio thread with silent pre-warm and lock skipping.
+   *
+   * Shares the single modulation slot allocator with permanent and live `setModRoute()` routes:
+   * preflights the combined slot budget before sending any commands, preserves non-bank routes,
+   * swaps atomically on success, and rejects overflow cleanly without altering the running sound.
    */
-  async setMorphBank(spec) {
+  setMorphBank(spec) {
     this.#requireReady();
-    if (!spec || typeof spec !== 'object') {
-      fail('setMorphBank expects a morph bank specification object');
-    }
-    const sites = Array.isArray(spec.sites) ? spec.sites : [];
-    if (sites.length === 0 || sites.length > 16) {
-      fail('setMorphBank requires between 1 and 16 sites');
-    }
-    const mode = spec.mode ?? (sites.length === 2 ? '1d' : 'voronoi');
-
-    const resolveAxis = (axis) => {
-      if (axis == null) return null;
-      if (typeof axis === 'object' && Number.isInteger(axis.nodeId)) {
-        return {
-          nodeId: axis.nodeId,
-          paramId: axis.paramId ?? 0,
-          min: axis.min ?? 0,
-          max: axis.max ?? 1,
-        };
-      }
-      const entry = this.#entry(axis);
-      return {
-        nodeId: entry.endpoint.nodeId,
-        paramId: entry.endpoint.id,
-        min: entry.endpoint.min,
-        max: entry.endpoint.max,
-      };
-    };
-    const xAxis = resolveAxis(spec.axes?.x);
-    const yAxis = resolveAxis(spec.axes?.y);
-
-    const axisKeys = new Set();
-    if (xAxis) axisKeys.add(`${xAxis.nodeId}:${xAxis.paramId}`);
-    if (yAxis) axisKeys.add(`${yAxis.nodeId}:${yAxis.paramId}`);
-
-    const lockedKeys = new Set();
-    for (const sel of spec.locked ?? []) {
-      const entry = this.#entry(sel);
-      lockedKeys.add(`${entry.endpoint.nodeId}:${entry.endpoint.id}`);
-    }
-    const protectedKeys = new Set();
-    for (const sel of spec.protected ?? []) {
-      const entry = this.#entry(sel);
-      protectedKeys.add(`${entry.endpoint.nodeId}:${entry.endpoint.id}`);
-    }
-
-    const gateMap = spec.gateMap && typeof spec.gateMap === 'object' ? spec.gateMap : null;
-
-    let params;
-    if (Array.isArray(spec.params)) {
-      params = spec.params.map((p) => ({ ...p }));
-    } else {
-      const controlNames = new Set();
-      for (const site of sites) {
-        const vals = site?.values ?? site?.preset?.values ?? {};
-        for (const key of Object.keys(vals)) controlNames.add(key);
-        const sw = site?.switches ?? site?.preset?.switches ?? {};
-        for (const key of Object.keys(sw)) controlNames.add(key);
-      }
-      params = [];
-      for (const controlKey of controlNames) {
-        const entry = this.#byName.get(controlKey) ?? this.#byPath.get(controlKey);
-        if (!entry) continue;
-        const targetKey = `${entry.endpoint.nodeId}:${entry.endpoint.id}`;
-        if (axisKeys.has(targetKey)) continue;
-        const initial = this.#values.get(entry.name) ?? entry.endpoint.default;
-        const siteValues = sites.map((site) => {
-          const vals = site?.values ?? site?.preset?.values ?? {};
-          const sw = site?.switches ?? site?.preset?.switches ?? {};
-          const raw = Object.hasOwn(sw, controlKey)
-            ? sw[controlKey]
-            : Object.hasOwn(sw, entry.meta.path)
-              ? sw[entry.meta.path]
-              : Object.hasOwn(vals, controlKey)
-                ? vals[controlKey]
-                : Object.hasOwn(vals, entry.meta.path)
-                  ? vals[entry.meta.path]
-                  : initial;
-          return this.#edit(entry.name, raw).value;
-        });
-        const gateControl = gateMap
-          ? (gateMap[controlKey] ?? gateMap[entry.name] ?? gateMap[entry.meta.path] ?? null)
-          : null;
-        params.push({
-          nodeId: entry.endpoint.nodeId,
-          paramId: entry.endpoint.id,
-          discrete: entry.meta.discrete,
-          log: !entry.meta.discrete && entry.meta.scale === 'log',
-          locked: lockedKeys.has(targetKey),
-          protected: protectedKeys.has(targetKey),
-          min: entry.endpoint.min,
-          max: entry.endpoint.max,
-          initial,
-          siteValues,
-          ...(gateControl != null ? { gateControl } : {}),
-        });
-      }
-    }
-
-    // Resolve optional `gateControl` / `gateMap` links into packed `gateParamIndex` indices.
-    if (params.length > 0) {
-      const targetIndex = new Map();
-      for (let i = 0; i < params.length; i++) {
-        targetIndex.set(`${params[i].nodeId}:${params[i].paramId ?? params[i].localId ?? 0}`, i);
-      }
-      for (const p of params) {
-        if (Number.isInteger(p.gateParamIndex)) continue;
-        const gateSel = p.gateControl ?? null;
-        if (gateSel == null) continue;
-        const gateEntry = this.#byName.get(gateSel) ?? this.#byPath.get(gateSel);
-        if (!gateEntry) continue;
-        const idx = targetIndex.get(`${gateEntry.endpoint.nodeId}:${gateEntry.endpoint.id}`);
-        if (idx !== undefined) {
-          p.gateParamIndex = idx;
-        }
-      }
-    }
-
-    // Synthesize audio-thread `modRoutes` from `sites[].modRoutes` / `sites[].preset.modRoutes`
-    // when the caller didn't supply explicit pre-encoded `spec.modRoutes`.
-    let modRoutes = Array.isArray(spec.modRoutes) ? spec.modRoutes : null;
-    if (!modRoutes || modRoutes.length === 0) {
-      const hasSiteRoutes = sites.some((s) => {
-        const list = s?.modRoutes ?? s?.preset?.modRoutes;
-        return Array.isArray(list) && list.length > 0;
+    return this.#enqueueMod(async () => {
+      const compiled = compileMorphBank(spec, this.#morphCompileContext());
+      const ok = await this.#host.uploadNodeResource(0, {
+        slot: 0,
+        kind: NODE_RESOURCE.MORPH_BANK,
+        meta: compiled.meta,
+        data: compiled.data,
       });
-      if (hasSiteRoutes) {
-        const grouped = new Map();
-        for (let siteIdx = 0; siteIdx < sites.length; siteIdx++) {
-          const list = sites[siteIdx]?.modRoutes ?? sites[siteIdx]?.preset?.modRoutes ?? [];
-          if (!Array.isArray(list)) continue;
-          for (const route of list) {
-            if (!route || typeof route !== 'object' || route.bypass) continue;
-            const amount = Number(route.amount ?? 0);
-            if (!Number.isFinite(amount) || Math.abs(amount) < 1e-6) continue;
-            let srcMeta;
-            let dstMeta;
-            let auxMeta = null;
-            try {
-              srcMeta = this.#resolveModSource(route.src);
-              dstMeta = this.#resolveModDestination(route.dst);
-              if (route.aux != null) auxMeta = this.#resolveModSource(route.aux);
-            } catch {
-              continue;
-            }
-            const power = Number.isFinite(route.power) ? Number(route.power) : 0;
-            const scale = route.scale === 'log' ? 'log' : 'linear';
-            const bipolar = Boolean(route.bipolar);
-            const stereo = Boolean(route.stereo);
-            const min = Number.isFinite(route.min) ? Number(route.min) : dstMeta.min;
-            const max = Number.isFinite(route.max) ? Number(route.max) : dstMeta.max;
-            const auxAmount = Number.isFinite(route.auxAmount) ? Number(route.auxAmount) : 1;
-            for (let tIdx = 0; tIdx < dstMeta.targets.length; tIdx++) {
-              const target = dstMeta.targets[tIdx];
-              const srcSlot =
-                dstMeta.isPoly && srcMeta.voiceSlots && srcMeta.voiceSlots[tIdx] !== undefined
-                  ? srcMeta.voiceSlots[tIdx]
-                  : srcMeta.slot;
-              const auxSrcSlot = auxMeta
-                ? dstMeta.isPoly && auxMeta.voiceSlots && auxMeta.voiceSlots[tIdx] !== undefined
-                  ? auxMeta.voiceSlots[tIdx]
-                  : auxMeta.slot
-                : undefined;
-              const key = [
-                srcSlot,
-                target.nodeId,
-                target.paramId,
-                auxSrcSlot ?? -1,
-                bipolar ? 1 : 0,
-                stereo ? 1 : 0,
-                scale,
-                power,
-                min,
-                max,
-                auxAmount,
-              ].join('|');
-              let entry = grouped.get(key);
-              if (!entry) {
-                entry = {
-                  srcSlot,
-                  dstNodeId: target.nodeId,
-                  dstParamId: target.paramId,
-                  bipolar,
-                  stereo,
-                  bypass: false,
-                  power,
-                  scale,
-                  min,
-                  max,
-                  ...(auxSrcSlot !== undefined ? { auxSrcSlot, auxAmount } : {}),
-                  siteDepths: new Array(sites.length).fill(0),
-                };
-                grouped.set(key, entry);
-              }
-              entry.siteDepths[siteIdx] = Math.max(-4, Math.min(4, amount));
-            }
+      if (!ok) return false;
+
+      if (compiled.retiredSlots.length > 0) {
+        await Promise.all(
+          compiled.retiredSlots.map((oldSlot) =>
+            this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [oldSlot]),
+          ),
+        );
+        for (const oldSlot of compiled.retiredSlots) {
+          if (this.#modSlotOwners[oldSlot] === MORPH_BANK_SLOT_OWNER) {
+            this.#modSlotOwners[oldSlot] = null;
           }
         }
-        modRoutes = [];
-        let slot = 0;
-        for (const entry of grouped.values()) {
-          if (slot >= this.#maxModRoutes) break;
-          modRoutes.push({
-            slot,
-            baseCmd: encodeModRouteCommand({ ...entry, active: true, amount: 0 }, slot),
-            siteDepths: entry.siteDepths,
-          });
-          slot += 1;
-        }
-        if (modRoutes.length > 0) {
-          await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
-          this.#modRoutes.clear();
-          this.#modSlotOwners.fill(null);
-        }
-      } else {
-        modRoutes = [];
       }
-    }
-
-    const encoded = encodeMorphBankPayload({
-      mode,
-      sites,
-      params,
-      modRoutes,
-      smoothingMs: spec.smoothingMs,
-      prewarm: spec.prewarm,
-      axes: xAxis ? { x: xAxis, y: yAxis } : null,
+      for (const slot of compiled.allocatedSlots) {
+        this.#modSlotOwners[slot] = MORPH_BANK_SLOT_OWNER;
+      }
+      this.#morphBankSlots = new Set(compiled.allocatedSlots);
+      this.#morphSiteIds = compiled.siteIds;
+      this.#morphEditorMeta = compiled.editorMeta;
+      return true;
     });
-    const ok = await this.#host.uploadNodeResource(0, {
-      slot: 0,
-      kind: NODE_RESOURCE.MORPH_BANK,
-      meta: encoded.meta,
-      data: encoded.data,
-    });
-    if (ok) {
-      this.#morphSiteIds = sites.map((s, idx) =>
-        typeof s?.id === 'string' && s.id.length > 0 ? s.id : `site-${idx}`,
-      );
-    }
-    return ok;
   }
 
   /** Move an existing Voronoi morph site `(x, y)` in place on the audio thread (zero alloc). */
   async moveMorphSite(idOrIndex, x, y) {
     this.#requireReady();
-    const index =
-      typeof idOrIndex === 'number'
-        ? Math.round(idOrIndex)
-        : this.#morphSiteIds.indexOf(String(idOrIndex));
+    const index = resolveMorphSiteIndex(
+      idOrIndex,
+      this.#morphSiteIds.length > 0 ? this.#morphSiteIds : this.#morphEditorMeta,
+    );
     if (index < 0) return false;
     return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_MOVE_SITE, [index, Number(x), Number(y)]);
   }
@@ -2381,18 +2252,40 @@ export class BrowserDeviceHost {
     return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_SMOOTHING, args);
   }
 
-  /** Clear the active RT morph bank and axis binding. */
-  async clearMorphBank() {
+  /** Clear the active RT morph bank, axis binding, and bank-owned modulation route slots. */
+  clearMorphBank() {
     this.#requireReady();
-    this.#morphSiteIds = [];
-    return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR, []);
+    return this.#enqueueMod(async () => {
+      const ok = await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR, []);
+      if (ok) {
+        const owned = [...this.#morphBankSlots];
+        if (owned.length > 0) {
+          await Promise.all(
+            owned.map((slot) => this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [slot])),
+          );
+          for (const slot of owned) {
+            if (this.#modSlotOwners[slot] === MORPH_BANK_SLOT_OWNER) {
+              this.#modSlotOwners[slot] = null;
+            }
+          }
+        }
+        this.#morphBankSlots.clear();
+        this.#morphSiteIds = [];
+        this.#morphEditorMeta = null;
+      }
+      return ok;
+    });
   }
 
-  /** Read solved RT Voronoi/morph weights, active/pruned bitmasks, and smoothed `(x, y)` cursor. */
+  /** Read solved RT Voronoi/morph weights, active/pruned bitmasks, smoothed `(x, y)` cursor, and opaque `editorMeta`. */
   async readMorphWeights() {
     this.#requireReady();
     const meters = await this.#host.readNodeMeters(0, 22);
-    return decodeMorphMeters(meters, this.#morphSiteIds);
+    const decoded = decodeMorphMeters(meters, this.#morphSiteIds);
+    return {
+      ...decoded,
+      editorMeta: this.#morphEditorMeta,
+    };
   }
 
   /** Called with { name, path, control, value, values } after each accepted change. */

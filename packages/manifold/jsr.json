@@ -94,6 +94,8 @@
       "patch-morph.d.ts",
       "voronoi-morph.js",
       "voronoi-morph.d.ts",
+      "morph-compiler.js",
+      "morph-compiler.d.ts",
       "primitives.js",
       "primitives.d.ts",
       "project-source.js",

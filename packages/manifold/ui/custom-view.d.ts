@@ -27,7 +27,25 @@ export interface CustomViewAPI {
   quality(): Record<string, unknown> | null;
   setQualityMode(mode: 'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | 3): Promise<unknown>;
   morph(): Record<string, unknown> | null;
-  moveMorphSite(index: number, x: number, y: number): Promise<unknown>;
+  morphEditorMeta(): unknown;
+  morphBankSlots(): readonly number[];
+  compileMorphBank(
+    spec: import('../device-browser.js').RtMorphBankSpec,
+    options?: {
+      readonly maxModRoutes?: number;
+      readonly slotOwners?: readonly (string | null)[];
+      readonly morphBankSlots?: readonly number[];
+    },
+  ): import('../morph-compiler.js').CompiledMorphBank;
+  setMorphBank(
+    spec: import('../device-browser.js').RtMorphBankSpec,
+    options?: {
+      readonly maxModRoutes?: number;
+      readonly slotOwners?: readonly (string | null)[];
+      readonly morphBankSlots?: readonly number[];
+    },
+  ): Promise<boolean>;
+  moveMorphSite(idOrIndex: string | number, x: number, y: number): Promise<unknown>;
   clearMorphBank(): Promise<unknown>;
   request(command: LiveRequest): Promise<unknown>;
   /** Resolve an embedded image or SVG to a URL in browser and native hosts. */
@@ -59,7 +77,13 @@ export function mountCustomView(
         mode: 'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | 3,
       ) => Promise<unknown>;
       morph?: () => Record<string, unknown> | null;
-      moveMorphSite?: (index: number, x: number, y: number) => Promise<unknown>;
+      morphEditorMeta?: () => unknown;
+      morphBankSlots?: () => readonly number[];
+      setMorphBank?: (
+        spec: import('../device-browser.js').RtMorphBankSpec,
+        options?: Record<string, unknown>,
+      ) => Promise<boolean>;
+      moveMorphSite?: (idOrIndex: string | number, x: number, y: number) => Promise<unknown>;
       clearMorphBank?: () => Promise<unknown>;
     },
   options?: {

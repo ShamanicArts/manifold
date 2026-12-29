@@ -332,6 +332,7 @@ const MAX_RESOURCE_NODES: usize = 64;
 const MAX_RESOURCE_META_FLOATS: usize = 256;
 /// 16 MiB = 4M f32 samples (covers 256-frame x 2048-sample wavetables or ~40s stereo PCM).
 const MAX_RESOURCE_DATA_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EDITOR_META_BYTES: usize = 512 * 1024;
 /// Maximum allowed project import payload size accepted over the editor protocol (16 MiB).
 const MAX_IMPORT_BYTES: usize = 16 * 1024 * 1024;
 /// Initial preallocation ceiling for chunked transfers so a declared length cannot trigger OOM.
@@ -563,12 +564,22 @@ pub struct NodeResourceUpload {
     pub kind: u32,
     pub meta: Vec<f32>,
     pub data: Vec<f32>,
+    /// Optional off-audio opaque editor metadata persisted alongside the resource
+    /// (for example `MorphBank` site IDs, names, colors, and patch identity). Never
+    /// sent to or touched by the real-time audio thread.
+    pub editor_meta: Option<Value>,
 }
 
 impl NodeResourceUpload {
     /// Compact little-endian binary encoding for VST3 `IConnectionPoint` transfer.
     pub fn encode_binary(&self) -> Vec<u8> {
-        let total = 4 * (5 + self.node_ids.len() + self.meta.len() + self.data.len());
+        let editor_meta_bytes = self
+            .editor_meta
+            .as_ref()
+            .and_then(|v| serde_json::to_vec(v).ok())
+            .filter(|b| b.len() <= MAX_EDITOR_META_BYTES);
+        let extra = editor_meta_bytes.as_ref().map_or(0, |b| 4 + b.len());
+        let total = 4 * (5 + self.node_ids.len() + self.meta.len() + self.data.len()) + extra;
         let mut out = Vec::with_capacity(total);
         out.extend_from_slice(&(self.node_ids.len() as u32).to_le_bytes());
         for &id in &self.node_ids {
@@ -583,6 +594,10 @@ impl NodeResourceUpload {
         out.extend_from_slice(&(self.data.len() as u32).to_le_bytes());
         for &v in &self.data {
             out.extend_from_slice(&v.to_le_bytes());
+        }
+        if let Some(meta_bytes) = editor_meta_bytes {
+            out.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&meta_bytes);
         }
         out
     }
@@ -632,15 +647,27 @@ impl NodeResourceUpload {
             }
             data.push(v);
         }
-        if cursor != bytes.len() {
-            return None;
-        }
+        let editor_meta = if cursor == bytes.len() {
+            None
+        } else {
+            let meta_json_len = read_u32(&mut cursor)? as usize;
+            if meta_json_len == 0 || meta_json_len > MAX_EDITOR_META_BYTES {
+                return None;
+            }
+            let slice = bytes.get(cursor..cursor + meta_json_len)?;
+            cursor += meta_json_len;
+            if cursor != bytes.len() {
+                return None;
+            }
+            Some(serde_json::from_slice(slice).ok()?)
+        };
         Some(Self {
             node_ids,
             slot,
             kind,
             meta,
             data,
+            editor_meta,
         })
     }
 }
@@ -707,7 +734,10 @@ pub enum EditorRequest {
         name: Option<String>,
     },
     /// A finished chunked custom-node resource upload, or why the transfer failed.
-    ResourceUpload(Result<NodeResourceUpload, &'static str>),
+    ResourceUpload {
+        request_id: Option<u64>,
+        result: Result<NodeResourceUpload, &'static str>,
+    },
     /// Generic `manifold-node-v1` `apply_command` broadcast to one or more nodes.
     NodeCommand {
         node_ids: Vec<u32>,
@@ -757,12 +787,15 @@ struct Assembly {
 }
 
 struct ResourceAssembly {
+    request_id: Option<u64>,
     node_ids: Vec<u32>,
     slot: u32,
     kind: u32,
     meta: Vec<f32>,
     expected: usize,
     bytes: Vec<u8>,
+    editor_meta_expected: usize,
+    editor_meta_bytes: Vec<u8>,
 }
 
 /// Decodes editor lines into requests. Holds the in-progress chunked import and
@@ -971,6 +1004,7 @@ impl EditorInbox {
             }
             "resource-start" => {
                 self.resource_assembly = None;
+                let request_id = message.get("requestId").and_then(Value::as_u64);
                 let parsed = (|| -> Option<ResourceAssembly> {
                     let slot = match message.get("slot") {
                         None | Some(Value::Null) => 0,
@@ -1017,22 +1051,35 @@ impl EditorInbox {
                     if size > MAX_RESOURCE_DATA_BYTES || !size.is_multiple_of(4) {
                         return None;
                     }
+                    let editor_meta_expected = match message.get("editorMetaSize") {
+                        None | Some(Value::Null) => 0,
+                        Some(v) => usize::try_from(v.as_u64()?).ok()?,
+                    };
+                    if editor_meta_expected > MAX_EDITOR_META_BYTES {
+                        return None;
+                    }
                     Some(ResourceAssembly {
+                        request_id,
                         node_ids,
                         slot,
                         kind: resource_kind,
                         meta,
                         expected: size,
                         bytes: Vec::with_capacity(size.min(INITIAL_ASSEMBLY_CAPACITY)),
+                        editor_meta_expected,
+                        editor_meta_bytes: Vec::with_capacity(
+                            editor_meta_expected.min(INITIAL_ASSEMBLY_CAPACITY),
+                        ),
                     })
                 })();
                 if let Some(assembly) = parsed {
                     self.resource_assembly = Some(assembly);
                     None
                 } else {
-                    Some(EditorRequest::ResourceUpload(Err(
-                        "invalid node resource description",
-                    )))
+                    Some(EditorRequest::ResourceUpload {
+                        request_id,
+                        result: Err("invalid node resource description"),
+                    })
                 }
             }
             "resource-chunk" => {
@@ -1049,34 +1096,88 @@ impl EditorInbox {
                     }
                     Some(_) => "node resource transfer exceeded its size",
                 };
+                let request_id = current.request_id;
                 self.resource_assembly = None;
-                Some(EditorRequest::ResourceUpload(Err(failure)))
+                Some(EditorRequest::ResourceUpload {
+                    request_id,
+                    result: Err(failure),
+                })
+            }
+            "resource-meta-chunk" => {
+                let current = self.resource_assembly.as_mut()?;
+                let decoded = message["data"]
+                    .as_str()
+                    .filter(|chunk| chunk.len() <= MAX_CHUNK)
+                    .and_then(|chunk| base64::engine::general_purpose::STANDARD.decode(chunk).ok());
+                let failure = match decoded {
+                    None => "invalid node resource editor metadata transfer",
+                    Some(bytes)
+                        if current.editor_meta_bytes.len() + bytes.len()
+                            <= current.editor_meta_expected =>
+                    {
+                        current.editor_meta_bytes.extend_from_slice(&bytes);
+                        return None;
+                    }
+                    Some(_) => "node resource editor metadata exceeded its size",
+                };
+                let request_id = current.request_id;
+                self.resource_assembly = None;
+                Some(EditorRequest::ResourceUpload {
+                    request_id,
+                    result: Err(failure),
+                })
             }
             "resource-end" => {
                 let current = self.resource_assembly.take()?;
+                let request_id = current.request_id;
                 if current.bytes.len() != current.expected || !current.bytes.len().is_multiple_of(4)
                 {
-                    return Some(EditorRequest::ResourceUpload(Err(
-                        "node resource transfer incomplete",
-                    )));
+                    return Some(EditorRequest::ResourceUpload {
+                        request_id,
+                        result: Err("node resource transfer incomplete"),
+                    });
+                }
+                if current.editor_meta_bytes.len() != current.editor_meta_expected {
+                    return Some(EditorRequest::ResourceUpload {
+                        request_id,
+                        result: Err("node resource editor metadata incomplete"),
+                    });
                 }
                 let mut data = Vec::with_capacity(current.bytes.len() / 4);
                 for &chunk in current.bytes.as_chunks::<4>().0 {
                     let v = f32::from_le_bytes(chunk);
                     if !v.is_finite() {
-                        return Some(EditorRequest::ResourceUpload(Err(
-                            "node resource contains non-finite values",
-                        )));
+                        return Some(EditorRequest::ResourceUpload {
+                            request_id,
+                            result: Err("node resource contains non-finite values"),
+                        });
                     }
                     data.push(v);
                 }
-                Some(EditorRequest::ResourceUpload(Ok(NodeResourceUpload {
-                    node_ids: current.node_ids,
-                    slot: current.slot,
-                    kind: current.kind,
-                    meta: current.meta,
-                    data,
-                })))
+                let editor_meta = if current.editor_meta_expected > 0 {
+                    match serde_json::from_slice::<Value>(&current.editor_meta_bytes) {
+                        Ok(val) => Some(val),
+                        Err(_) => {
+                            return Some(EditorRequest::ResourceUpload {
+                                request_id,
+                                result: Err("invalid node resource editor metadata JSON"),
+                            });
+                        }
+                    }
+                } else {
+                    None
+                };
+                Some(EditorRequest::ResourceUpload {
+                    request_id,
+                    result: Ok(NodeResourceUpload {
+                        node_ids: current.node_ids,
+                        slot: current.slot,
+                        kind: current.kind,
+                        meta: current.meta,
+                        data,
+                        editor_meta,
+                    }),
+                })
             }
             "node-command" => {
                 let op = message["op"].as_u64().and_then(|v| u32::try_from(v).ok())?;
@@ -1821,6 +1922,19 @@ impl EditorLink {
         self.command(&json!({"kind": "capture-result", "ok": ok, "message": message}).to_string());
     }
 
+    pub fn resource_result(&self, request_id: Option<u64>, ok: bool, error: Option<&str>) {
+        let mut msg = serde_json::Map::new();
+        msg.insert("kind".into(), json!("resource-result"));
+        msg.insert("ok".into(), json!(ok));
+        if let Some(id) = request_id {
+            msg.insert("requestId".into(), json!(id));
+        }
+        if let Some(err) = error {
+            msg.insert("error".into(), json!(err));
+        }
+        self.command(&Value::Object(msg).to_string());
+    }
+
     pub fn network_status(&self, status: &NetworkStatus) -> bool {
         self.command(&json!({"kind": "network-status", "network": status.to_json()}).to_string())
     }
@@ -2250,15 +2364,22 @@ mod tests {
         for f in &floats {
             raw.extend_from_slice(&f.to_le_bytes());
         }
+        let editor_meta = json!({
+            "fieldName": "Neon Canopy",
+            "siteIds": ["site-a", "site-b"],
+        });
+        let editor_meta_bytes = serde_json::to_vec(&editor_meta).unwrap();
         assert!(
             inbox
                 .decode(&line(json!({
                     "kind": "resource-start",
+                    "requestId": 42,
                     "nodeIds": [4, 5],
                     "slot": 1,
                     "resourceKind": 1,
                     "meta": [1.0, 1500.0],
-                    "size": raw.len()
+                    "size": raw.len(),
+                    "editorMetaSize": editor_meta_bytes.len()
                 })))
                 .is_none()
         );
@@ -2268,18 +2389,31 @@ mod tests {
             assert!(msg.len() <= MAX_LINE);
             assert!(inbox.decode(&msg).is_none());
         }
+        for chunk in editor_meta_bytes.chunks(2048) {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(chunk);
+            let msg = line(json!({"kind": "resource-meta-chunk", "data": b64}));
+            assert!(msg.len() <= MAX_LINE);
+            assert!(inbox.decode(&msg).is_none());
+        }
         let finished = inbox.decode(&line(json!({"kind": "resource-end"})));
         assert_eq!(
             finished,
-            Some(EditorRequest::ResourceUpload(Ok(NodeResourceUpload {
-                node_ids: vec![4, 5],
-                slot: 1,
-                kind: 1,
-                meta: vec![1.0, 1500.0],
-                data: floats.clone(),
-            })))
+            Some(EditorRequest::ResourceUpload {
+                request_id: Some(42),
+                result: Ok(NodeResourceUpload {
+                    node_ids: vec![4, 5],
+                    slot: 1,
+                    kind: 1,
+                    meta: vec![1.0, 1500.0],
+                    data: floats.clone(),
+                    editor_meta: Some(editor_meta),
+                }),
+            })
         );
-        if let Some(EditorRequest::ResourceUpload(Ok(upload))) = finished {
+        if let Some(EditorRequest::ResourceUpload {
+            result: Ok(upload), ..
+        }) = finished
+        {
             let encoded = upload.encode_binary();
             assert_eq!(NodeResourceUpload::decode_binary(&encoded), Some(upload));
         }
@@ -2308,9 +2442,10 @@ mod tests {
         );
         assert_eq!(
             inbox.decode(&line(json!({"kind": "resource-end"}))),
-            Some(EditorRequest::ResourceUpload(Err(
-                "node resource contains non-finite values"
-            )))
+            Some(EditorRequest::ResourceUpload {
+                request_id: None,
+                result: Err("node resource contains non-finite values"),
+            })
         );
 
         // 4. Generic node command.

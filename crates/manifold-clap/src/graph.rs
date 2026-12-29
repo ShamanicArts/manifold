@@ -341,6 +341,10 @@ impl Instance {
         ok
     }
 
+    pub(super) fn clear_persisted_morph_bank(&self) -> bool {
+        self.core.clear_persisted_morph_bank()
+    }
+
     pub(super) fn finish_capture(&self, instrument: u32, label: &str) -> Option<bool> {
         self.core.finish_capture(
             instrument,
@@ -353,8 +357,10 @@ impl Instance {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub(super) fn presentation(&self) -> Option<serde_json::Value> {
         let _control = self.control.lock().ok()?;
-        let published: serde_json::Value =
-            serde_json::from_slice(&self.core.published_state_bytes()?).ok()?;
+        let published_bytes = self.core.published_state_bytes()?;
+        let published: serde_json::Value = serde_json::from_slice(&published_bytes).ok()?;
+        let (morph_editor_meta, morph_bank_slots) =
+            GraphHost::<()>::morph_editor_state_from_bytes(&published_bytes);
         let view = self.presentation.lock().ok()?;
         let mut document = view.clone();
         document["connections"] = published["signal"]["connections"].clone();
@@ -366,6 +372,12 @@ impl Instance {
         }
         if let Some(instances) = published.get("instances") {
             document["instances"] = instances.clone();
+        }
+        document["morphBankSlots"] = serde_json::json!(morph_bank_slots);
+        if let Some(meta) = morph_editor_meta {
+            document["morphEditorMeta"] = meta;
+        } else if let Some(obj) = document.as_object_mut() {
+            obj.remove("morphEditorMeta");
         }
         let values = self.values.lock().ok()?.read_all();
         for control in document["controls"].as_array_mut()? {

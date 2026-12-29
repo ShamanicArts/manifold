@@ -335,6 +335,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         ));
                     }
                 }
+                Some("resource-result") => {
+                    let _ = webview
+                        .evaluate_script(&format!("window.manifoldResourceResult?.({command});"));
+                }
                 Some("show") => {
                     let _ = webview.set_visible(true);
                 }

@@ -186,6 +186,7 @@ impl NativeProject {
                 "resource_pool",
                 "modulation",
                 "morphSites",
+                "morphEditorMeta",
             ],
         )?;
         let morph_sites = match doc.get("morphSites") {

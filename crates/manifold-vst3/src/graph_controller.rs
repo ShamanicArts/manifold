@@ -971,6 +971,22 @@ impl GraphShared {
         if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
             return Err("processor rejected node resource");
         }
+        if upload.slot == 0
+            && upload.kind == manifold_core::resource::MORPH_BANK
+            && upload.node_ids.len() == 1
+            && upload.node_ids[0] == 0
+            && let Ok(mut pres) = self.presentation.lock()
+        {
+            let slots =
+                manifold_core::morph::extract_morph_bank_route_slots(&upload.meta, &upload.data)
+                    .unwrap_or_default();
+            pres["morphBankSlots"] = serde_json::json!(slots);
+            if let Some(meta) = &upload.editor_meta {
+                pres["morphEditorMeta"] = meta.clone();
+            } else if let Some(obj) = pres.as_object_mut() {
+                obj.remove("morphEditorMeta");
+            }
+        }
         self.version.fetch_add(1, Ordering::Release);
         Ok(())
     }
@@ -1006,6 +1022,16 @@ impl GraphShared {
         }
         if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
             return Err("processor rejected node command");
+        }
+        if op == manifold_core::graph_cmd::MORPH_CLEAR
+            && node_ids.contains(&0)
+            && let Ok(mut pres) = self.presentation.lock()
+        {
+            pres["morphBankSlots"] = serde_json::json!([]);
+            if let Some(obj) = pres.as_object_mut() {
+                obj.remove("morphEditorMeta");
+            }
+            self.version.fetch_add(1, Ordering::Release);
         }
         Ok(())
     }
@@ -1050,7 +1076,15 @@ fn presentation(bytes: &[u8], project: &NativeProject) -> Option<serde_json::Val
     let nodes: Vec<_> = document["signal"]["nodes"]
         .as_array()?
         .iter()
-        .map(|node| serde_json::json!({"id": node["id"], "type": node["type"]}))
+        .map(|node| {
+            let mut obj = serde_json::json!({"id": node["id"], "type": node["type"]});
+            if let Some(cfg) = node.get("configuration")
+                && !cfg.is_null()
+            {
+                obj["configuration"] = cfg.clone();
+            }
+            obj
+        })
         .collect();
     let descriptors = slot_descriptors(project);
     let controls: Vec<_> = descriptors
@@ -1068,11 +1102,17 @@ fn presentation(bytes: &[u8], project: &NativeProject) -> Option<serde_json::Val
             })
         })
         .collect();
-    let mut pres = serde_json::json!({"schemaVersion":1,"id":"manifold.graph","hostSlotCount":if crate::product::exported() { None } else { Some(manifold_native::parameters::STUDIO_HOST_SLOT_COUNT) },"nodes":nodes,"controls":controls,"captureGesture":true,
+    let (morph_editor_meta, morph_bank_slots) =
+        manifold_plugin_host::GraphHost::<()>::morph_editor_state_from_bytes(bytes);
+    let mut pres = serde_json::json!({"schemaVersion":1,"id":"manifold.graph","hostSlotCount":if crate::product::exported() { None } else { Some(manifold_native::parameters::STUDIO_HOST_SLOT_COUNT) },"nodes":nodes,"controls":controls,"captureGesture":true,"resourceAck":true,
         "liveRoutes":project.supports_live_routes(),
         "connections":document["signal"]["connections"],
         "captureSources":document["signal"]["captureSources"],
-        "selectedCaptureNodeId":document["signal"]["selectedCaptureNodeId"]});
+        "selectedCaptureNodeId":document["signal"]["selectedCaptureNodeId"],
+        "morphBankSlots": morph_bank_slots});
+    if let Some(meta) = morph_editor_meta {
+        pres["morphEditorMeta"] = meta;
+    }
     if let Some(modulation) = document.get("modulation") {
         pres["modulation"] = modulation.clone();
     }

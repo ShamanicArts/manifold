@@ -1,6 +1,11 @@
 // @ts-self-types="./custom-view.d.ts"
 import { presentationControls } from './presentation-controls.js';
 import { evaluateSource, projectFileDataUrl, validateWebView } from '../presentation.js';
+import {
+  compileMorphBank,
+  createMorphCompileContextFromSnapshot,
+  resolveMorphSiteIndex,
+} from '../morph-compiler.js';
 
 function isCompatibleDependency(name, available, requested) {
   if (!available) return false;
@@ -96,6 +101,60 @@ export async function mountCustomView(
     if (typeof runtime.setQualityMode === 'function') return runtime.setQualityMode(mode);
     return request({ operation: 'quality.setMode', mode, origin: 'custom-view' });
   };
+  const morphEditorMeta = () =>
+    typeof runtime.morphEditorMeta === 'function'
+      ? runtime.morphEditorMeta()
+      : (runtime.snapshot?.()?.morphEditorMeta ?? null);
+  const morphBankSlots = () =>
+    typeof runtime.morphBankSlots === 'function'
+      ? runtime.morphBankSlots()
+      : (runtime.snapshot?.()?.morphBankSlots ?? []);
+  const compileMorphBankForView = (spec, compileOptions = {}) => {
+    const snap = runtime.snapshot?.() ?? {};
+    const ctx = createMorphCompileContextFromSnapshot(snap, {
+      morphBankSlots: morphBankSlots(),
+      ...compileOptions,
+    });
+    return compileMorphBank(spec, ctx);
+  };
+  const setMorphBankForView = async (spec, compileOptions = {}) => {
+    if (typeof runtime.setMorphBank === 'function') {
+      return runtime.setMorphBank(spec, compileOptions);
+    }
+    const compiled = compileMorphBankForView(spec, compileOptions);
+    const result = await request({
+      operation: 'resource.upload',
+      nodeIds: [0],
+      slot: 0,
+      kind: 13,
+      meta: compiled.meta,
+      data: compiled.data,
+      editorMeta: compiled.editorMeta,
+      origin: 'custom-view',
+    });
+    if (result === false) return false;
+    if (compiled.retiredSlots.length > 0) {
+      await request({
+        operation: 'modulation.removeRoute',
+        slots: compiled.retiredSlots,
+        origin: 'custom-view',
+      });
+    }
+    return true;
+  };
+  const moveMorphSite = (idOrIndex, x, y) => {
+    const index = resolveMorphSiteIndex(idOrIndex, morphEditorMeta() ?? runtime.morph?.());
+    if (index < 0) return Promise.resolve(false);
+    return typeof runtime.moveMorphSite === 'function'
+      ? runtime.moveMorphSite(index, x, y)
+      : request({
+          operation: 'node.command',
+          nodeIds: [0],
+          op: 11,
+          args: [index, x, y],
+          origin: 'custom-view',
+        });
+  };
   const api = Object.freeze({
     snapshot: () => runtime.snapshot(),
     analysis,
@@ -115,16 +174,11 @@ export async function mountCustomView(
     quality,
     setQualityMode,
     morph: () => runtime.morph?.() ?? runtime.snapshot?.()?.morph ?? null,
-    moveMorphSite: (index, x, y) =>
-      typeof runtime.moveMorphSite === 'function'
-        ? runtime.moveMorphSite(index, x, y)
-        : request({
-            operation: 'node.command',
-            nodeIds: [0],
-            op: 11,
-            args: [index, x, y],
-            origin: 'custom-view',
-          }),
+    morphEditorMeta,
+    morphBankSlots,
+    compileMorphBank: compileMorphBankForView,
+    setMorphBank: setMorphBankForView,
+    moveMorphSite,
     clearMorphBank: () =>
       typeof runtime.clearMorphBank === 'function'
         ? runtime.clearMorphBank()
