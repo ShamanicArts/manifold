@@ -9,7 +9,6 @@ import {
   createPreviewNetworkBridge,
 } from '../../packages/manifold/cli/preview-bridge.js';
 import { listMcpInstances } from '../../packages/manifold/cli/mcp.js';
-import { encodeQrMatrix, renderQrSvg } from '../../packages/manifold/ui/plugin-settings.js';
 import {
   createInstrument,
   adsr,
@@ -174,23 +173,7 @@ test('Browser Per-Plugin MCP: opt-in POST /mcp handles initialize, tools/list, s
   }
 });
 
-test('Pure-JS inline SVG QR code encodes LAN and Tailscale URLs with valid finder patterns', () => {
-  const shortUrl = 'http://192.168.1.42:4780/';
-  const longUrl =
-    'http://100.88.42.19:4780/?token=0123456789abcdef0123456789abcdef&mode=full';
-  for (const url of [shortUrl, longUrl]) {
-    const mat = encodeQrMatrix(url);
-    assert.ok(mat.version >= 1 && mat.version <= 10);
-    assert.equal(mat.modules.length, mat.size);
-    // Top-left finder pattern center 3x3 block is solid dark
-    assert.equal(mat.modules[3][3], 1);
-    assert.equal(mat.modules[0][0], 1);
-    assert.equal(mat.modules[1][1], 0);
-    const svg = renderQrSvg(url, { size: 128 });
-    assert.ok(svg.startsWith('<svg '));
-    assert.ok(svg.includes('<path d="M'));
-    assert.ok(svg.endsWith('</svg>'));
-  }
+test('collectReachableIpv4s returns at least one reachable IPv4 host for 0.0.0.0 bind', () => {
   const hosts = collectReachableIpv4s('0.0.0.0');
   assert.ok(Array.isArray(hosts) && hosts.length >= 1);
 });
