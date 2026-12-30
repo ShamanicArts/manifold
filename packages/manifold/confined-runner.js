@@ -78,6 +78,39 @@ function failure(error, logs = []) {
   return { ok: false, valid: false, error: cleanError(error), logs };
 }
 
+function cleanDetails(value, depth = 0, seen = new Set()) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
+  if (value === undefined || depth >= 6) return undefined;
+  if (typeof value !== 'object') return undefined;
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const out = [];
+      const limit = Math.min(value.length, 128);
+      for (let i = 0; i < limit; i++) {
+        const item = cleanDetails(value[i], depth + 1, seen);
+        if (item !== undefined) out.push(item);
+      }
+      return out;
+    }
+    const out = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(value)) {
+      if (count >= 64) break;
+      const cleaned = cleanDetails(v, depth + 1, seen);
+      if (cleaned !== undefined) {
+        out[k] = cleaned;
+        count++;
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 function cleanError(error) {
   const clean = {
     kind: String(error?.kind ?? error?.name ?? 'Error'),
@@ -88,6 +121,12 @@ function cleanError(error) {
   if (Array.isArray(error?.suggestions) && error.suggestions.length) {
     clean.suggestions = error.suggestions.map(String);
   }
+  if (error?.details && typeof error.details === 'object' && !Array.isArray(error.details)) {
+    const details = cleanDetails(error.details);
+    if (details && Object.keys(details).length > 0) {
+      clean.details = details;
+    }
+  }
   return clean;
 }
 
@@ -96,20 +135,134 @@ function cleanError(error) {
 // is inside the bundled library. So the author's code starts AUTHOR_LINE_OFFSET lines down,
 // below the line count of any library cell: a frame past that line is the author's, at
 // line - AUTHOR_LINE_OFFSET, and the columns are the author's own.
-const AUTHOR_PREFIX = 'return __manifoldRun(async (__manifoldExports) => {';
+const AUTHOR_PREFIX = 'return __manifoldRun(async (__manifoldExports) => {"use strict";';
 const AUTHOR_SUFFIX = '\n});';
-// Runs inside the VM after the bundle: calls the author function, lowers the Device and
-// reports Manifold's own error details (GraphContractError code and suggestions) to the host,
-// since PsychoScript's diagnostic keeps only the error's name, message and stack.
+// Runs inside the VM after the bundle: locks built-in intrinsics and Manifold's data tables
+// so warm sessions can be safely reused across untrusted author scripts, then exposes
+// __manifoldRun which lowers the Device and forwards full structured GraphContractError
+// details back to the host.
 const FINISH_CELL = `
+function __manifoldSanitize(value, depth, seen) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
+  if (value === undefined || depth >= 6 || typeof value !== 'object') return undefined;
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const out = [];
+      const limit = Math.min(value.length, 128);
+      for (let i = 0; i < limit; i++) {
+        const item = __manifoldSanitize(value[i], depth + 1, seen);
+        if (item !== undefined) out.push(item);
+      }
+      return out;
+    }
+    const out = {};
+    let count = 0;
+    for (const key of Object.keys(value)) {
+      if (count >= 64) break;
+      const cleaned = __manifoldSanitize(value[key], depth + 1, seen);
+      if (cleaned !== undefined) {
+        out[key] = cleaned;
+        count++;
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+function __manifoldCustomCount() {
+  try {
+    return typeof Manifold.listCustomNodes === 'function' ? Manifold.listCustomNodes().length : 0;
+  } catch {
+    return 0;
+  }
+}
+const __manifoldPrototypes = [
+  Object.prototype, Array.prototype, Function.prototype,
+  String.prototype, Number.prototype, Boolean.prototype,
+  Map.prototype, Set.prototype, WeakMap.prototype, WeakSet.prototype,
+  RegExp.prototype, Date.prototype, Promise.prototype,
+  Error.prototype, TypeError.prototype, RangeError.prototype, SyntaxError.prototype,
+  ArrayBuffer.prototype, Uint8Array.prototype, Int16Array.prototype,
+  Int32Array.prototype, Float32Array.prototype, Float64Array.prototype,
+];
+const __manifoldIntrinsicSnapshots = [];
+(function __manifoldLockEnvironment() {
+  const visited = new Set();
+  const deepFreeze = (obj) => {
+    if (!obj || typeof obj !== 'object' || visited.has(obj)) return;
+    if (obj instanceof Map || obj instanceof Set || obj instanceof WeakMap || obj instanceof WeakSet) return;
+    if (ArrayBuffer.isView(obj) || obj instanceof ArrayBuffer) return;
+    visited.add(obj);
+    try { Object.freeze(obj); } catch {}
+    for (const key of Object.keys(obj)) {
+      const val = obj[key];
+      if (val && typeof val === 'object') deepFreeze(val);
+    }
+  };
+  deepFreeze(Manifold);
+  const frozenContainers = [
+    Object, Array, Function, String, Number, Boolean,
+    Math, JSON, Map, Set, WeakMap, WeakSet, RegExp, Date, Promise,
+    Error, TypeError, RangeError, SyntaxError,
+    ArrayBuffer, Uint8Array, Int16Array, Int32Array, Float32Array, Float64Array,
+  ];
+  for (const target of frozenContainers) {
+    if (target) try { Object.freeze(target); } catch {}
+  }
+  for (let i = 0; i < __manifoldPrototypes.length; i++) {
+    const proto = __manifoldPrototypes[i];
+    if (!proto) continue;
+    try { Object.preventExtensions(proto); } catch {}
+    let names = [];
+    try { names = Object.getOwnPropertyNames(proto); } catch { continue; }
+    const snap = [];
+    for (const name of names) {
+      try {
+        const desc = Object.getOwnPropertyDescriptor(proto, name);
+        if (desc && 'value' in desc) snap.push([name, desc.value]);
+      } catch {}
+    }
+    __manifoldIntrinsicSnapshots.push([i, names.length, snap]);
+  }
+})();
+function __manifoldCheckIntegrity() {
+  if (__manifoldCustomCount() > 0) return false;
+  for (let i = 0; i < __manifoldIntrinsicSnapshots.length; i++) {
+    const entry = __manifoldIntrinsicSnapshots[i];
+    const proto = __manifoldPrototypes[entry[0]];
+    try {
+      if (Object.getOwnPropertyNames(proto).length !== entry[1]) return false;
+    } catch {
+      return false;
+    }
+    const snap = entry[2];
+    for (let j = 0; j < snap.length; j++) {
+      try {
+        const desc = Object.getOwnPropertyDescriptor(proto, snap[j][0]);
+        if (!desc || !('value' in desc) || !Object.is(desc.value, snap[j][1])) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 function __manifoldDescribe(error) {
-  const suggestions = error && error.details && Array.isArray(error.details.suggestions)
-    ? error.details.suggestions.map(String)
+  const rawDetails = error && error.details && typeof error.details === 'object' ? error.details : null;
+  const suggestions = rawDetails && Array.isArray(rawDetails.suggestions)
+    ? rawDetails.suggestions.map(String)
     : [];
+  const details = rawDetails ? __manifoldSanitize(rawDetails, 0, new Set()) : null;
   return {
     name: error && error.name ? String(error.name) : 'Error',
     code: error && error.code ? String(error.code) : null,
     suggestions,
+    details: details && Object.keys(details).length ? details : null,
+    integrityOk: __manifoldCheckIntegrity(),
   };
 }
 async function __manifoldRun(author) {
@@ -121,7 +274,7 @@ async function __manifoldRun(author) {
     throw error;
   }
   if (!Manifold.isDevice(device)) {
-    __manifoldReport({ name: 'NoDevice', code: null, suggestions: [] });
+    __manifoldReport({ name: 'NoDevice', code: null, suggestions: [], details: null, integrityOk: __manifoldCheckIntegrity() });
     throw new TypeError(
       'A confined Device script must \`export default\` (or \`return\`) a Device made with createDevice, createEffect or createInstrument',
     );
@@ -137,6 +290,7 @@ async function __manifoldRun(author) {
       warnings: validation.warnings || [],
       valid: validation.valid !== false,
       error: validation.error || null,
+      integrityOk: __manifoldCheckIntegrity(),
     };
   } catch (error) {
     __manifoldReport(__manifoldDescribe(error));
@@ -168,12 +322,13 @@ function locateInAuthor(error) {
   return located;
 }
 
-async function startDeviceSession(ps, options, report) {
+async function startDeviceSession(ps, options) {
+  let activeReporter = null;
   const runtime = ps.Runtime.make({
     limits: runtimeLimits(options),
     globals: () => ({
       __manifoldReport: ps.Host.fn(([details]) => {
-        report(details);
+        if (activeReporter) activeReporter(details);
         return true;
       }),
     }),
@@ -191,14 +346,205 @@ async function startDeviceSession(ps, options, report) {
       };
     }
   }
-  return { session };
+  const baselineBindingCount = session.bindings().length;
+  return {
+    session,
+    baselineBindingCount,
+    setReporter(fn) {
+      activeReporter = fn;
+    },
+  };
+}
+
+async function evaluateDeviceInSession(started, preparedCode, options) {
+  const { typescript = true } = options;
+  let reported = null;
+  started.setReporter((details) => {
+    reported = details;
+  });
+  let dirty = false;
+  try {
+    const cell = AUTHOR_PREFIX + '\n'.repeat(AUTHOR_LINE_OFFSET) + preparedCode + AUTHOR_SUFFIX;
+    const result = await withDeadline(options, (signal) =>
+      started.session.eval(cell, { typescript, signal }),
+    );
+    const logs = result.logs ?? [];
+    if (!result.ok) {
+      if (result.error?.kind === 'TimeoutExceeded' || reported?.integrityOk !== true) {
+        dirty = true;
+      }
+      const error = locateInAuthor(result.error);
+      if (reported?.code) error.code = reported.code;
+      if (reported?.suggestions?.length) error.suggestions = reported.suggestions;
+      if (reported?.details) error.details = reported.details;
+      if (reported?.name && error.kind === 'ExecutionFailure') error.kind = reported.name;
+      return { outcome: failure(error, logs), dirty };
+    }
+    const value = result.value;
+    if (value?.integrityOk !== true) {
+      dirty = true;
+    }
+    if (!value.valid) {
+      return {
+        outcome: failure({ kind: 'InvalidDevice', message: String(value.error) }, logs),
+        dirty,
+      };
+    }
+    return {
+      outcome: {
+        ok: true,
+        valid: true,
+        identity: value.identity,
+        project: value.project,
+        view: value.view,
+        presets: value.presets,
+        warnings: value.warnings,
+        logs,
+      },
+      dirty,
+    };
+  } catch (error) {
+    dirty = true;
+    return {
+      outcome: failure({ kind: error?.name ?? 'Error', message: error?.message ?? String(error) }),
+      dirty,
+    };
+  } finally {
+    started.setReporter(null);
+    if (!dirty) {
+      try {
+        if (started.session.bindings().length !== started.baselineBindingCount) {
+          dirty = true;
+        }
+      } catch {
+        dirty = true;
+      }
+    }
+  }
+}
+
+/**
+ * Create a warm, reusable confined Device runner backed by one pre-loaded, intrinsic-frozen
+ * PsychoScript session. Sequential runs skip reloading `CONFINED_BUNDLE_CELLS` (~10ms vs ~600ms),
+ * and any timeout, abort, custom-node mutation, or binding drift automatically recycles the VM.
+ */
+export function createConfinedDeviceRunner(baseOptions = {}) {
+  let warm = null;
+  let disposed = false;
+  let busy = Promise.resolve();
+
+  const serialize = (task) => {
+    const run = busy.then(task, task);
+    busy = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  };
+
+  const ensureWarm = async (ps, options) => {
+    if (warm) return warm;
+    const started = await startDeviceSession(ps, options);
+    if (started.error) return started;
+    warm = started;
+    return warm;
+  };
+
+  return {
+    async warmup() {
+      return serialize(async () => {
+        if (disposed) throw new Error('Confined device runner has been disposed');
+        const ps = await loadPsychoscript();
+        const started = await ensureWarm(ps, baseOptions);
+        if (started.error) return failure(started.error);
+        return { ok: true };
+      });
+    },
+    async run(source, runOptions = {}) {
+      const options = {
+        ...baseOptions,
+        ...runOptions,
+        limits:
+          baseOptions.limits || runOptions.limits
+            ? { ...(baseOptions.limits ?? {}), ...(runOptions.limits ?? {}) }
+            : undefined,
+      };
+      const { typescript = true } = options;
+      let ps;
+      try {
+        ps = await loadPsychoscript();
+      } catch (error) {
+        return failure({ kind: 'MissingDependency', message: error.message });
+      }
+      const prepared = prepareAuthorSource(source, { parseProgram: ps.parseProgram, typescript });
+      if (!prepared.ok) return failure(prepared.error);
+
+      return serialize(async () => {
+        if (disposed) {
+          return failure({
+            kind: 'RunnerDisposed',
+            message: 'Confined device runner has been disposed',
+          });
+        }
+        const started = await ensureWarm(ps, options);
+        if (started.error) return failure(started.error);
+        const { outcome, dirty } = await evaluateDeviceInSession(started, prepared.code, options);
+        if (dirty) warm = null;
+        return outcome;
+      });
+    },
+    reset() {
+      warm = null;
+    },
+    dispose() {
+      disposed = true;
+      warm = null;
+    },
+  };
+}
+
+const MAX_WARM_RUNNERS = 4;
+const warmRunnersByLimits = new Map();
+
+function limitsCacheKey(options) {
+  const lim = runtimeLimits(options);
+  return JSON.stringify(
+    Object.keys(lim)
+      .sort()
+      .map((k) => [k, lim[k]]),
+  );
+}
+
+function getSharedWarmRunner(options) {
+  const key = limitsCacheKey(options);
+  let runner = warmRunnersByLimits.get(key);
+  if (runner) {
+    warmRunnersByLimits.delete(key);
+    warmRunnersByLimits.set(key, runner);
+    return runner;
+  }
+  runner = createConfinedDeviceRunner({ limits: options.limits });
+  warmRunnersByLimits.set(key, runner);
+  while (warmRunnersByLimits.size > MAX_WARM_RUNNERS) {
+    const oldestKey = warmRunnersByLimits.keys().next().value;
+    warmRunnersByLimits.get(oldestKey)?.dispose();
+    warmRunnersByLimits.delete(oldestKey);
+  }
+  return runner;
 }
 
 /**
  * Run untrusted Device source (verbatim `.js`, or erasable `.ts` when `typescript` is true)
  * inside PsychoScript and lower it to project JSON. Never throws.
+ *
+ * Reuses a warm intrinsic-frozen PsychoScript session by default (`reuseSession: true`);
+ * pass `reuseSession: false` for a guaranteed cold single-use VM.
  */
 export async function runConfinedDevice(source, options = {}) {
+  if (options.reuseSession !== false) {
+    const runner = getSharedWarmRunner(options);
+    return runner.run(source, options);
+  }
   const { typescript = true } = options;
   let ps;
   try {
@@ -210,39 +556,11 @@ export async function runConfinedDevice(source, options = {}) {
   const prepared = prepareAuthorSource(source, { parseProgram: ps.parseProgram, typescript });
   if (!prepared.ok) return failure(prepared.error);
 
-  let reported = null;
   try {
-    const started = await startDeviceSession(ps, options, (details) => {
-      reported = details;
-    });
+    const started = await startDeviceSession(ps, options);
     if (started.error) return failure(started.error);
-
-    const cell = AUTHOR_PREFIX + '\n'.repeat(AUTHOR_LINE_OFFSET) + prepared.code + AUTHOR_SUFFIX;
-    const result = await withDeadline(options, (signal) =>
-      started.session.eval(cell, { typescript, signal }),
-    );
-    const logs = result.logs ?? [];
-    if (!result.ok) {
-      const error = locateInAuthor(result.error);
-      if (reported?.code) error.code = reported.code;
-      if (reported?.suggestions?.length) error.suggestions = reported.suggestions;
-      if (reported?.name && error.kind === 'ExecutionFailure') error.kind = reported.name;
-      return failure(error, logs);
-    }
-    const value = result.value;
-    if (!value.valid) {
-      return failure({ kind: 'InvalidDevice', message: String(value.error) }, logs);
-    }
-    return {
-      ok: true,
-      valid: true,
-      identity: value.identity,
-      project: value.project,
-      view: value.view,
-      presets: value.presets,
-      warnings: value.warnings,
-      logs,
-    };
+    const { outcome } = await evaluateDeviceInSession(started, prepared.code, options);
+    return outcome;
   } catch (error) {
     // AbortError from `signal`, or a PsychoScript defect: still a structured result.
     return failure({ kind: error?.name ?? 'Error', message: error?.message ?? String(error) });

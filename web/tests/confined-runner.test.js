@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { renderDevice } from '@shamanicarts/manifold/headless';
 import {
   createConfinedControllerSession,
+  createConfinedDeviceRunner,
   restoreConfinedControllerSession,
   runConfinedDevice,
 } from '@shamanicarts/manifold/confined';
@@ -153,7 +154,10 @@ test('sandbox probes fail cleanly with structured diagnostics instead of escapin
     proxy: ['new Proxy({}, {})', 'ReferenceError'],
     window: ['window.document.cookie', 'ReferenceError'],
     timers: ['setTimeout(() => {}, 1)', 'ReferenceError'],
-    fs: ["import { readFileSync } from 'node:fs';\nexport default readFileSync('/etc/passwd');", 'UnsupportedImport'],
+    fs: [
+      "import { readFileSync } from 'node:fs';\nexport default readFileSync('/etc/passwd');",
+      'UnsupportedImport',
+    ],
   };
   for (const [name, [source, kind]] of Object.entries(probes)) {
     const result = await runConfinedDevice(source);
@@ -170,7 +174,9 @@ test('sandbox probes fail cleanly with structured diagnostics instead of escapin
   assert.equal(loop.error.kind, 'TimeoutExceeded');
   assert.ok(performance.now() - started < 5000, 'an infinite loop is cut off');
 
-  const syntax = await runConfinedDevice('const fx = createEffect({ id: "x" };\nexport default fx;');
+  const syntax = await runConfinedDevice(
+    'const fx = createEffect({ id: "x" };\nexport default fx;',
+  );
   assert.equal(syntax.ok, false);
   assert.match(syntax.error.kind, /ParseError|SyntaxError/);
   assert.deepEqual(syntax.error.location, { line: 1, column: 36 });
@@ -181,13 +187,117 @@ test('sandbox probes fail cleanly with structured diagnostics instead of escapin
   assert.equal(notDevice.error.kind, 'NoDevice');
 });
 
-test('a misspelled parameter returns Manifold suggestions at the author line', async () => {
+test('a misspelled parameter returns Manifold suggestions and structured details at the author line', async () => {
   const result = await runConfinedDevice(POLY_TS.replace('cutoff: tone.cutoff', 'cutof: 1200'));
   assert.equal(result.ok, false);
   assert.equal(result.error.kind, 'GraphContractError');
   assert.deepEqual(result.error.suggestions, ['cutoff']);
   assert.match(result.error.message, /Did you mean "cutoff"/);
   assert.deepEqual(result.error.location, { line: 13, column: 16 });
+  assert.equal(result.error.details?.nodeType, 'modulated-svf');
+  assert.equal(result.error.details?.parameter, 'cutof');
+  assert.ok(Array.isArray(result.error.details?.validMembers));
+  assert.ok(result.error.details.validMembers.includes('cutoff'));
+});
+
+test('structured GraphContractError.details and human-readable parameter names survive confinement', async () => {
+  // 1. Out-of-range numeric parameter on eq8 (param #37 = band8Frequency)
+  const eqRes = await runConfinedDevice(`import { createEffect, eq8 } from '@shamanicarts/manifold';
+const fx = createEffect({ id: 'eq-bad', name: 'EQ Bad' });
+const eq = fx.add('eq', eq8, { band8Frequency: 22000 });
+fx.chain(fx.inputs.audio, eq, fx.outputs.audio);
+export default fx;`);
+  assert.equal(eqRes.ok, false);
+  assert.equal(eqRes.error.kind, 'GraphContractError');
+  assert.equal(eqRes.error.code, 'invalid-parameter');
+  assert.match(eqRes.error.message, /eq8\.band8Frequency = 22000 out of \[20\.\.20000\]/);
+  assert.equal(eqRes.error.details?.nodeType, 'eq8');
+  assert.equal(eqRes.error.details?.parameter, 'band8Frequency');
+  assert.equal(eqRes.error.details?.value, 22000);
+  assert.deepEqual(eqRes.error.details?.bounds, { min: 20, max: 20000 });
+
+  // 2. Signal mismatch preserves expectedSignal / actualSignal / port
+  const sigRes =
+    await runConfinedDevice(`import { createInstrument, oscillator, adsr } from '@shamanicarts/manifold';
+const d = createInstrument({ id: 'sig-bad', name: 'Sig Bad' });
+const osc = d.add('osc', oscillator);
+const env = d.add('env', adsr);
+d.connect(osc.outputs.out, env.inputs.gate);
+d.chain(osc, d.outputs.audio);
+export default d;`);
+  assert.equal(sigRes.ok, false);
+  assert.equal(sigRes.error.kind, 'GraphContractError');
+  assert.equal(sigRes.error.details?.expectedSignal, 'control');
+  assert.equal(sigRes.error.details?.actualSignal, 'audio');
+  assert.equal(sigRes.error.details?.port, 'gate');
+
+  // 3. Occupied input preserves node / port / occupiedBy
+  const occRes =
+    await runConfinedDevice(`import { createEffect, gain, svf } from '@shamanicarts/manifold';
+const fx = createEffect({ id: 'occ-bad', name: 'Occ Bad' });
+const a = fx.add('a', gain);
+const b = fx.add('b', gain);
+const f = fx.add('f', svf);
+fx.connect(fx.inputs.audio, a.inputs.audio);
+fx.connect(fx.inputs.audio, b.inputs.audio);
+fx.connect(a.outputs.out, f.inputs.audio);
+fx.connect(b.outputs.out, f.inputs.audio);
+fx.connect(f.outputs.out, fx.outputs.audio);
+export default fx;`);
+  assert.equal(occRes.ok, false);
+  assert.equal(occRes.error.kind, 'GraphContractError');
+  assert.equal(occRes.error.details?.node, 'f');
+  assert.equal(occRes.error.details?.port, 'audio');
+  assert.equal(occRes.error.details?.occupiedBy, 'a.outputs.out');
+});
+
+test('warm confined runner accelerates repeated runs and isolates hostile mutations', async () => {
+  const runner = createConfinedDeviceRunner();
+  try {
+    const warm = await runner.warmup();
+    assert.equal(warm.ok, true);
+
+    const simple = `import { createEffect, svf } from '@shamanicarts/manifold';
+const fx = createEffect({ id: 'warm-fx', name: 'Warm FX' });
+const f = fx.add('f', svf, { cutoff: 1400 });
+fx.chain(fx.inputs.audio, f, fx.outputs.audio);
+export default fx;`;
+
+    // Multiple warm runs should be fast (tens of ms, not ~600ms cold bundle eval).
+    const t0 = performance.now();
+    for (let i = 0; i < 4; i++) {
+      const res = await runner.run(simple, { typescript: false });
+      assert.equal(res.ok, true, JSON.stringify(res.error));
+    }
+    const perRunMs = (performance.now() - t0) / 4;
+    assert.ok(perRunMs < 150, `Expected warm runner < 150ms/run, got ${perRunMs.toFixed(1)}ms`);
+
+    // Hostile mutation attempt 1: extending Object.prototype fails immediately because it is non-extensible.
+    const protoPollute = await runner.run(`Object.prototype.hacked = 42; export default 1;`);
+    assert.equal(protoPollute.ok, false);
+
+    // Hostile mutation attempt 2: overwriting an existing prototype method triggers integrity recycle.
+    const methodPoison = await runner.run(
+      `Array.prototype.push = function() { return 999; }; export default 1;`,
+    );
+    assert.equal(methodPoison.ok, false);
+
+    // Next run must see a clean Array.prototype.push and clean Object.prototype!
+    const cleanAfter = await runner.run(`import { createEffect, svf } from '@shamanicarts/manifold';
+const arr = [];
+if (arr.push(1) !== 1 || ({}).hacked !== undefined) throw new Error('leaked state');
+const fx = createEffect({ id: 'clean-after', name: 'Clean After' });
+const f = fx.add('f', svf, { cutoff: 1100 });
+fx.chain(fx.inputs.audio, f, fx.outputs.audio);
+export default fx;`);
+    assert.equal(cleanAfter.ok, true, JSON.stringify(cleanAfter.error));
+
+    // Cold single-use mode via reuseSession: false still works identically.
+    const cold = await runConfinedDevice(simple, { typescript: false, reuseSession: false });
+    assert.equal(cold.ok, true, JSON.stringify(cold.error));
+  } finally {
+    runner.dispose();
+  }
 });
 
 const SEQUENCER_BUNDLE = `var ManifoldProject = (() => {

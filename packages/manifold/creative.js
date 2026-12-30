@@ -148,4 +148,12 @@ export {
 } from './engines.js';
 export { createRack } from './rack.js';
 
+export {
+  REFLECTION_SCHEMA_VERSION,
+  NODE_METERS,
+  PRESENT_WIDGET_CONTRACTS,
+  describeConfiguredPrimitive,
+  getReflectionSnapshot,
+} from './reflection.js';
+
 export { prepareWavetableMorph } from './wavetable-morph.js';

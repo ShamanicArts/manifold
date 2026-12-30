@@ -29,8 +29,14 @@ export function declareControl(device, state, key, parameter, options) {
     'widget',
     'palette',
   ];
-  if (options && Object.keys(options).some((k) => !allowedKeys.includes(k)))
-    fail('Unknown control option');
+  if (options && Object.keys(options).some((k) => !allowedKeys.includes(k))) {
+    const unknown = Object.keys(options).filter((k) => !allowedKeys.includes(k));
+    fail(`Unknown control option: ${unknown.join(', ')}`, {
+      control: key,
+      unknown,
+      validMembers: allowedKeys,
+    });
+  }
   const refData = references.get(parameter);
   const inherited = refData?.options;
   const polyMeta = refData?.polyMeta;
@@ -92,14 +98,11 @@ export function declareControl(device, state, key, parameter, options) {
     fail(
       'Control widget cannot be "donut" — donut is a circular looper playhead ring in @shamanicarts/manifold/ui/looper, not a parameter control. Use "knob" (or mode: "encoder" for 360° rotary encoders).',
     );
-  if (
-    merged.widget !== undefined &&
-    !['slider', 'knob', 'fader', 'toggle', 'segmented', 'numberbox', 'dropdown'].includes(
-      merged.widget,
-    )
-  )
+  const validWidgets = ['slider', 'knob', 'fader', 'toggle', 'segmented', 'numberbox', 'dropdown'];
+  if (merged.widget !== undefined && !validWidgets.includes(merged.widget))
     fail(
       'Control widget must be "slider", "knob", "fader", "toggle", "segmented", "numberbox" or "dropdown"',
+      { control: key, value: merged.widget, validMembers: validWidgets },
     );
   if (
     merged.palette !== undefined &&
@@ -126,22 +129,45 @@ export function declareControl(device, state, key, parameter, options) {
     ? `${target.node.definition.type}.${target.parameter}`
     : `${target.node.key}.${target.parameter}`;
   if (!Number.isFinite(min) || !Number.isFinite(max) || min > max)
-    fail(`Control "${key}" requires finite min <= max (got [${min}, ${max}])`);
+    fail(`Control "${key}" requires finite min <= max (got [${min}, ${max}])`, {
+      control: key,
+      target: targetName,
+      bounds: { min, max },
+    });
   if (Number.isFinite(paramSpec.min) && Number.isFinite(paramSpec.max)) {
     if (min < paramSpec.min || max > paramSpec.max)
       fail(
         `Control "${key}" range [${min}, ${max}] must stay within ${targetName} allowed range [${paramSpec.min}, ${paramSpec.max}]`,
+        {
+          control: key,
+          target: targetName,
+          value: { min, max },
+          bounds: { min: paramSpec.min, max: paramSpec.max },
+        },
       );
   }
   if (!Number.isFinite(def) || def < min || def > max)
-    fail(`Control "${key}" default ${def} must be within [${min}, ${max}]`);
+    fail(`Control "${key}" default ${def} must be within [${min}, ${max}]`, {
+      control: key,
+      target: targetName,
+      value: def,
+      bounds: { min, max },
+    });
   if (isDiscrete && [min, max, def].some((value) => !Number.isInteger(value)))
     fail(
       `Control "${key}" targets discrete parameter ${targetName}; min, max, and default must be integers`,
+      { control: key, target: targetName, discrete: true, value: def, bounds: { min, max } },
     );
   if (choiceValues && !choiceValues.includes(def))
     fail(
       `Control "${key}" default ${def} must be one of [${choiceValues.join(', ')}] (${choices.map((c) => JSON.stringify(c)).join(', ')})`,
+      {
+        control: key,
+        target: targetName,
+        value: def,
+        choices: [...choices],
+        choiceValues: [...choiceValues],
+      },
     );
   const defaultScale =
     !isDiscrete && min > 0 && max / min >= 10 && ['Hz', 's', 'ms'].includes(merged.unit)

@@ -32,6 +32,8 @@ export interface ConfinedError {
   readonly location?: { readonly line: number; readonly column: number };
   /** Fuzzy "did you mean" suggestions (misspelled parameters, primitives, imports). */
   readonly suggestions?: readonly string[];
+  /** Structured contract details preserved from GraphContractError (`node`, `port`, `parameter`, `bounds`, `expectedSignal`, `actualSignal`, `occupiedBy`, `validMembers`, ...). */
+  readonly details?: Readonly<Record<string, unknown>>;
 }
 
 /** Type definition for Manifold confined failure. */
@@ -67,7 +69,29 @@ export interface RunConfinedDeviceOptions {
   readonly limits?: ConfinedLimits;
   /** Abort the run; the result is then an `AbortError` failure. */
   readonly signal?: AbortSignal;
+  /**
+   * Reuse a warm intrinsic-frozen PsychoScript session across calls (default `true`).
+   * Pass `false` for a guaranteed cold single-use VM.
+   */
+  readonly reuseSession?: boolean;
 }
+
+/** A warm, reusable confined Device runner backed by one pre-loaded PsychoScript session. */
+export interface ConfinedDeviceRunner {
+  /** Pre-load the confined bundle into the warm VM ahead of the first `run()`. */
+  warmup(): Promise<{ readonly ok: true } | ConfinedFailure>;
+  /** Execute untrusted Device source inside the warm VM (never throws). */
+  run(source: string, options?: RunConfinedDeviceOptions): Promise<ConfinedDeviceResult>;
+  /** Discard the current warm VM so the next `run()` starts fresh. */
+  reset(): void;
+  /** Dispose the runner and release its VM. */
+  dispose(): void;
+}
+
+/** Create an explicit warm, reusable confined Device runner. */
+export function createConfinedDeviceRunner(
+  options?: Omit<RunConfinedDeviceOptions, 'signal' | 'reuseSession'>,
+): ConfinedDeviceRunner;
 
 /**
  * Run untrusted Device source — written exactly as a normal `@shamanicarts/manifold` module,

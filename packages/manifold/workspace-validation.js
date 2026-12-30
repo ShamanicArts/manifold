@@ -74,13 +74,22 @@ export function resolveParameterValue(
   const listed = choices
     ? ` Choices: ${choices.map((choice) => JSON.stringify(choice)).join(', ')}`
     : '';
+  const bounds =
+    Number.isFinite(description?.min) && Number.isFinite(description?.max)
+      ? { min: description.min, max: description.max }
+      : undefined;
   if (typeof value === 'boolean') {
     if (description?.discrete && description.min === 0 && description.max === 1)
       return value ? 1 : 0;
     fail(
       'invalid-parameter',
       `${label} is not an on/off parameter; true and false only set two-state [0, 1] parameters.${listed}`,
-      { value },
+      {
+        parameter: description?.name ?? label,
+        value,
+        ...(bounds ? { bounds } : {}),
+        ...(choices?.length ? { choices: [...choices], validMembers: [...choices] } : {}),
+      },
     );
   }
   if (typeof value === 'string') {
@@ -88,7 +97,11 @@ export function resolveParameterValue(
       fail(
         'invalid-choice',
         `${label} has no named choices; pass a number from ${description?.min} to ${description?.max}`,
-        { value },
+        {
+          parameter: description?.name ?? label,
+          value,
+          ...(bounds ? { bounds } : {}),
+        },
       );
     }
     const values = description.choiceValues ?? choices.map((_, index) => index);
@@ -101,15 +114,24 @@ export function resolveParameterValue(
     }
     if (index < 0)
       fail('invalid-choice', `Unknown ${label} choice ${JSON.stringify(value)}.${listed}`, {
+        parameter: description?.name ?? label,
         value,
         choices: [...choices],
+        choiceValues: [...values],
+        validMembers: [...choices],
+        ...(bounds ? { bounds } : {}),
       });
     return values[index];
   }
   fail(
     'invalid-parameter',
     `${label} expects a number${choices ? ', a choice name' : ''}${description?.discrete && description.min === 0 && description.max === 1 ? ' or true/false' : ''}`,
-    { value },
+    {
+      parameter: description?.name ?? label,
+      value,
+      ...(bounds ? { bounds } : {}),
+      ...(choices?.length ? { choices: [...choices], validMembers: [...choices] } : {}),
+    },
   );
 }
 // Capabilities of a catalog/pack node or custom node, read from the Rust-exported

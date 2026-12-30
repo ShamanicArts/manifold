@@ -163,14 +163,32 @@ export function createDevice({ id, name, idleSleep = false } = {}) {
       ins.some((port) => port.signal === signal),
     );
     const names = (ports) => ports.map((port) => port.name ?? portLabel(port)).join(', ');
-    if (!signals.length)
+    if (!signals.length) {
+      const outSummary = outs.map((port) => ({
+        name: port.name ?? portLabel(port),
+        signal: port.signal,
+      }));
+      const inSummary = ins.map((port) => ({
+        name: port.name ?? portLabel(port),
+        signal: port.signal,
+      }));
       fail(
         `Cannot connect ${a.label} to ${b.label}: no matching ${a.explicit || b.explicit ? '' : 'audio, MIDI or partials '}ports ` +
           `(outputs: ${names(outs) || 'none'}; inputs: ${names(ins) || 'none'})`,
+        {
+          from: a.label,
+          to: b.label,
+          outputs: outSummary,
+          inputs: inSummary,
+          ...(outs.length === 1 ? { actualSignal: outs[0].signal } : {}),
+          ...(ins.length === 1 ? { expectedSignal: ins[0].signal } : {}),
+        },
       );
+    }
     if (signals.length > 1)
       fail(
         `Cannot connect ${a.label} to ${b.label}: both ${signals.join(' and ')} match; connect explicit ports`,
+        { from: a.label, to: b.label, signals },
       );
     const [signal] = signals;
     const pick = (ports, direction) => {
@@ -182,9 +200,18 @@ export function createDevice({ id, name, idleSleep = false } = {}) {
       i = pick(ins, 'inputs');
     if (o.length !== 1 || i.length !== 1) {
       const side = o.length !== 1 ? [a, o, 'outputs'] : [b, i, 'inputs'];
+      const validMembers = side[1].map((port) => port.name ?? portLabel(port));
       fail(
         `Cannot connect ${a.label} to ${b.label}: ${side[0].label} has ${side[1].length} ${signal} ${side[2]} (${names(side[1])}); ` +
           `connect an explicit port, e.g. ${side[0].label}.${side[2]}.${side[1][0].name}`,
+        {
+          from: a.label,
+          to: b.label,
+          node: side[0].label,
+          direction: side[2],
+          signal,
+          validMembers,
+        },
       );
     }
     return [o[0], i[0]];
@@ -620,22 +647,53 @@ export function createDevice({ id, name, idleSleep = false } = {}) {
         target.direction !== 'inputs' ||
         source.signal !== target.signal
       )
-        fail('Connect an output to an input of the same signal type');
+        fail('Connect an output to an input of the same signal type', {
+          from: portLabel(from),
+          to: portLabel(to),
+          node: target.node?.key ?? null,
+          port: target.name ?? null,
+          expectedSignal: target.signal,
+          actualSignal: source.signal,
+        });
       if (target.lanes && !target.lanes.every((l) => references.get(l.ref).boundary === 'outputs'))
-        fail('Select channels of Device outputs; a processor input takes a whole stereo source');
+        fail('Select channels of Device outputs; a processor input takes a whole stereo source', {
+          from: portLabel(from),
+          to: portLabel(to),
+        });
       if (source.signal === 'audio') {
         const [a, b] = [lanesOf(from).length, lanesOf(to).length];
         if (a !== b)
           fail(
             `Connect ${a} channel${a === 1 ? '' : 's'} to ${b}; select or join channels to match`,
+            { from: portLabel(from), to: portLabel(to), actualChannels: a, expectedChannels: b },
           );
-        const taken = state.connections
-          .filter((e) => references.get(e.to).signal === 'audio')
-          .flatMap((e) => lanesOf(e.to));
-        if (lanesOf(to).some((l) => taken.some((t) => t.ref === l.ref && t.channel === l.channel)))
-          fail('Input is already connected');
-      } else if (state.connections.some((edge) => edge.to === to))
-        fail('Input is already connected');
+        const targetLanes = lanesOf(to);
+        const occupier = state.connections.find(
+          (e) =>
+            references.get(e.to).signal === 'audio' &&
+            lanesOf(e.to).some((t) =>
+              targetLanes.some((l) => t.ref === l.ref && t.channel === l.channel),
+            ),
+        );
+        if (occupier)
+          fail('Input is already connected', {
+            from: portLabel(from),
+            to: portLabel(to),
+            node: target.node?.key ?? null,
+            port: target.name ?? null,
+            occupiedBy: portLabel(occupier.from),
+          });
+      } else {
+        const occupier = state.connections.find((edge) => edge.to === to);
+        if (occupier)
+          fail('Input is already connected', {
+            from: portLabel(from),
+            to: portLabel(to),
+            node: target.node?.key ?? null,
+            port: target.name ?? null,
+            occupiedBy: portLabel(occupier.from),
+          });
+      }
       state.connections.push({ from, to });
       return device;
     },

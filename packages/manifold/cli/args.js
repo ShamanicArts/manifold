@@ -133,6 +133,7 @@ export function parseArgs(argv) {
           !next.startsWith('--') &&
           ![
             'json',
+            'snapshot',
             'help',
             'isolated',
             'effect',
@@ -267,12 +268,13 @@ export async function loadConfinedDeviceModule(filePath, flags = {}) {
     ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
   });
   if (!result.ok) {
-    const { kind, message, code, location, suggestions } = result.error;
+    const { kind, message, code, location, suggestions, details } = result.error;
     const where = location ? ` (${abs}:${location.line}:${location.column})` : '';
     const error = new Error(`${message.split('\n')[0]}${where}`);
     error.name = kind;
     error.code = code ?? kind;
     error.details = {
+      ...(details ? { ...details } : {}),
       kind,
       confined: true,
       ...(location ? { location } : {}),

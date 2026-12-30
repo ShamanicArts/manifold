@@ -1018,15 +1018,29 @@ export class GraphWorkspace {
       fail('signal-mismatch', `${from.signal} cannot connect to ${to.signal}`, {
         from: from.nodeId,
         to: to.nodeId,
+        node: to.nodeId,
+        port: to.name,
         inputPort: to.index,
+        expectedSignal: to.signal,
+        actualSignal: from.signal,
       });
     }
     const key = `${to.nodeId}:${to.index}`;
-    if (this.#edges.has(key))
+    const existing = this.#edges.get(key);
+    if (existing) {
+      const existingFromNode = this.#nodes.get(existing.from);
       fail('occupied-input', 'Graph input is already connected', {
         to: to.nodeId,
+        node: to.nodeId,
+        port: to.name,
         inputPort: to.index,
+        occupiedBy: {
+          nodeId: existing.from,
+          nodeType: existingFromNode?.type ?? null,
+          outputPort: existing.outputPort,
+        },
       });
+    }
     const descendants = new Set([to.nodeId]);
     const parentOf = new Map();
     const queue = [to.nodeId];
@@ -1193,18 +1207,51 @@ export class GraphWorkspace {
   setParameter(handle, id, value) {
     this.assertHandle(handle);
     const spec = this.#paramSpecFor(handle.id, id);
+    if (!spec) {
+      const node = this.#nodes.get(handle.id);
+      const validMembers = node
+        ? nodeParameters(node).map((p) => (p.name ? `${p.name} (#${p.id})` : `#${p.id}`))
+        : [];
+      fail('invalid-parameter', `Unknown ${handle.type} parameter ${id}`, {
+        nodeId: handle.id,
+        nodeType: handle.type,
+        id,
+        value,
+        validMembers,
+      });
+    }
+    const paramLabel = spec.name ? `${handle.type}.${spec.name}` : `${handle.type} parameter ${id}`;
+    const choiceValues = spec.choices
+      ? (spec.choiceValues ?? spec.choices.map((_, index) => index))
+      : null;
     if (
-      !spec ||
       !Number.isFinite(value) ||
       (spec.discrete && !Number.isInteger(value)) ||
       (spec.choices
         ? !Number.isInteger(value) || !spec.choiceSet.has(value)
         : value < spec.min || value > spec.max)
     ) {
-      fail('invalid-parameter', `Invalid ${handle.type} parameter ${id}`, {
+      const bounds = { min: spec.min, max: spec.max };
+      let message;
+      if (spec.choices) {
+        const listed = spec.choices
+          .map((label, index) => `${choiceValues[index]}:${JSON.stringify(label)}`)
+          .join(', ');
+        message = `Invalid ${paramLabel} = ${value}; expected one of [${listed}]`;
+      } else if (spec.discrete && !Number.isInteger(value)) {
+        message = `Invalid ${paramLabel} = ${value}; expected integer in [${spec.min}..${spec.max}]`;
+      } else {
+        message = `Invalid ${paramLabel} = ${value} out of [${spec.min}..${spec.max}]`;
+      }
+      fail('invalid-parameter', message, {
         nodeId: handle.id,
+        nodeType: handle.type,
         id,
+        parameter: spec.name ?? null,
         value,
+        ...(spec.discrete ? { discrete: true } : {}),
+        bounds,
+        ...(spec.choices ? { choices: [...spec.choices], choiceValues: [...choiceValues] } : {}),
       });
     }
     const key = `${handle.id}:${id}`;
@@ -1216,7 +1263,19 @@ export class GraphWorkspace {
       if (value > endpoint.max && value - endpoint.max <= highTol) value = endpoint.max;
     }
     if (endpoint && (value < endpoint.min || value > endpoint.max)) {
-      fail('invalid-parameter', `Value exceeds published range for ${endpoint.path}`);
+      fail(
+        'invalid-parameter',
+        `Value ${value} exceeds published range [${endpoint.min}..${endpoint.max}] for ${endpoint.path}`,
+        {
+          nodeId: handle.id,
+          nodeType: handle.type,
+          id,
+          parameter: spec.name ?? null,
+          path: endpoint.path,
+          value,
+          bounds: { min: endpoint.min, max: endpoint.max },
+        },
+      );
     }
     const wasOmitted = this.#omittedParameters.delete(key);
     if (this.#parameters.get(key).value !== value || wasOmitted) {

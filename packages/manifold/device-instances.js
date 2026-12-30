@@ -13,7 +13,7 @@ import {
 
 // Unambiguous cross-primitive synonyms resolved only when the alias is not
 // already a native parameter on that primitive (never silently shadowed).
-const PARAMETER_ALIASES = Object.freeze({
+export const PARAMETER_ALIASES = Object.freeze({
   rate: ['rateHz'],
   rateHz: ['rate'],
   cutoff: ['cutoffHz'],
@@ -120,7 +120,14 @@ export function addInstance(device, state, key, definition, options = {}) {
           const available = paramNames.join(', ') || 'none';
           fail(
             `Unknown ${key} (${canonical.type}) parameter "${rawName}".${formatDidYouMean(suggestions)} Available parameters: ${available}; constructor options go in { config }`,
-            { suggestions, available: paramNames },
+            {
+              node: key,
+              nodeType: canonical.type,
+              parameter: rawName,
+              suggestions,
+              validMembers: paramNames,
+              available: paramNames,
+            },
           );
         }
         if (seenCanonical.has(canonicalName)) {
