@@ -3,6 +3,61 @@
 All notable changes to **Manifold** (`@shamanicarts/manifold` and the Rust workspace crates) are documented in this file.
 Release notes are generated automatically on every `vX.Y.Z` release via `scripts/generate-changelog.mjs`.
 
+## [v0.2.69] - 2026-12-30
+
+> JS/JSR: `0.2.69` · Rust crates: `0.2.69` (lockstep Rust crates + JSR)
+
+### Added
+
+- **confined, reflection:** preserve structured GraphContractError details, add versioned reflection snapshot, and reuse warm PsychoScript sessions ([`e8cbd8b8`](https://github.com/ShamanicArts/manifold/commit/e8cbd8b812539efdf39d9574748831f4582cb609))
+- **remote:** relay live Host CPU and output meters to Remote Client and emit manifold-remote-status event ([`dacf56bc`](https://github.com/ShamanicArts/manifold/commit/dacf56bc7a7e1f4d315bf8ff158c1c89957b20b3))
+- **native:** wire native Full Plugin UI Remote Mode across CLAP and VST3 ([`2b758fc0`](https://github.com/ShamanicArts/manifold/commit/2b758fc018e3c7edff93e8840be1bf375382d241))
+- **ui, remote:** enable full multi-touch across all UI controls and add zero-lowering Dumb Remote Client with batched parameter frames ([`540c78e3`](https://github.com/ShamanicArts/manifold/commit/540c78e3c63b78ac43036e4399cbeb3e704c6ba9))
+- **remote:** add generic opaque app-state/app-message sync channel, Host->Remote mod-route mirroring, and shared-port OSCQuery ([`a9e37177`](https://github.com/ShamanicArts/manifold/commit/a9e3717737c068875d1c201536af8c8e07abbb27))
+- **remote, mcp, ui:** LAN/Tailscale OSC, Full Plugin UI remote mode, per-plugin MCP, and Settings Panel ([`ba19968b`](https://github.com/ShamanicArts/manifold/commit/ba19968b3657939826eb447ad51b5e4527a39d92))
+- **morph, modulation, plugin-host:** unified MorphBank slot allocator, shared compiler & editor metadata round-trip ([`c255e440`](https://github.com/ShamanicArts/manifold/commit/c255e4400ebdc3de33b711d40f8b3886e6f5658d))
+- blur pointer-activated instrument buttons, toggles, steppers, and segmented controls ([`babb131a`](https://github.com/ShamanicArts/manifold/commit/babb131aa5ad49cfb22cc7d1467445d1a2a5ec36))
+- fix dropdown highlight specificity and stop closed triggers hijacking QWERTY play ([`1fa9d4b9`](https://github.com/ShamanicArts/manifold/commit/1fa9d4b9bb334f9f88a6ac805cfa0728de132a8b))
+- **morph, sampler:** multi-hop prewarm, log morph, gate-linked discrete switches, site modRoutes, and SampleInstrument pingPong/live-swap ([`3291ca06`](https://github.com/ShamanicArts/manifold/commit/3291ca068e55ed0a5514718549e598da01888914))
+- **ui, docs:** migrate all 11 standard UI controls to pure DOM + inline SVG, add SVG skin contract, modulation dirty-gating, and self-documenting reference generator ([`f6b807ca`](https://github.com/ShamanicArts/manifold/commit/f6b807ca745f1051db49828f8eff7c579980d984))
+
+### Performance
+
+- **core:** O(1) mod-route depth fast path, MorphBank settle skip & Mseg Blood lowering fix ([`6e3b81e7`](https://github.com/ShamanicArts/manifold/commit/6e3b81e759f38ea6e3dad59939407bff3c3e494a))
+- **dsp, core, host:** fix WavetableOsc f32 ULP stall + 1U path, chunk Mseg LFOs, 64-sample non-feedback mod sub-block, gate headless FFT ([`440134fa`](https://github.com/ShamanicArts/manifold/commit/440134fa5c4a79ab2701fe444d97bb9d82638d61))
+- **core:** fix idle-tail FX thrash, hoist voice sleep skip, add full-block idle and CustomNode FM/PM demand gating ([`4015fa5f`](https://github.com/ShamanicArts/manifold/commit/4015fa5fcd264b92f5c66d26e9c8cb8ea664c9f1))
+- **ui:** lazy SVG knob variants/ticks, shared defs, and unclipped compact knob flex layout ([`745be5b5`](https://github.com/ShamanicArts/manifold/commit/745be5b57409ea5b412d3e7d0ee17014275c5445))
+
+### Fixed
+
+- **confined, reflection:** fix warm session dirty-check ordering and pooled limits.timeoutMs leak; add structured widget optionFields/overloads ([`198bd31c`](https://github.com/ShamanicArts/manifold/commit/198bd31ca4463671f8af3052325a63bcc7aa50d0))
+- **remote:** read live #defaultTapNodeId on each network meter pump tick ([`7c818030`](https://github.com/ShamanicArts/manifold/commit/7c8180303224c2c7e592f0d055b0885830beed33))
+- **preview-bridge:** apply upstreamAppPath/appPath and upstreamOrigin/appOrigin in configure() ([`13ff399d`](https://github.com/ShamanicArts/manifold/commit/13ff399dda40fb616814d15339204240a595cbb2))
+- **remote:** re-hydrate Remote Client catalog and reset stale bridge state on Host plugin switches ([`2cac1d29`](https://github.com/ShamanicArts/manifold/commit/2cac1d296f3dc58198ffc998f3d12a32a779696b))
+- **preview-bridge:** enforce loopback Host/Origin on local MCP and restrict WS host role, update TS types and SKILL.md ([`ffb3ca81`](https://github.com/ShamanicArts/manifold/commit/ffb3ca8153a4002a18eb42ecedbdb7af55ff9619))
+- **fx, plugin-host:** unity small-signal ModDelay saturation, preserve staged state on pre-process save, and bump zvariant 5.15.2 ([`94ac564b`](https://github.com/ShamanicArts/manifold/commit/94ac564b3318da3f1f3965031b950ca66ea9c286))
+- **native:** unwrap network.configure payload, forward status IPC, and publish live DAW CPU metering ([`f1e454d6`](https://github.com/ShamanicArts/manifold/commit/f1e454d65043a894c6cabcd8bbc9761c0e056c06))
+- **remote:** preserve control scale and choiceValues across WS snapshot hydration ([`7091b21c`](https://github.com/ShamanicArts/manifold/commit/7091b21c28d72e3f25a4a41b9ef5cabf1937a9b1))
+- **mcp, browser:** fix Browser MCP audition_notes, live list_mod_routes, list_presets/apply_preset, and live audio meter telemetry ([`c204b5ed`](https://github.com/ShamanicArts/manifold/commit/c204b5ed2f97a91444f075e9c20f5a0bd2330870))
+- **remote, osc:** eliminate bidirectional WS/OSC f32 echo loops, stabilize sticky OSC/OSCQuery ports, and expose onMorphState ([`d3bf85f5`](https://github.com/ShamanicArts/manifold/commit/d3bf85f5f6d36f98ca9d17aeca87a0c149cfaac9))
+- **preview-bridge:** 302-redirect Full Plugin UI root to upstream sub-path so relative assets resolve ([`d9fb75d6`](https://github.com/ShamanicArts/manifold/commit/d9fb75d6a0bf1e0e40c506a88bcf13e8b67e4726))
+- **browser:** make Full Plugin UI Remote Mode ready with zero-AudioContext remote host adapter ([`fbd3434e`](https://github.com/ShamanicArts/manifold/commit/fbd3434e5a4dc7b44d9daebdd0f9f0348e519c74))
+- **morph:** read post-mod effective axes, serialize locks, publish ACK state ([`7a9743b8`](https://github.com/ShamanicArts/manifold/commit/7a9743b8d656a7aeaf4ffab3ec684360b6ead139))
+- **plugin-host, core:** preserve headless mod telemetry with active routes & stop per-block demand_dirty thrash ([`79a7e04f`](https://github.com/ShamanicArts/manifold/commit/79a7e04f226aa0ca9d2ef02eab542db1340a81b8))
+- **native:** honor signal.idleSleep in NativeProject::prepare, sparse arp scan, and 0-voice SampleInstrument early-out ([`408ac49d`](https://github.com/ShamanicArts/manifold/commit/408ac49d94b1f16b15e499c5d38e7747a7b117d4))
+- **core, ci:** support CV-modulated MidiArpeggiator params and require CARGO_REGISTRY_TOKEN on stable releases ([`dd593ad4`](https://github.com/ShamanicArts/manifold/commit/dd593ad40c58fc214354f2870687fc3a461ab3de))
+
+### Changed
+
+- **package:** export ./ui-spec.json in packages/manifold/package.json ([`e809f2d6`](https://github.com/ShamanicArts/manifold/commit/e809f2d6a652c4eea5376ee43ba4e2b0fe204dfd))
+- **manifold:** remove reflection.js and --snapshot ahead of v0.2.69 ([`82514f89`](https://github.com/ShamanicArts/manifold/commit/82514f8936aa7fc495c46d9adbd46ac33228582e))
+- **phase-vocoder:** assert invalid-parameter code and named fftOrder error message ([`d2b8c884`](https://github.com/ShamanicArts/manifold/commit/d2b8c884fd0c38eacf1540c97368d1f2016b0b07))
+- **remote:** disable HTTP keep-alive socket reuse in remote-and-mcp.test.js across sticky-port server restarts ([`17c3abb8`](https://github.com/ShamanicArts/manifold/commit/17c3abb85b4cdf08676f2395651c0485796e35c3))
+- **ui:** remove plugin-settings panel and exports from manifold ([`c3d08710`](https://github.com/ShamanicArts/manifold/commit/c3d087108ca6d856f6bcc99ac3b6b39fec59d27f))
+- **arp:** stop bypassed MidiArpeggiator from latching external trigger edges ([`a9037b34`](https://github.com/ShamanicArts/manifold/commit/a9037b34a516d2e1fa76cff9f41546addbf6c191))
+
+**Full Changelog:** [`v0.2.68...v0.2.69`](https://github.com/ShamanicArts/manifold/compare/v0.2.68...v0.2.69)
+
 ## [v0.2.68] - 2026-12-28
 
 > JS/JSR: `0.2.68` · Rust crates: `0.2.68` (lockstep Rust crates + JSR)
