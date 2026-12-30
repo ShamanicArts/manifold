@@ -147,27 +147,5 @@ export type {
 export { createRack } from './rack.js';
 export type { Rack, RackEntry, RackModule, RackModuleLayout, RackPatch, RackSpec } from './rack.js';
 
-export {
-  REFLECTION_SCHEMA_VERSION,
-  NODE_METERS,
-  PRESENT_WIDGET_CONTRACTS,
-  describeConfiguredPrimitive,
-  getReflectionSnapshot,
-} from './reflection.js';
-export type {
-  ReflectionPort,
-  ReflectionParameterPreparedBounds,
-  ReflectionParameter,
-  ReflectionConfigRule,
-  ReflectionPrimitive,
-  ConfiguredReflectionPrimitive,
-  ReflectionWidgetArg,
-  ReflectionWidgetContract,
-  ReflectionDeviceFactoryContract,
-  ReflectionDeviceContracts,
-  ReflectionSnapshot,
-  ReflectionSnapshotOptions,
-} from './reflection.js';
-
 export { prepareWavetableMorph } from './wavetable-morph.js';
 export type { WavetableMorphOptions } from './wavetable-morph.js';

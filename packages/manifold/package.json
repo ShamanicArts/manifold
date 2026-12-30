@@ -88,10 +88,6 @@
       "types": "./catalog.generated.d.ts",
       "default": "./catalog.generated.js"
     },
-    "./reflection": {
-      "types": "./reflection.d.ts",
-      "default": "./reflection.js"
-    },
     "./presentation": {
       "types": "./presentation.d.ts",
       "default": "./presentation.js"
@@ -463,8 +459,6 @@
     "confined-runner.d.ts",
     "confined-source.js",
     "confined-bundle.generated.js",
-    "reflection.js",
-    "reflection.d.ts",
     "ui-perception.js",
     "ui-perception.d.ts",
     "source-lint.js",

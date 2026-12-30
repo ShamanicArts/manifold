@@ -3,19 +3,70 @@ import { stat } from 'node:fs/promises';
 import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describePrimitive, listPrimitives } from '../creative.js';
-import { NODE_METERS, getReflectionSnapshot } from '../reflection.js';
 import { PACK_MANIFEST } from '../pack-manifest.js';
 import { PKG_DIR } from './shared.js';
+
+/** Verified `meter(band)` telemetry contracts across core and official pack nodes. */
+const NODE_METERS = Object.freeze({
+  'audio-tap': [
+    '0: rmsL (linear)',
+    '1: rmsR (linear)',
+    '2: peakL (linear)',
+    '3: peakR (linear)',
+    '4: correlation (-1..+1)',
+  ],
+  compressor: ['0: gainReductionDb (dB, <= 0)'],
+  limiter: ['0: gainReductionDb (dB, <= 0)'],
+  'noise-gate': ['0: gainReductionDb (dB, <= 0)'],
+  'transient-shaper': ['0: envelopeDelta (-1..+1)'],
+  'stereo-widener': ['0: correlation (-1..+1)'],
+  'multiband-dynamics': ['0: lowGrDb (dB)', '1: midGrDb (dB)', '2: highGrDb (dB)'],
+  mseg: ['0: phase (0..1)', '1: out (0..1 or -1..+1 when bipolar)'],
+  'mod-matrix': [
+    '0..7: effSrc[0..7] (post-xmod source)',
+    '8..23: out[0..15] (final target output)',
+  ],
+  'channel-strip': ['0: peakL', '1: peakR', '2: rmsL', '3: rmsR', '4: clipped (0|1)'],
+  'bus-mixer': ['0: peakL', '1: peakR', '2: rmsL', '3: rmsR'],
+  'loudness-meter': [
+    '0: momentaryLufs',
+    '1: shortTermLufs',
+    '2: integratedLufs',
+    '3: truePeakDbtp',
+    '4: correlation (-1..+1)',
+    '5: peakL',
+    '6: peakR',
+    '7: crestDb',
+  ],
+  'clip-player': ['0: playheadNorm (0..1)', '1: playing (0|1)', '2: peak'],
+  'sample-region': ['0: playheadNorm (0..1)', '1: playing (0|1)'],
+  'sample-instrument': ['0: activeVoices', '1..N: voicePlayheadNorm (-1 when idle)'],
+  'sample-slicer': [
+    '0: playheadNorm (0..1)',
+    '1: activeSlice (-1 when idle)',
+    '2: activeVoices',
+    '3: peak',
+  ],
+  'loop-layer': [
+    '0: positionSamples',
+    '1: bars',
+    '2: playing (0|1)',
+    '3: lengthSamples',
+    '4: pending',
+  ],
+  'fft-spectrum': ['0..63: bandMagnitude (log-spaced)', '64: peakHz'],
+  'spectrum-analyzer': ['0..N: bandMagnitude (dB/norm)'],
+  eq8: ['0..63: magnitudeResponseDb (20 Hz..20 kHz log-spaced)'],
+  'pitch-detector': ['0: freqHz', '1: midiNote', '2: confidence (0..1)', '3: voicedGate (0|1)'],
+  'stream-player': ['0: peak', '1: playheadNorm (0..1)', '2: underruns'],
+  'stream-recorder': ['0: peak', '1: recording (0|1)', '2: overruns'],
+});
 
 export function cmdDescribe(positionals, flags) {
   if (flags.help) {
     console.log(
-      'Usage: manifold describe [primitive | list] [--json] [--snapshot]\n  Inspect exact ports, parameters, [min..max], defaults, and choices for any built-in primitive, or emit the full versioned reflection snapshot with --snapshot.',
+      'Usage: manifold describe [primitive | list] [--json]\n  Inspect exact ports, parameters, [min..max], defaults, and choices for any built-in primitive.',
     );
-    return 0;
-  }
-  if (flags.snapshot) {
-    console.log(JSON.stringify(getReflectionSnapshot(), null, 2));
     return 0;
   }
   const target = positionals[0] ?? 'list';

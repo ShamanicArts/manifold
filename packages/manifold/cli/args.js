@@ -133,7 +133,6 @@ export function parseArgs(argv) {
           !next.startsWith('--') &&
           ![
             'json',
-            'snapshot',
             'help',
             'isolated',
             'effect',

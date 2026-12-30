@@ -13,7 +13,7 @@ import {
 
 // Unambiguous cross-primitive synonyms resolved only when the alias is not
 // already a native parameter on that primitive (never silently shadowed).
-export const PARAMETER_ALIASES = Object.freeze({
+const PARAMETER_ALIASES = Object.freeze({
   rate: ['rateHz'],
   rateHz: ['rate'],
   cutoff: ['cutoffHz'],
