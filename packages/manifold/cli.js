@@ -2,6 +2,7 @@
 // @ts-self-types="./cli.d.ts"
 import { parseArgs } from './cli/args.js';
 import { cmdBuild } from './cli/blood.js';
+import { cmdBundleUi } from './cli/bundle-ui.js';
 import { cmdDescribe, cmdPacks } from './cli/describe.js';
 import { cmdGuide } from './cli/guide.js';
 import { cmdInit } from './cli/init.js';
@@ -35,6 +36,8 @@ Usage:
                     [--target <triple>] [--no-web-build] [--json]
   manifold init     <dir> [--effect | --instrument | --rack | --blood] [--web]
   manifold build    [dir] [--wasm | --native | --all] [--opt 3|z] [--no-test] [--out <dir>] [--json]
+  manifold bundle-ui <entry.js> [--out <file>] [--device <device.js>] [--css <styles.css>]
+                    [--role instrument|effect] [--width 1440] [--height 900] [--prefix <NAME>] [--json]
   manifold mcp      [list | proxy] [--instance <id-or-name>] [--json]
   manifold upgrade  [--check] [--force] [--nightly] [--version <semver>] [--json]
 
@@ -72,6 +75,8 @@ async function main() {
       return await cmdInit(positionals, flags);
     case 'build':
       return await cmdBuild(positionals, flags);
+    case 'bundle-ui':
+      return await cmdBundleUi(positionals, flags);
     case 'mcp':
       return await cmdMcp(positionals, flags);
     case 'upgrade':

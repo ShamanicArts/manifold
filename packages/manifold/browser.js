@@ -8,6 +8,8 @@ import { resolveRequiredPackUrls } from './pack-manifest.js';
 export * from './graph-host.js';
 export * from './sab-ring.js';
 export * from './kit-session.js';
+export * from './dual-host.js';
+export * from './remote-utils.js';
 export { BrowserDeviceHost };
 
 const DEFAULT_START_RESUME_TIMEOUT_MS = 2_500;
