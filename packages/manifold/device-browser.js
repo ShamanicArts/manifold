@@ -2595,11 +2595,11 @@ export class BrowserDeviceHost {
   #startNetworkMeterPump() {
     this.#stopNetworkMeterPump();
     if (this.#remoteClientMode || this.#closed) return;
-    const tapNodeId = this.#defaultTapNodeId;
     this.#networkMeterTimer = setInterval(() => {
       if (this.#closed || !this.ready || !this.#networkWs || this.#networkWs.readyState !== 1) {
         return;
       }
+      const tapNodeId = this.#defaultTapNodeId;
       this.#networkMeterTickCount++;
       const cpuTick = this.#networkMeterTickCount === 1 || this.#networkMeterTickCount % 2 === 0;
       const emit = (rms, peak) => {
