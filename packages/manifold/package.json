@@ -149,6 +149,7 @@
       "default": "./cli.js"
     },
     "./SKILL.md": "./SKILL.md",
+    "./ui-spec.json": "./ui-spec.json",
     "./ui": {
       "types": "./ui/index.d.ts",
       "default": "./ui/index.js"
