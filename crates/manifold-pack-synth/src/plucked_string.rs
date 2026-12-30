@@ -304,7 +304,7 @@ impl PluckedString {
             (lp_b / lp_a).clamp(0.0, 6.0)
         };
         let ap_c = (self.stiffness * 0.72).clamp(0.0, 0.72);
-        let ap_delay = if ap_c > 1e-4 && w0 > 1e-5 {
+        let ap_delay = if w0 > 1e-5 {
             let phase_num = (-w0.sin()).atan2(ap_c + w0.cos());
             let phase_den = (-ap_c * w0.sin()).atan2(1.0 + ap_c * w0.cos());
             let mut dp = phase_den - phase_num;
@@ -368,15 +368,13 @@ impl PluckedString {
             self.lp_state += lp_a * (delayed - self.lp_state);
             let damped = self.lp_state;
 
-            // First-order allpass stiffness dispersion
-            let dispersed = if ap_c > 1e-4 {
-                let y = ap_c * damped + self.ap_x1 - ap_c * self.ap_y1;
-                self.ap_x1 = damped;
-                self.ap_y1 = y;
-                y
-            } else {
-                damped
-            };
+            // First-order allpass stiffness dispersion (retained unconditionally at ap_c == 0
+            // where it becomes an exact 1-sample unit delay matching `ap_delay`, preventing
+            // any pitch step or state discontinuity when stiffness crosses zero).
+            let y = ap_c * damped + self.ap_x1 - ap_c * self.ap_y1;
+            self.ap_x1 = damped;
+            self.ap_y1 = y;
+            let dispersed = y;
 
             // Soft-bounded loop write (slow DC tracker `dc_y1` keeps bow AC-centered without loop loss)
             let fb = (dispersed * loop_gain + excite).tanh();
@@ -678,6 +676,57 @@ mod tests {
                         "sr={sr} target={target_hz}Hz must not clamp sharp to 23.48 Hz (peak={peak_mag:.2}, clamp={mag_old_clamp:.2})"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_stiffness_preserves_exact_fundamental_tuning_across_threshold() {
+        for &(sr, target_hz) in &[
+            (48_000.0_f32, 440.0_f64),
+            (48_000.0, 1000.0),
+            (96_000.0, 1000.0),
+        ] {
+            for &stiffness in &[0.0_f32, 0.0001, 0.0002, 0.12] {
+                let mut s = PluckedString::new(sr, DEFAULTS);
+                assert!(s.set_parameter(0, target_hz as f32));
+                assert!(s.set_parameter(1, 10.0));
+                assert!(s.set_parameter(2, 1.0));
+                assert!(s.set_parameter(4, stiffness));
+                assert!(s.set_parameter(6, 0.0));
+
+                let n = sr as usize;
+                let mut exc = vec![0.0_f32; n];
+                exc[0] = 0.001;
+                let mut l = vec![0.0_f32; n];
+                let mut r = vec![0.0_f32; n];
+                s.process_planar(Some([&exc, &exc]), None, [&mut l, &mut r]);
+
+                // Coarse-to-fine DFT peak search within [target - 5, target + 30] Hz.
+                let mut best_f = target_hz;
+                let mut best_mag = 0.0_f64;
+                for step in -10..=60 {
+                    let f = target_hz + step as f64 * 0.5;
+                    let m = dft_mag(&l, f, f64::from(sr));
+                    if m > best_mag {
+                        best_mag = m;
+                        best_f = f;
+                    }
+                }
+                let center = best_f;
+                for step in -20..=20 {
+                    let f = center + step as f64 * 0.025;
+                    let m = dft_mag(&l, f, f64::from(sr));
+                    if m > best_mag {
+                        best_mag = m;
+                        best_f = f;
+                    }
+                }
+                let cents_err = (1200.0 * (best_f / target_hz).log2()).abs();
+                assert!(
+                    cents_err < 2.0,
+                    "O11 regression: sr={sr} target={target_hz}Hz stiffness={stiffness} tuned to {best_f:.3}Hz ({cents_err:.2} cents off)"
+                );
             }
         }
     }
