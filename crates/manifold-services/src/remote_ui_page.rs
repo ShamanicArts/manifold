@@ -1007,12 +1007,18 @@ const FULL_UI_BRIDGE_TEMPLATE: &str = r##"<script>
   const controlsByPath = new Map();
 
   window.__MANIFOLD_REMOTE_CLIENT__ = true;
+  window.__MANIFOLD_REMOTE_STATUS__ = { state: "wait", label: "Connecting…", compactUrl: COMPACT_HREF };
 
   function setStatus(state, label) {
+    const detail = { state, label, compactUrl: COMPACT_HREF };
+    window.__MANIFOLD_REMOTE_STATUS__ = detail;
     if (pillDot) {
       pillDot.style.background = state === "live" ? "#34d399" : state === "wait" ? "#fbbf24" : "#f87171";
     }
     if (pillText) pillText.textContent = label;
+    try {
+      window.dispatchEvent(new CustomEvent("manifold-remote-status", { detail }));
+    } catch {}
   }
 
   function flushQueue() {

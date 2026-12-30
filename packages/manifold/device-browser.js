@@ -67,7 +67,62 @@ function unavailableNetworkStatus(paramCount = 0) {
   };
 }
 
-function createRemoteGraphHostAdapter(sendRemoteWs) {
+function normalizeEffectiveTier(rawTier, fallback = 0) {
+  if (typeof rawTier === 'number' && Number.isFinite(rawTier)) {
+    return rawTier <= 0 ? 0 : rawTier >= 2 ? 2 : 1;
+  }
+  if (typeof rawTier === 'string') {
+    const s = rawTier.trim().toLowerCase();
+    if (s === 'studio') return 0;
+    if (s === 'live') return 1;
+    if (s === 'eco') return 2;
+  }
+  return fallback;
+}
+
+function normalizeRemoteCpuPayload(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const num = (v, fb = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
+  const avgCpuLoad = Math.max(0, num(raw.avgCpuLoad, 0));
+  const avgBlockUs = Math.max(0, Math.round(num(raw.avgBlockUs, 0)));
+  const lastBlockUs = Math.max(0, Math.round(num(raw.lastBlockUs, avgBlockUs)));
+  const peakBlockUs = Math.max(lastBlockUs, Math.round(num(raw.peakBlockUs, lastBlockUs)));
+  const quantumUs = Math.max(1, Math.round(num(raw.quantumUs, 2667)));
+  const cpuLoad = Math.max(
+    0,
+    num(raw.cpuLoad, quantumUs > 0 ? lastBlockUs / quantumUs : avgCpuLoad),
+  );
+  const overloadLevel = Math.min(2, Math.max(0, Math.round(num(raw.overloadLevel, 0))));
+  const overloadEvents = Math.max(0, Math.round(num(raw.overloadEvents, 0)));
+  const overrunCount = Math.max(0, Math.round(num(raw.overrunCount, 0)));
+  const mode =
+    typeof raw.mode === 'string' && raw.mode.trim()
+      ? raw.mode.trim().toLowerCase()
+      : typeof raw.mode === 'number'
+        ? (QUALITY_MODES[raw.mode] ?? 'auto')
+        : undefined;
+  const effectiveTier =
+    raw.effectiveTier !== undefined
+      ? normalizeEffectiveTier(raw.effectiveTier, overloadLevel)
+      : undefined;
+  const offline = typeof raw.offline === 'boolean' ? raw.offline : undefined;
+  return {
+    lastBlockUs,
+    peakBlockUs,
+    overrunCount,
+    quantumUs,
+    cpuLoad,
+    avgBlockUs,
+    avgCpuLoad,
+    overloadLevel,
+    overloadEvents,
+    ...(mode !== undefined ? { mode } : {}),
+    ...(effectiveTier !== undefined ? { effectiveTier } : {}),
+    ...(offline !== undefined ? { offline } : {}),
+  };
+}
+
+function createRemoteGraphHostAdapter(sendRemoteWs, getRemoteMeters = null) {
   let ready = false;
   let qualityMode = 0;
   let transport = {
@@ -153,14 +208,18 @@ function createRemoteGraphHostAdapter(sendRemoteWs) {
     },
     readAudioTap(_nodeId, frames = 512) {
       const count = Math.max(0, Number(frames) || 0);
+      const meters = typeof getRemoteMeters === 'function' ? getRemoteMeters() : null;
+      const rms = typeof meters?.rms === 'number' && Number.isFinite(meters.rms) ? meters.rms : 0;
+      const peak =
+        typeof meters?.peak === 'number' && Number.isFinite(meters.peak) ? meters.peak : 0;
       return {
         sampleRate: 48000,
         left: new Float32Array(count),
         right: new Float32Array(count),
-        rmsL: 0,
-        rmsR: 0,
-        peakL: 0,
-        peakR: 0,
+        rmsL: rms,
+        rmsR: rms,
+        peakL: peak,
+        peakR: peak,
         correlation: 0,
       };
     },
@@ -171,6 +230,20 @@ function createRemoteGraphHostAdapter(sendRemoteWs) {
       return Promise.resolve(null);
     },
     readCpuTelemetry() {
+      const cpu = typeof getRemoteMeters === 'function' ? getRemoteMeters()?.cpu : null;
+      if (cpu) {
+        return {
+          lastBlockUs: cpu.lastBlockUs,
+          peakBlockUs: cpu.peakBlockUs,
+          overrunCount: cpu.overrunCount,
+          quantumUs: cpu.quantumUs,
+          cpuLoad: cpu.cpuLoad,
+          avgBlockUs: cpu.avgBlockUs,
+          avgCpuLoad: cpu.avgCpuLoad,
+          overloadLevel: cpu.overloadLevel,
+          overloadEvents: cpu.overloadEvents,
+        };
+      }
       return {
         lastBlockUs: 0,
         peakBlockUs: 0,
@@ -193,13 +266,22 @@ function createRemoteGraphHostAdapter(sendRemoteWs) {
       return Promise.resolve(true);
     },
     getQualityReport() {
+      const cpu = typeof getRemoteMeters === 'function' ? getRemoteMeters()?.cpu : null;
+      const mode = cpu?.mode ?? QUALITY_MODES[qualityMode] ?? 'auto';
+      const overloadLevel = cpu?.overloadLevel ?? 0;
+      const effectiveTier =
+        cpu?.effectiveTier !== undefined
+          ? cpu.effectiveTier
+          : qualityMode === 0
+            ? overloadLevel
+            : qualityMode - 1;
       return {
-        mode: QUALITY_MODES[qualityMode] ?? 'auto',
-        effectiveTier: qualityMode === 0 ? 0 : qualityMode - 1,
-        offline: false,
-        overloadLevel: 0,
-        overloadEvents: 0,
-        avgCpuLoad: 0,
+        mode,
+        effectiveTier,
+        offline: Boolean(cpu?.offline),
+        overloadLevel,
+        overloadEvents: cpu?.overloadEvents ?? 0,
+        avgCpuLoad: cpu?.avgCpuLoad ?? 0,
         remote: true,
       };
     },
@@ -357,6 +439,8 @@ export class BrowserDeviceHost {
   #remoteAppState = null;
   #remoteAppStateListeners = new Set();
   #remoteMessageListeners = new Set();
+  #remoteMeters = Object.freeze({ rms: 0, peak: 0, nodeMeters: null, cpu: null });
+  #remoteMeterListeners = new Set();
   #modSources = Object.freeze([]);
   #modSourceByKey = new Map();
   #modRoutes = new Map();
@@ -378,6 +462,8 @@ export class BrowserDeviceHost {
   #networkReconnectMs = 500;
   #networkMeterTimer = null;
   #networkMeterLastNonZero = false;
+  #networkMeterTickCount = 0;
+  #networkMeterLastCpuSig = '';
   #defaultTapNodeId = null;
   #remoteClientMode = false;
   #remoteWsUrlOverride = null;
@@ -410,7 +496,10 @@ export class BrowserDeviceHost {
     }
     if (this.#remoteClientMode) {
       // Thin remote-client adapter: never touches AudioContext, AudioWorklet, or Wasm.
-      this.#host = createRemoteGraphHostAdapter((payload) => this.#sendRemoteWs(payload));
+      this.#host = createRemoteGraphHostAdapter(
+        (payload) => this.#sendRemoteWs(payload),
+        () => this.#remoteMeters,
+      );
       this.#preparedRuntime = null;
       return;
     }
@@ -2306,8 +2395,11 @@ export class BrowserDeviceHost {
   /** Read the latest chronological stereo PCM window + stereo RMS/peak/correlation from an `audioTap` probe node. */
   async readTap(processorOrKey, frames = 512) {
     this.#requireReady();
-    const nodeId = this.#resolveNodeId(processorOrKey, 'readTap');
     const clampedFrames = Math.max(16, Math.min(1024, Math.round(frames)));
+    if (this.#remoteClientMode) {
+      return this.#host.readAudioTap(0, clampedFrames);
+    }
+    const nodeId = this.#resolveNodeId(processorOrKey, 'readTap');
     const fast = this.#host.readAudioTap?.(nodeId, clampedFrames);
     if (fast) return fast;
     const offset = Math.max(0, 1024 - clampedFrames);
@@ -2398,45 +2490,127 @@ export class BrowserDeviceHost {
       this.#networkMeterTimer = null;
     }
     this.#networkMeterLastNonZero = false;
+    this.#networkMeterTickCount = 0;
+    this.#networkMeterLastCpuSig = '';
+  }
+
+  #buildHostCpuPayload() {
+    if (this.#remoteClientMode || !this.ready) return null;
+    let cpu = null;
+    let quality = null;
+    try {
+      cpu = this.readCpuTelemetry();
+    } catch {}
+    try {
+      quality = this.getQualityReport();
+    } catch {}
+    if (!cpu && !quality) return null;
+    return normalizeRemoteCpuPayload({
+      ...(cpu ?? {}),
+      ...(quality
+        ? {
+            mode: quality.mode,
+            effectiveTier: quality.effectiveTier,
+            offline: Boolean(quality.offline),
+            overloadLevel: quality.overloadLevel ?? cpu?.overloadLevel ?? 0,
+            overloadEvents: quality.overloadEvents ?? cpu?.overloadEvents ?? 0,
+            avgCpuLoad: quality.avgCpuLoad ?? cpu?.avgCpuLoad ?? 0,
+          }
+        : {}),
+    });
   }
 
   #startNetworkMeterPump() {
     this.#stopNetworkMeterPump();
-    if (this.#remoteClientMode || this.#defaultTapNodeId === null || this.#closed) return;
+    if (this.#remoteClientMode || this.#closed) return;
     const tapNodeId = this.#defaultTapNodeId;
     this.#networkMeterTimer = setInterval(() => {
       if (this.#closed || !this.ready || !this.#networkWs || this.#networkWs.readyState !== 1) {
         return;
       }
-      this.readTap(tapNodeId, 128)
-        .then((tap) => {
-          if (!tap || this.#closed || !this.#networkWs || this.#networkWs.readyState !== 1) return;
-          const rms = Math.max(Number(tap.rmsL) || 0, Number(tap.rmsR) || 0);
-          const peak = Math.max(Number(tap.peakL) || 0, Number(tap.peakR) || 0);
-          const nonZero = rms > 1e-6 || peak > 1e-6;
-          if (nonZero || this.#networkMeterLastNonZero) {
-            this.#networkMeterLastNonZero = nonZero;
-            this.publishNetworkMeters({ rms, peak });
-          }
-        })
-        .catch(() => {});
+      this.#networkMeterTickCount++;
+      const cpuTick = this.#networkMeterTickCount === 1 || this.#networkMeterTickCount % 2 === 0;
+      const emit = (rms, peak) => {
+        if (this.#closed || !this.#networkWs || this.#networkWs.readyState !== 1) return;
+        const nonZero = rms > 1e-6 || peak > 1e-6;
+        const cpu =
+          cpuTick || nonZero || this.#networkMeterLastNonZero ? this.#buildHostCpuPayload() : null;
+        const cpuSig = cpu
+          ? `${Math.round(cpu.avgCpuLoad * 10000)}:${cpu.mode ?? ''}:${cpu.effectiveTier ?? ''}:${cpu.overloadLevel}:${cpu.overloadEvents}:${cpu.overrunCount}`
+          : '';
+        const cpuChanged = Boolean(cpu && cpuSig !== this.#networkMeterLastCpuSig);
+        if (nonZero || this.#networkMeterLastNonZero || cpuChanged) {
+          this.#networkMeterLastNonZero = nonZero;
+          if (cpu) this.#networkMeterLastCpuSig = cpuSig;
+          this.publishNetworkMeters({ rms, peak, ...(cpu ? { cpu } : {}) });
+        }
+      };
+      if (tapNodeId !== null) {
+        this.readTap(tapNodeId, 128)
+          .then((tap) => {
+            if (!tap) {
+              if (cpuTick) emit(0, 0);
+              return;
+            }
+            const rms = Math.max(Number(tap.rmsL) || 0, Number(tap.rmsR) || 0);
+            const peak = Math.max(Number(tap.peakL) || 0, Number(tap.peakR) || 0);
+            emit(rms, peak);
+          })
+          .catch(() => {
+            if (cpuTick) emit(0, 0);
+          });
+      } else if (cpuTick) {
+        emit(0, 0);
+      }
     }, 100);
     if (typeof this.#networkMeterTimer.unref === 'function') {
       this.#networkMeterTimer.unref();
     }
   }
 
-  /** Publish live RMS / peak / custom node meter telemetry to the local preview MCP & Remote Touch bridge. */
-  publishNetworkMeters({ rms = 0, peak = 0, nodeMeters } = {}) {
+  /** Publish live RMS / peak / CPU / custom node meter telemetry to the local preview MCP & Remote Touch bridge. */
+  publishNetworkMeters({ rms = 0, peak = 0, nodeMeters, cpu } = {}) {
     if (this.#remoteClientMode) return false;
     const safeRms = Number.isFinite(Number(rms)) ? Math.max(0, Number(rms)) : 0;
     const safePeak = Number.isFinite(Number(peak)) ? Math.max(0, Number(peak)) : 0;
+    const normalizedCpu = cpu !== undefined ? normalizeRemoteCpuPayload(cpu) : null;
     return this.#sendRemoteWs({
       kind: 'meters',
       rms: safeRms,
       peak: safePeak,
       ...(nodeMeters !== undefined ? { nodeMeters } : {}),
+      ...(normalizedCpu ? { cpu: normalizedCpu } : {}),
     });
+  }
+
+  #applyRemoteMeters(patch) {
+    if (!patch || typeof patch !== 'object') return;
+    const prev = this.#remoteMeters;
+    const rms =
+      typeof patch.rms === 'number' && Number.isFinite(patch.rms)
+        ? Math.max(0, patch.rms)
+        : prev.rms;
+    const peak =
+      typeof patch.peak === 'number' && Number.isFinite(patch.peak)
+        ? Math.max(0, patch.peak)
+        : prev.peak;
+    const nodeMeters =
+      patch.nodeMeters !== undefined ? (patch.nodeMeters ?? null) : prev.nodeMeters;
+    const rawCpu =
+      patch.cpu && typeof patch.cpu === 'object'
+        ? patch.cpu
+        : patch.quality && typeof patch.quality === 'object'
+          ? patch.quality
+          : patch.avgCpuLoad !== undefined || patch.effectiveTier !== undefined
+            ? patch
+            : null;
+    const cpu = rawCpu ? normalizeRemoteCpuPayload(rawCpu) : prev.cpu;
+    this.#remoteMeters = Object.freeze({ rms, peak, nodeMeters, cpu });
+    for (const listener of this.#remoteMeterListeners) {
+      try {
+        listener(this.#remoteMeters);
+      } catch {}
+    }
   }
 
   #disconnectNetworkWs({ clearIntent = false } = {}) {
@@ -2642,6 +2816,15 @@ export class BrowserDeviceHost {
           this.#remoteAppState = msg.appState ?? null;
           this.#notifyRemoteAppState();
         }
+        if (
+          (msg.meters && typeof msg.meters === 'object') ||
+          (msg.quality && typeof msg.quality === 'object')
+        ) {
+          this.#applyRemoteMeters({
+            ...(msg.meters && typeof msg.meters === 'object' ? msg.meters : {}),
+            ...(msg.quality && typeof msg.quality === 'object' ? { quality: msg.quality } : {}),
+          });
+        }
         if (Array.isArray(msg.modRoutes) && this.ready) {
           this.#enqueueMod(async () => {
             this.#modPreview = null;
@@ -2686,6 +2869,10 @@ export class BrowserDeviceHost {
         this.#notifyRemoteAppState();
       } else if (msg.kind === 'app-message') {
         this.#notifyRemoteMessage(msg.payload, msg);
+      } else if (msg.kind === 'meters' || msg.kind === 'telemetry') {
+        this.#applyRemoteMeters(msg);
+      } else if (msg.kind === 'quality') {
+        this.#applyRemoteMeters(msg.quality && typeof msg.quality === 'object' ? msg.quality : msg);
       } else if (msg.kind === 'mod-route-set' && msg.route && this.ready) {
         this.#enqueueMod(() =>
           this.#applyModRoute(msg.route, { commit: true, suppressNetwork: true }),
@@ -3111,6 +3298,19 @@ export class BrowserDeviceHost {
       throw new TypeError('onRemoteAppState expects a listener function');
     this.#remoteAppStateListeners.add(listener);
     return () => this.#remoteAppStateListeners.delete(listener);
+  }
+
+  /** Read the latest Host RMS, peak, nodeMeters, and CPU telemetry cached in Remote Client mode. */
+  getRemoteMeters() {
+    return this.#remoteMeters;
+  }
+
+  /** Subscribe to live Host RMS, peak, nodeMeters, and CPU telemetry pushed over the Remote WebSocket. */
+  onRemoteMeters(listener) {
+    if (typeof listener !== 'function')
+      throw new TypeError('onRemoteMeters expects a listener function');
+    this.#remoteMeterListeners.add(listener);
+    return () => this.#remoteMeterListeners.delete(listener);
   }
 
   /**

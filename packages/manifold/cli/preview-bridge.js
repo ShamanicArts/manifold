@@ -545,14 +545,24 @@ function renderFullUiRemoteBridgeScript(compactUrl = '/__manifold/remote?mode=co
     compactUrl: COMPACT_URL,
     mode: 'full',
   };
+  window.__MANIFOLD_REMOTE_STATUS__ = {
+    state: 'wait',
+    label: 'Connecting…',
+    compactUrl: COMPACT_URL,
+  };
   let pillDot = null;
   let pillText = null;
   window.__manifoldSetRemotePill = (state, label) => {
+    const detail = { state, label, compactUrl: COMPACT_URL };
+    window.__MANIFOLD_REMOTE_STATUS__ = detail;
     if (pillDot) {
       pillDot.style.background =
         state === 'live' ? '#34d399' : state === 'wait' ? '#fbbf24' : '#f87171';
     }
     if (pillText) pillText.textContent = label;
+    try {
+      window.dispatchEvent(new CustomEvent('manifold-remote-status', { detail }));
+    } catch {}
   };
   const mountPill = () => {
     if (document.getElementById('mf-remote-pill')) return;
@@ -1547,6 +1557,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       modRoutes: latestModRoutes,
       modSources: latestModSources,
       appState: latestAppState,
+      meters: { ...lastMeters },
       status: getStatus(),
     };
   }
@@ -1838,6 +1849,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       if (typeof msg.rms === 'number' && Number.isFinite(msg.rms)) lastMeters.rms = msg.rms;
       if (typeof msg.peak === 'number' && Number.isFinite(msg.peak)) lastMeters.peak = msg.peak;
       if (msg.nodeMeters !== undefined) lastMeters.nodeMeters = msg.nodeMeters;
+      if (msg.cpu && typeof msg.cpu === 'object') lastMeters.cpu = msg.cpu;
       broadcastWs(msg, { exclude: client });
       return;
     }

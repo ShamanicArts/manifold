@@ -1286,3 +1286,145 @@ test('PreviewBridge security: loopback MCP rejects hostile Host/Origin headers a
     await new Promise((r) => srv.close(r));
   }
 });
+
+test('Remote Client telemetry: live Host meters + CPU relay through preview-bridge into getRemoteMeters/onRemoteMeters/readCpuTelemetry/getQualityReport and Full UI bridge exposes manifold-remote-status event', async () => {
+  const srv = await startPreviewServer();
+  const bridge = createPreviewNetworkBridge({
+    server: srv,
+    getDeviceMetadata: () => ({
+      name: 'VigorRemote',
+      controls: [{ path: '/cutoff', label: 'Cutoff', min: 20, max: 20000, default: 1200 }],
+    }),
+  });
+  const { port } = srv.address();
+
+  let hostWs = null;
+  let remoteHost = null;
+  try {
+    const st = await bridge.configure({
+      remoteUiEnabled: true,
+      remoteUiPort: 0,
+      remoteBindAddr: '127.0.0.1',
+    });
+    assert.ok(st.remoteFullUiUrl);
+
+    // 1. Verify injected Full Plugin UI bridge exposes __MANIFOLD_REMOTE_STATUS__ and dispatches manifold-remote-status.
+    const fullRes = await fetch(st.remoteFullUiUrl, { headers: { connection: 'close' } });
+    assert.equal(fullRes.status, 200);
+    const fullHtml = await fullRes.text();
+    assert.ok(fullHtml.includes('window.__MANIFOLD_REMOTE_STATUS__'));
+    assert.ok(fullHtml.includes("new CustomEvent('manifold-remote-status'"));
+
+    // 2. Connect a simulated Host WS and a zero-lowering Remote Client.
+    hostWs = new WebSocket(`ws://127.0.0.1:${port}/__manifold/ws?role=host`);
+    await new Promise((r) => hostWs.addEventListener('open', r, { once: true }));
+    hostWs.send(
+      JSON.stringify({
+        kind: 'hello',
+        role: 'host',
+        name: 'VigorRemote',
+        controls: [{ path: '/cutoff', label: 'Cutoff', min: 20, max: 20000, default: 1200 }],
+        values: { cutoff: 1200 },
+      }),
+    );
+
+    remoteHost = new BrowserDeviceHost(null, {
+      remoteClient: true,
+      remoteWsUrl: `ws://127.0.0.1:${port}/__manifold/ws?role=remote`,
+    });
+    await remoteHost.prepareRemote({ timeoutMs: 2000 });
+
+    const seen = [];
+    const unsub = remoteHost.onRemoteMeters((m) => seen.push(m));
+
+    // 3. Push active Host meters + CPU load (34% load, Live tier, 1 overload event).
+    hostWs.send(
+      JSON.stringify({
+        kind: 'meters',
+        rms: 0.42,
+        peak: 0.88,
+        nodeMeters: { out: [0.42, 0.88] },
+        cpu: {
+          avgCpuLoad: 0.34,
+          avgBlockUs: 907,
+          lastBlockUs: 920,
+          peakBlockUs: 1240,
+          quantumUs: 2667,
+          overloadLevel: 1,
+          overloadEvents: 2,
+          overrunCount: 1,
+          mode: 'auto',
+          effectiveTier: 'live',
+          offline: false,
+        },
+      }),
+    );
+
+    await waitForCondition(
+      () => remoteHost.getRemoteMeters().rms > 0.4,
+      2000,
+      'remote received active meters + cpu',
+    );
+    const activeMeters = remoteHost.getRemoteMeters();
+    assert.ok(Math.abs(activeMeters.rms - 0.42) < 1e-6);
+    assert.ok(Math.abs(activeMeters.peak - 0.88) < 1e-6);
+    assert.deepEqual(activeMeters.nodeMeters, { out: [0.42, 0.88] });
+
+    const cpu = remoteHost.readCpuTelemetry();
+    assert.ok(Math.abs(cpu.avgCpuLoad - 0.34) < 1e-6);
+    assert.equal(cpu.avgBlockUs, 907);
+    assert.equal(cpu.peakBlockUs, 1240);
+    assert.equal(cpu.overloadLevel, 1);
+    assert.equal(cpu.overloadEvents, 2);
+    assert.equal(cpu.overrunCount, 1);
+
+    const report = remoteHost.getQualityReport();
+    assert.equal(report.mode, 'auto');
+    assert.equal(report.effectiveTier, 1);
+    assert.ok(Math.abs(report.avgCpuLoad - 0.34) < 1e-6);
+    assert.equal(report.overloadLevel, 1);
+    assert.equal(report.remote, true);
+
+    const tap = await remoteHost.readTap('out', 64);
+    assert.ok(Math.abs(tap.rmsL - 0.42) < 1e-6);
+    assert.ok(Math.abs(tap.peakL - 0.88) < 1e-6);
+
+    // 4. Push idle drop-back to 0% CPU and 0 RMS — verify it drops cleanly without freezing.
+    const seenBeforeIdle = seen.length;
+    hostWs.send(
+      JSON.stringify({
+        kind: 'meters',
+        rms: 0,
+        peak: 0,
+        cpu: {
+          avgCpuLoad: 0,
+          avgBlockUs: 0,
+          lastBlockUs: 0,
+          peakBlockUs: 1240,
+          quantumUs: 2667,
+          overloadLevel: 0,
+          overloadEvents: 2,
+          overrunCount: 1,
+          mode: 'auto',
+          effectiveTier: 'studio',
+          offline: false,
+        },
+      }),
+    );
+    await waitForCondition(
+      () => seen.length > seenBeforeIdle && remoteHost.getRemoteMeters().rms === 0,
+      2000,
+      'remote received idle drop-back',
+    );
+    assert.equal(remoteHost.getRemoteMeters().rms, 0);
+    assert.equal(remoteHost.readCpuTelemetry().avgCpuLoad, 0);
+    assert.equal(remoteHost.getQualityReport().effectiveTier, 0);
+
+    unsub();
+  } finally {
+    await remoteHost?.close().catch(() => {});
+    if (hostWs && hostWs.readyState <= 1) hostWs.close();
+    bridge.close();
+    await new Promise((r) => srv.close(r));
+  }
+});

@@ -19,6 +19,8 @@ export type {
   DeviceControlInfo,
   PreviewNetworkConfig,
   PreviewNetworkStatus,
+  RemoteCpuTelemetrySnapshot,
+  RemoteMetersSnapshot,
 } from './device-browser.js';
 
 export * from './graph-host.js';
@@ -110,6 +112,8 @@ export interface StartedDevice
     | 'setRemoteAppState'
     | 'getRemoteAppState'
     | 'onRemoteAppState'
+    | 'getRemoteMeters'
+    | 'onRemoteMeters'
     | 'publishNetworkMeters'
     | 'setMorphLocks'
     | 'setMorphQualityTier'

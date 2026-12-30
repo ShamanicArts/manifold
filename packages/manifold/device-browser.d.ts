@@ -123,6 +123,34 @@ export interface PreviewNetworkStatus {
   readonly error: string | null;
 }
 
+/**
+ * @experimental Remote CPU & quality telemetry snapshot pushed from Host to Remote Client.
+ */
+export interface RemoteCpuTelemetrySnapshot {
+  readonly lastBlockUs: number;
+  readonly peakBlockUs: number;
+  readonly overrunCount: number;
+  readonly quantumUs: number;
+  readonly cpuLoad: number;
+  readonly avgBlockUs: number;
+  readonly avgCpuLoad: number;
+  readonly overloadLevel: 0 | 1 | 2;
+  readonly overloadEvents: number;
+  readonly mode?: string;
+  readonly effectiveTier?: 0 | 1 | 2;
+  readonly offline?: boolean;
+}
+
+/**
+ * @experimental Live Host output VU + CPU telemetry snapshot cached on Remote Client.
+ */
+export interface RemoteMetersSnapshot {
+  readonly rms: number;
+  readonly peak: number;
+  readonly nodeMeters: unknown;
+  readonly cpu: RemoteCpuTelemetrySnapshot | null;
+}
+
 /** Runs a Device in Web Audio. Uses prepared off-thread execution when cross-origin isolated,
  *  and automatically falls back to AudioWorklet execution in non-isolated pages/iframes. */
 export class BrowserDeviceHost {
@@ -337,13 +365,24 @@ export class BrowserDeviceHost {
    */
   onRemoteAppState<T = unknown>(listener: (state: T | null) => void): () => void;
   /**
+   * @experimental Remote telemetry primitive — subject to refinement before v1 lock.
+   * Read the latest Host RMS, peak, nodeMeters, and CPU telemetry cached in Remote Client mode.
+   */
+  getRemoteMeters(): RemoteMetersSnapshot;
+  /**
+   * @experimental Remote telemetry primitive — subject to refinement before v1 lock.
+   * Subscribe to live Host RMS, peak, nodeMeters, and CPU telemetry pushed over the Remote WebSocket.
+   */
+  onRemoteMeters(listener: (meters: RemoteMetersSnapshot) => void): () => void;
+  /**
    * @experimental Preview MCP / Remote Touch meter telemetry bridge — subject to refinement before v1 lock.
-   * Publish live RMS / peak / custom node meter telemetry to the local preview MCP & Remote Touch bridge.
+   * Publish live RMS / peak / CPU / custom node meter telemetry to the local preview MCP & Remote Touch bridge.
    */
   publishNetworkMeters(meters: {
     readonly rms?: number;
     readonly peak?: number;
     readonly nodeMeters?: unknown;
+    readonly cpu?: Partial<RemoteCpuTelemetrySnapshot> | null;
   }): boolean;
   /** Compile and install a low-level RT `MorphBank` on `NodeId(0)` for audio-thread Voronoi/1D/2D morphing. */
   setMorphBank(spec: RtMorphBankSpec): Promise<boolean>;
