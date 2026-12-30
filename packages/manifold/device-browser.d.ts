@@ -48,42 +48,77 @@ export type BrowserDeviceOptions = Pick<
   maxModRoutes?: number;
   /** Optional base URL for the `manifold preview` opt-in local OSC/OSCQuery/Remote Touch bridge (default relative `""`). */
   bridgeUrl?: string;
-  /** Run as a thin zero-audio remote UI client piped over the Remote Touch WebSocket (auto-enabled when `globalThis.__MANIFOLD_REMOTE_CLIENT__` is present). */
+  /**
+   * @experimental Remote Full Plugin UI wire mode — subject to refinement before v1 lock.
+   * Run as a thin zero-audio remote UI client piped over the Remote Touch WebSocket (auto-enabled when `globalThis.__MANIFOLD_REMOTE_CLIENT__` is present).
+   */
   remoteClient?: boolean;
-  /** Optional explicit WebSocket URL override for `remoteClient` mode (defaults to `location` + `/__manifold/ws?role=remote`). */
+  /**
+   * @experimental Remote Full Plugin UI wire mode — subject to refinement before v1 lock.
+   * Optional explicit WebSocket URL override for `remoteClient` mode (defaults to `location` + `/__manifold/ws?role=remote`).
+   */
   remoteWsUrl?: string;
 };
 
-/** Configuration payload for the opt-in `manifold preview` local network control bridge. */
+/** Configuration payload for the opt-in `manifold preview` local network control & MCP bridge. */
 export interface PreviewNetworkConfig {
   readonly active?: boolean;
   readonly oscEnabled?: boolean;
   readonly oscPort?: number;
+  readonly oscBindAddr?: string;
   readonly oscQueryEnabled?: boolean;
   readonly oscQueryPort?: number;
+  readonly oscQueryBindAddr?: string;
   readonly oscFeedbackTarget?: string | null;
   readonly remoteUiEnabled?: boolean;
   readonly remoteUiPort?: number;
   readonly remoteBindAddr?: string;
+  /** @experimental Opt-in per-plugin Streamable HTTP MCP server (`POST /mcp`). */
+  readonly mcpEnabled?: boolean;
+  /** @experimental Explicit TCP port for the per-plugin MCP server (`0` = auto). */
+  readonly mcpPort?: number;
+  /** @experimental Bind address for the per-plugin MCP server (defaults to `127.0.0.1`). */
+  readonly mcpBindAddr?: string;
+  /** @experimental Optional sticky bearer token when binding MCP on non-loopback interfaces. */
+  readonly mcpToken?: string | null;
   readonly bridgeUrl?: string;
   readonly name?: string;
   readonly controls?: readonly Record<string, unknown>[] | Readonly<Record<string, unknown>>;
 }
 
-/** Live status snapshot returned by the `manifold preview` local network bridge. */
+/** Live status snapshot returned by the `manifold preview` local network & MCP bridge. */
 export interface PreviewNetworkStatus {
   readonly active: boolean;
   readonly oscEnabled: boolean;
   readonly oscPort: number;
+  readonly oscBindAddr?: string;
   readonly oscQueryEnabled: boolean;
   readonly oscQueryUrl: string | null;
+  readonly oscQueryBindAddr?: string;
   readonly oscFeedbackTarget?: string | null;
   readonly remoteUiEnabled: boolean;
   readonly remoteUiPort?: number;
   readonly remoteBindAddr?: string;
   readonly remoteUiUrl: string | null;
+  /** @experimental Full Plugin UI remote URL when an authored plugin face is served. */
+  readonly remoteFullUiUrl?: string | null;
   readonly remoteWsUrl?: string | null;
+  readonly reachableUrls?: readonly string[];
+  readonly hasFullUi?: boolean;
+  readonly hostConnected?: boolean;
   readonly remoteClients: number;
+  /** @experimental Whether the opt-in per-plugin MCP HTTP server is active. */
+  readonly mcpEnabled?: boolean;
+  /** @experimental Bound TCP port for the per-plugin MCP server (`0` when disabled). */
+  readonly mcpPort?: number;
+  /** @experimental Bound IP address for the per-plugin MCP server. */
+  readonly mcpBindAddr?: string;
+  /** @experimental Reachable `POST /mcp` endpoint URL when MCP is enabled. */
+  readonly mcpUrl?: string | null;
+  /** @experimental Bearer token required for non-loopback MCP binds (`null` on loopback). */
+  readonly mcpToken?: string | null;
+  /** @experimental Stable instance ID registered for `manifold mcp list` / `proxy`. */
+  readonly mcpInstanceId?: string | null;
   readonly paramCount: number;
   readonly error: string | null;
 }
@@ -96,7 +131,10 @@ export class BrowserDeviceHost {
   readonly diagnostics: BrowserGraphHost['diagnostics'];
   /** Prepare once; the caller controls its own sources and output routing. In `remoteClient` mode, `device` may be omitted to hydrate directly from the host WebSocket `snapshot`. */
   prepare(device?: Device | null): Promise<this>;
-  /** Prepare as an ultra-thin zero-lowering Remote UI client hydrated directly from the host WebSocket `snapshot` (no DSP graph lowering, no AudioContext/Wasm). */
+  /**
+   * @experimental Zero-lowering Remote UI client wire protocol — subject to refinement before v1 lock.
+   * Prepare as an ultra-thin zero-lowering Remote UI client hydrated directly from the host WebSocket `snapshot` (no DSP graph lowering, no AudioContext/Wasm).
+   */
   prepareRemote(options?: {
     readonly remoteWsUrl?: string;
     readonly name?: string;
@@ -271,19 +309,37 @@ export class BrowserDeviceHost {
   getMorphEditorMeta(): unknown;
   /** Subscribe to MorphBank metadata / slot changes (local installs/clears and inbound Remote Touch `snapshot` / `morph-state`). */
   onMorphState(listener: (state: MorphStateEvent) => void): () => void;
-  /** Send an opaque JSON-serializable app-sync message over the Remote Touch WebSocket (Host <-> Remotes). */
+  /**
+   * @experimental Remote app-sync WebSocket protocol — subject to refinement before v1 lock.
+   * Send an opaque JSON-serializable app-sync message over the Remote Touch WebSocket (Host <-> Remotes).
+   */
   sendRemoteMessage(payload: unknown): boolean;
-  /** Subscribe to inbound opaque `app-message` payloads relayed over the Remote Touch WebSocket. */
+  /**
+   * @experimental Remote app-sync WebSocket protocol — subject to refinement before v1 lock.
+   * Subscribe to inbound opaque `app-message` payloads relayed over the Remote Touch WebSocket.
+   */
   onRemoteMessage(
     listener: (payload: unknown, envelope: Readonly<Record<string, unknown>>) => void,
   ): () => void;
-  /** Publish the plugin's opaque cached app state (cached for newly joining Remotes and broadcast live). */
+  /**
+   * @experimental Remote app-sync WebSocket protocol — subject to refinement before v1 lock.
+   * Publish the plugin's opaque cached app state (cached for newly joining Remotes and broadcast live).
+   */
   setRemoteAppState<T = unknown>(state: T | null): T | null;
-  /** Read the latest cached opaque Remote app state. */
+  /**
+   * @experimental Remote app-sync WebSocket protocol — subject to refinement before v1 lock.
+   * Read the latest cached opaque Remote app state.
+   */
   getRemoteAppState<T = unknown>(): T | null;
-  /** Subscribe to cached opaque `app-state` updates (fires on `snapshot` and live `app-state` pushes). */
+  /**
+   * @experimental Remote app-sync WebSocket protocol — subject to refinement before v1 lock.
+   * Subscribe to cached opaque `app-state` updates (fires on `snapshot` and live `app-state` pushes).
+   */
   onRemoteAppState<T = unknown>(listener: (state: T | null) => void): () => void;
-  /** Publish live RMS / peak / custom node meter telemetry to the local preview MCP & Remote Touch bridge. */
+  /**
+   * @experimental Preview MCP / Remote Touch meter telemetry bridge — subject to refinement before v1 lock.
+   * Publish live RMS / peak / custom node meter telemetry to the local preview MCP & Remote Touch bridge.
+   */
   publishNetworkMeters(meters: {
     readonly rms?: number;
     readonly peak?: number;

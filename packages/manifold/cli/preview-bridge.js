@@ -313,7 +313,7 @@ function encodeWsFrame(opcode, payloadBuf) {
   return Buffer.concat([header, payload]);
 }
 
-function createWsClient(socket, { role, onText, onClose }) {
+function createWsClient(socket, { role, isLocalPeer = true, onText, onClose }) {
   let buffer = Buffer.alloc(0);
   let closed = false;
   let fragOpcode = 0;
@@ -321,6 +321,7 @@ function createWsClient(socket, { role, onText, onClose }) {
 
   const client = {
     role,
+    isLocalPeer: Boolean(isLocalPeer),
     socket,
     get closed() {
       return closed;
@@ -1690,19 +1691,21 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.kind === 'hello') {
-      if (msg.role === 'host' || msg.role === 'remote') {
-        client.role = msg.role;
+      if (msg.role === 'host' && client.isLocalPeer) {
+        client.role = 'host';
+      } else if (msg.role === 'remote' || !client.isLocalPeer) {
+        client.role = 'remote';
       }
-      if (typeof msg.name === 'string' && msg.name.trim()) {
-        overrideDeviceName = msg.name.trim();
-      }
-      if (msg.controls) {
-        overrideControls = normalizeControlsList(msg.controls);
-      }
-      if (Array.isArray(msg.presets)) {
-        overridePresets = normalizePresetsList(msg.presets);
-      }
-      if (client.role === 'host') {
+      if (client.role === 'host' && client.isLocalPeer) {
+        if (typeof msg.name === 'string' && msg.name.trim()) {
+          overrideDeviceName = msg.name.trim();
+        }
+        if (msg.controls) {
+          overrideControls = normalizeControlsList(msg.controls);
+        }
+        if (Array.isArray(msg.presets)) {
+          overridePresets = normalizePresetsList(msg.presets);
+        }
         if (typeof msg.appOrigin === 'string' && msg.appOrigin.trim()) {
           remoteAppOrigin = msg.appOrigin.trim();
         }
@@ -1724,12 +1727,12 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
         if (Object.hasOwn(msg, 'appState')) {
           latestAppState = msg.appState ?? null;
         }
-      }
-      if (msg.values && typeof msg.values === 'object') {
-        for (const [k, v] of Object.entries(msg.values)) {
-          if (typeof v === 'number' && Number.isFinite(v)) {
-            const p = k.startsWith('/') ? k : `/${k}`;
-            liveValues.set(p, v);
+        if (msg.values && typeof msg.values === 'object') {
+          for (const [k, v] of Object.entries(msg.values)) {
+            if (typeof v === 'number' && Number.isFinite(v)) {
+              const p = k.startsWith('/') ? k : `/${k}`;
+              liveValues.set(p, v);
+            }
           }
         }
       }
@@ -2090,6 +2093,18 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       return;
     }
     const requireAuth = !isLoopbackAddress(mcpBindAddr);
+    if (!requireAuth) {
+      const hostHeader = String(req.headers.host ?? '').trim();
+      if (hostHeader && !isLoopbackAddress(hostHeader)) {
+        sendJson(res, 403, { error: 'Forbidden: non-loopback Host header' }, req);
+        return;
+      }
+      const originHeader = String(req.headers.origin ?? '').trim();
+      if (originHeader && !isLoopbackOrigin(originHeader)) {
+        sendJson(res, 403, { error: 'Forbidden: non-loopback Origin header' }, req);
+        return;
+      }
+    }
     if (requireAuth) {
       const authHeader = String(req.headers.authorization ?? '');
       const provided = authHeader.startsWith('Bearer ')
@@ -2399,7 +2414,14 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
 
     const roleParam = parsed.searchParams.get('role');
     const isLocalPeer = isLoopbackAddress(socket.remoteAddress);
-    const role = roleParam === 'host' ? 'host' : roleParam === 'remote' ? 'remote' : 'client';
+    const role =
+      roleParam === 'host' && isLocalPeer
+        ? 'host'
+        : roleParam === 'remote'
+          ? 'remote'
+          : isLocalPeer
+            ? 'client'
+            : 'remote';
 
     if ((role === 'remote' || !isLocalPeer) && !remoteUiEnabled) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
@@ -2434,6 +2456,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
 
     const client = createWsClient(socket, {
       role,
+      isLocalPeer,
       onText: handleWsMessage,
       onClose: (c) => {
         if (wsClients.delete(c)) {

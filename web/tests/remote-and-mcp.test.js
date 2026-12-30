@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { createSocket } from 'node:dgram';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,7 +37,9 @@ function fetchFresh(url, init = {}) {
   });
 }
 
-function startPreviewServer(html = '<!doctype html><html><head><title>Morphulator</title></head><body><div id="stage"></div></body></html>') {
+function startPreviewServer(
+  html = '<!doctype html><html><head><title>Morphulator</title></head><body><div id="stage"></div></body></html>',
+) {
   return new Promise((resolve, reject) => {
     const srv = createServer((req, res) => {
       if (req.url === '/' || req.url === '/index.html') {
@@ -336,7 +338,10 @@ test('Full Plugin UI Remote Mode: BrowserDeviceHost & startInstrument boot with 
     assert.equal(await remoteHost.setControl('cutoff', 2400), 2400);
     const snap = await remoteHost.setControls({ morphX: 0.65, morphY: 0.35 });
     assert.equal(snap.morphX, 0.65);
-    assert.equal(await remoteHost.sendMidi('midi', { type: 'noteOn', note: 60, velocity: 0.8 }), true);
+    assert.equal(
+      await remoteHost.sendMidi('midi', { type: 'noteOn', note: 60, velocity: 0.8 }),
+      true,
+    );
 
     assert.equal(
       await remoteHost.setMorphBank({
@@ -354,7 +359,10 @@ test('Full Plugin UI Remote Mode: BrowserDeviceHost & startInstrument boot with 
     assert.equal(weights.editorMeta?.fieldName, 'Remote Field');
     assert.equal(await remoteHost.moveMorphSite('s1', 0.2, 0.8), true);
     assert.equal(
-      await remoteHost.setMorphLocks({ clear: true, entries: [{ control: 'cutoff', locked: true }] }),
+      await remoteHost.setMorphLocks({
+        clear: true,
+        entries: [{ control: 'cutoff', locked: true }],
+      }),
       true,
     );
     assert.equal(await remoteHost.setMorphQualityTier('live'), true);
@@ -549,7 +557,11 @@ test('Combined Remote + OSC UDP + OSCQuery: sticky ports survive toggles, single
       remoteBindAddr: '0.0.0.0',
     });
     assert.equal(st2.oscPort, st1.oscPort, 'OSC UDP port must stay sticky when toggling Remote UI');
-    assert.equal(st2.oscQueryUrl, st1.oscQueryUrl, 'OSCQuery port must stay sticky when toggling Remote UI');
+    assert.equal(
+      st2.oscQueryUrl,
+      st1.oscQueryUrl,
+      'OSCQuery port must stay sticky when toggling Remote UI',
+    );
     assert.ok(st2.remoteUiPort > 0);
 
     // Remote HTTP port (:4780) ALSO serves /__manifold/oscquery and /?HOST_INFO
@@ -587,7 +599,11 @@ test('Combined Remote + OSC UDP + OSCQuery: sticky ports survive toggles, single
         remoteUiPort: 0,
         remoteBindAddr: '0.0.0.0',
       });
-      await waitForCondition(() => apiBridge.getStatus().hostConnected === true, 3000, 'hostConnected');
+      await waitForCondition(
+        () => apiBridge.getStatus().hostConnected === true,
+        3000,
+        'hostConnected',
+      );
 
       // Connect a remote BrowserDeviceHost to test onMorphState + bidirectional sync
       remoteClient = new BrowserDeviceHost(null, {
@@ -653,9 +669,7 @@ test('Combined Remote + OSC UDP + OSCQuery: sticky ports survive toggles, single
         1,
         'host must fire exactly 1 onControl tick (no duplicate f32 round-trip tick)',
       );
-      const echoedBackToSpy = spyMsgs.filter(
-        (m) => m.kind === 'parameter' && m.path === '/morphX',
-      );
+      const echoedBackToSpy = spyMsgs.filter((m) => m.kind === 'parameter' && m.path === '/morphX');
       assert.equal(
         echoedBackToSpy.length,
         0,
@@ -810,7 +824,11 @@ test('Browser MCP end-to-end against real Wasm BrowserDeviceHost: audition_notes
       });
       assert.equal(st.mcpEnabled, true);
       assert.ok(st.mcpUrl);
-      await waitForCondition(() => apiBridge.getStatus().hostConnected === true, 3000, 'mcp hostConnected');
+      await waitForCondition(
+        () => apiBridge.getStatus().hostConnected === true,
+        3000,
+        'mcp hostConnected',
+      );
 
       const rpc = async (id, name, args = {}) => {
         const resp = await realFetch(st.mcpUrl, {
@@ -825,7 +843,11 @@ test('Browser MCP end-to-end against real Wasm BrowserDeviceHost: audition_notes
         });
         assert.equal(resp.status, 200);
         const body = await resp.json();
-        assert.equal(body.result.isError, false, `MCP tool ${name} failed: ${JSON.stringify(body)}`);
+        assert.equal(
+          body.result.isError,
+          false,
+          `MCP tool ${name} failed: ${JSON.stringify(body)}`,
+        );
         return body.result.structuredContent;
       };
 
@@ -943,7 +965,11 @@ test('Zero-lowering Dumb Remote Client: prepareRemote() hydrates controls/preset
         remoteUiPort: 0,
         remoteBindAddr: '127.0.0.1',
       });
-      await waitForCondition(() => apiBridge.getStatus().hostConnected === true, 3000, 'hostConnected');
+      await waitForCondition(
+        () => apiBridge.getStatus().hostConnected === true,
+        3000,
+        'hostConnected',
+      );
 
       // Spy WS to inspect exact frames forwarded across bridge
       const remoteWsUrl = `ws://127.0.0.1:${st.remoteUiPort}/__manifold/ws?role=remote`;
@@ -972,7 +998,11 @@ test('Zero-lowering Dumb Remote Client: prepareRemote() hydrates controls/preset
       await dumbRemote.prepare(); // delegates to prepareRemote() automatically!
       assert.equal(dumbRemote.ready, true);
       assert.ok(dumbRemote.controls.cutoff, 'cutoff hydrated from WS snapshot');
-      assert.equal(dumbRemote.controls.cutoff.scale, 'log', 'log scale preserved across WS snapshot');
+      assert.equal(
+        dumbRemote.controls.cutoff.scale,
+        'log',
+        'log scale preserved across WS snapshot',
+      );
       assert.ok(dumbRemote.controls.morphX, 'morphX hydrated from WS snapshot');
       assert.deepEqual(
         dumbRemote.presets.map((p) => p.name),
@@ -1001,7 +1031,11 @@ test('Zero-lowering Dumb Remote Client: prepareRemote() hydrates controls/preset
 
       const batchedFrames = spyFrames.filter((f) => f.kind === 'parameters');
       const singleFrames = spyFrames.filter((f) => f.kind === 'parameter');
-      assert.equal(batchedFrames.length, 1, 'expected exactly 1 batched { kind: "parameters" } frame');
+      assert.equal(
+        batchedFrames.length,
+        1,
+        'expected exactly 1 batched { kind: "parameters" } frame',
+      );
       assert.equal(singleFrames.length, 0, 'expected 0 individual { kind: "parameter" } frames');
       assert.equal(Object.keys(batchedFrames[0].values).length, 3);
 
@@ -1043,7 +1077,14 @@ test('Multi-touch UI controls: second finger (isPrimary: false) drives a second 
       dispatch: (type, ev) => {
         for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
       },
-      getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 24, right: 200, bottom: 24 }),
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        width: 200,
+        height: 24,
+        right: 200,
+        bottom: 24,
+      }),
       setPointerCapture: () => {},
       releasePointerCapture: () => {},
       replaceChildren: (...nodes) => {
@@ -1093,8 +1134,18 @@ test('Multi-touch UI controls: second finger (isPrimary: false) drives a second 
   });
 
   elA.dispatch('pointermove', { pointerId: 1, isPrimary: true, clientX: 40, preventDefault() {} });
-  elA.dispatch('pointermove', { pointerId: 3, isPrimary: false, clientX: 195, preventDefault() {} });
-  elB.dispatch('pointermove', { pointerId: 2, isPrimary: false, clientX: 120, preventDefault() {} });
+  elA.dispatch('pointermove', {
+    pointerId: 3,
+    isPrimary: false,
+    clientX: 195,
+    preventDefault() {},
+  });
+  elB.dispatch('pointermove', {
+    pointerId: 2,
+    isPrimary: false,
+    clientX: 120,
+    preventDefault() {},
+  });
 
   assert.deepEqual(movesA, [[1, 40]], 'A tracks only its owning pointer 1');
   assert.deepEqual(movesB, [[2, 120]], 'B accepts non-primary finger 2 simultaneously');
@@ -1134,6 +1185,104 @@ test('Multi-touch UI controls: second finger (isPrimary: false) drives a second 
     shiftKey: false,
     preventDefault() {},
   });
-  assert.ok(values.length > 0 && values.at(-1) > 0.5, `expected slider to drag with Finger 2 (isPrimary: false), got ${JSON.stringify(values)}`);
+  assert.ok(
+    values.length > 0 && values.at(-1) > 0.5,
+    `expected slider to drag with Finger 2 (isPrimary: false), got ${JSON.stringify(values)}`,
+  );
   slider.destroy();
+});
+
+test('PreviewBridge security: loopback MCP rejects hostile Host/Origin headers and remote WS cannot overwrite host metadata', async () => {
+  const srv = await startPreviewServer();
+  const bridge = createPreviewNetworkBridge({
+    server: srv,
+    getDeviceMetadata: () => ({
+      name: 'SecureSynth',
+      controls: [{ path: '/cutoff', label: 'Cutoff', min: 20, max: 20000, default: 1000 }],
+    }),
+  });
+  const { port } = srv.address();
+
+  let remoteWs = null;
+  try {
+    const st = await bridge.configure({
+      mcpEnabled: true,
+      mcpPort: 0,
+      mcpBindAddr: '127.0.0.1',
+      remoteUiEnabled: true,
+      remoteUiPort: 0,
+      remoteBindAddr: '127.0.0.1',
+    });
+    assert.equal(st.mcpEnabled, true);
+    const mcpPort = st.mcpPort;
+    assert.ok(mcpPort > 0);
+
+    // 1. Hostile Origin on loopback MCP must be rejected with 403 (DNS-rebinding protection).
+    const badOrigin = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://evil.example',
+        connection: 'close',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    assert.equal(badOrigin.status, 403);
+    await badOrigin.text();
+
+    // 2. Hostile Host header on loopback MCP must be rejected with 403.
+    const rawHostReject = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: '127.0.0.1',
+          port: mcpPort,
+          path: '/mcp',
+          method: 'POST',
+          headers: {
+            Host: 'evil.example:8080',
+            'Content-Type': 'application/json',
+            Connection: 'close',
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode));
+        },
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }));
+    });
+    assert.equal(rawHostReject, 403);
+
+    // 3. A remote WS client sending `hello` with spoofed `name` / `controls` / `appOrigin`
+    //    must NOT overwrite host metadata.
+    remoteWs = new WebSocket(`ws://127.0.0.1:${port}/__manifold/ws?role=remote`);
+    const snapshots = [];
+    remoteWs.addEventListener('message', (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data));
+        if (msg.kind === 'snapshot') snapshots.push(msg);
+      } catch {}
+    });
+    await new Promise((r) => remoteWs.addEventListener('open', r, { once: true }));
+    await waitForCondition(() => snapshots.length >= 1, 2000, 'initial remote snapshot');
+    remoteWs.send(
+      JSON.stringify({
+        kind: 'hello',
+        role: 'remote',
+        name: 'HijackedName',
+        appOrigin: 'http://127.0.0.1:9999',
+        controls: [{ path: '/pwned', label: 'Pwned', min: 0, max: 1, default: 0 }],
+      }),
+    );
+    await waitForCondition(() => snapshots.length >= 2, 2000, 'post-hello snapshot');
+    const after = snapshots.at(-1);
+    assert.equal(after.name, 'SecureSynth');
+    assert.equal(after.controls.length, 1);
+    assert.equal(after.controls[0].path, '/cutoff');
+  } finally {
+    if (remoteWs && remoteWs.readyState <= 1) remoteWs.close();
+    bridge.close();
+    await new Promise((r) => srv.close(r));
+  }
 });
