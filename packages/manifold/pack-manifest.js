@@ -3,155 +3,9 @@
  * Official modular `.wasm` node packs loaded on demand by BrowserGraphHost
  * and headless renderDevice through the `manifold-node-v1` dynamic module ABI.
  */
+import { PACK_TYPES_BY_ID, resolvePackId } from './pack-types.js';
 
-const FX_TYPES = Object.freeze([
-  'allpass',
-  'analog-filter',
-  'biquad',
-  'bit-crusher',
-  'chorus',
-  'comb',
-  'compressor',
-  'convolver',
-  'delay-tap',
-  'diffuser',
-  'distortion',
-  'early-reflections',
-  'fdn-tank',
-  'formant-filter',
-  'frequency-shift',
-  'gain-computer',
-  'stereo-detector',
-  'hilbert-transform',
-  'limiter',
-  'micro-looper',
-  'mid-side',
-  'mod-delay',
-  'modal-bank',
-  'multiband-dynamics',
-  'multiband-split',
-  'multitap-delay',
-  'noise-gate',
-  'phaser',
-  'pitch-shifter',
-  'resonator',
-  'reverb',
-  'reverse-delay',
-  'shimmer',
-  'stereo-delay',
-  'stereo-widener',
-  'stutter',
-  'time-shaper',
-  'transient-shaper',
-  'wave-shaper',
-  'wavefolder',
-]);
-
-// Modern synthesis generators served by `packs/manifold-synth.wasm` over `manifold-node-v1`.
-const SYNTH_TYPES = Object.freeze([
-  'bowed-string',
-  'chaos-osc',
-  'cv-quantizer',
-  'fm-operator',
-  'hammer-bank',
-  'membrane-drum',
-  'mod-matrix',
-  'mseg',
-  'plucked-string',
-  'quadrature-osc',
-  'schmitt-trigger',
-  'through-zero-osc',
-  'vented-reed',
-  'wavetable-osc',
-]);
-
-// Spatial & First-Order Ambisonics (ACN/SN3D) nodes served by `packs/manifold-spatial.wasm`.
-const SPATIAL_TYPES = Object.freeze([
-  'foa-binaural',
-  'foa-decoder',
-  'foa-encoder',
-  'foa-mixer',
-  'foa-reverb',
-  'foa-rotator',
-  'spatial-panner',
-]);
-
-// DAW, timeline, mixing & R128 metering nodes served by `packs/manifold-daw.wasm`.
-const DAW_TYPES = Object.freeze([
-  'automation-lane',
-  'bus-mixer',
-  'channel-strip',
-  'clip-player',
-  'crossfade-router',
-  'loudness-meter',
-  'midi-clip',
-]);
-
-// Algorithmic, generative, harmonic & microtonal composition nodes (`packs/manifold-compose.wasm`).
-const COMPOSE_TYPES = Object.freeze([
-  'chord-engine',
-  'euclidean-seq',
-  'markov-melody',
-  'microtonal-mapper',
-  'step-sequencer',
-  'step-sequencer-v2',
-  'event-counter',
-  'turing-machine',
-]);
-
-// Spectral, phase-vocoder, granular, and additive/partial nodes served by
-// `packs/manifold-spectral.wasm` over `manifold-node-v1` (incl. `SignalKind::Partials`).
-const SPECTRAL_TYPES = Object.freeze([
-  'eq8',
-  'fft-spectrum',
-  'granulator',
-  'harmonic-fm-shifter',
-  'partial-drive',
-  'partial-morph',
-  'partial-set',
-  'partial-shape',
-  'phase-vocoder',
-  'pitch-detector',
-  'pitch-sync-mangler',
-  'scanned-bank',
-  'sine-bank',
-  'spectral-features',
-  'spectral-freeze',
-  'spectral-mask',
-  'spectral-smear',
-  'spectrum-analyzer',
-  'temporal-resynth',
-  'three-band-eq',
-  'vocoder',
-]);
-
-// Main polyphonic voice bank (`manifold/main-voice-bank`) served by
-// `packs/manifold-main.wasm` over `manifold-node-v1` resource/command ports.
-const MAIN_TYPES = Object.freeze(['main-voice-bank']);
-
-// Sampler nodes (`manifold/sample-region`, `manifold/sample-instrument`, `manifold/sample-slicer`)
-// served by `packs/manifold-sampler.wasm` over `manifold-node-v1` resource/command ports.
-const SAMPLER_TYPES = Object.freeze([
-  'sample-instrument',
-  'sample-region',
-  'sample-slicer',
-  'region-selector',
-]);
-
-// Looper & retrospective-capture nodes served by `packs/manifold-looper.wasm`
-// over `manifold-node-v1` resource/command/meter/transfer ports.
-const LOOPER_TYPES = Object.freeze([
-  'forward-commit-scheduler',
-  'loop-capture',
-  'loop-layer',
-  'musical-quantizer',
-  'playback-gate',
-  'record-mode-policy',
-  'record-state',
-  'retrospective-capture',
-  'tempo-inference',
-  'transport-state',
-]);
+export { resolvePackId };
 
 /**
  * Graph constructor arguments (`node.a`, `node.b`) that a built-in node takes
@@ -184,47 +38,47 @@ export const PACK_MANIFEST = Object.freeze({
   'manifold-fx': Object.freeze({
     id: 'manifold-fx',
     url: new URL('./runtime/packs/manifold-fx.wasm', import.meta.url),
-    types: packTypes(FX_TYPES),
+    types: packTypes(PACK_TYPES_BY_ID['manifold-fx']),
   }),
   'manifold-synth': Object.freeze({
     id: 'manifold-synth',
     url: new URL('./runtime/packs/manifold-synth.wasm', import.meta.url),
-    types: packTypes(SYNTH_TYPES),
+    types: packTypes(PACK_TYPES_BY_ID['manifold-synth']),
   }),
   'manifold-spatial': Object.freeze({
     id: 'manifold-spatial',
     url: new URL('./runtime/packs/manifold-spatial.wasm', import.meta.url),
-    types: packTypes(SPATIAL_TYPES),
+    types: packTypes(PACK_TYPES_BY_ID['manifold-spatial']),
   }),
   'manifold-daw': Object.freeze({
     id: 'manifold-daw',
     url: new URL('./runtime/packs/manifold-daw.wasm', import.meta.url),
-    types: packTypes(DAW_TYPES),
+    types: packTypes(PACK_TYPES_BY_ID['manifold-daw']),
   }),
   'manifold-compose': Object.freeze({
     id: 'manifold-compose',
     url: new URL('./runtime/packs/manifold-compose.wasm', import.meta.url),
-    types: packTypes(COMPOSE_TYPES),
+    types: packTypes(PACK_TYPES_BY_ID['manifold-compose']),
   }),
   'manifold-spectral': Object.freeze({
     id: 'manifold-spectral',
     url: new URL('./runtime/packs/manifold-spectral.wasm', import.meta.url),
-    types: packTypes(SPECTRAL_TYPES),
+    types: packTypes(PACK_TYPES_BY_ID['manifold-spectral']),
   }),
   'manifold-main': Object.freeze({
     id: 'manifold-main',
     url: new URL('./runtime/packs/manifold-main.wasm', import.meta.url),
-    types: packTypes(MAIN_TYPES),
+    types: packTypes(PACK_TYPES_BY_ID['manifold-main']),
   }),
   'manifold-sampler': Object.freeze({
     id: 'manifold-sampler',
     url: new URL('./runtime/packs/manifold-sampler.wasm', import.meta.url),
-    types: packTypes(SAMPLER_TYPES),
+    types: packTypes(PACK_TYPES_BY_ID['manifold-sampler']),
   }),
   'manifold-looper': Object.freeze({
     id: 'manifold-looper',
     url: new URL('./runtime/packs/manifold-looper.wasm', import.meta.url),
-    types: packTypes(LOOPER_TYPES),
+    types: packTypes(PACK_TYPES_BY_ID['manifold-looper']),
   }),
   // Standalone M-201 TapeDeck: `manifold/tape-deck` node over manifold-node-v1.
   // No built-in catalog type maps here; load it explicitly by URL.

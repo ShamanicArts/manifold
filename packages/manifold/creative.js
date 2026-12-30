@@ -5,9 +5,12 @@ import {
   getPrimitive,
   listPrimitives as listAllPrimitives,
 } from './graph-workspace.js';
+import { NODE_AUDITION_HINTS, NODE_METERS } from './node-metadata.js';
+import { resolvePackId } from './pack-types.js';
 
-export { GraphContractError };
+export { GraphContractError, NODE_METERS };
 
+const EMPTY_METERS = Object.freeze([]);
 const BOUNDARY_TYPES = new Set(['input.raw', 'input.sidechain', 'midi-input', 'output']);
 const PRIMITIVE_ALIASES = Object.freeze({
   lowPassFilter: 'svf',
@@ -15,6 +18,45 @@ const PRIMITIVE_ALIASES = Object.freeze({
   sineOscillator: 'oscillator',
 });
 const toExportName = (type) => type.replace(/[.-]([a-z])/g, (_, letter) => letter.toUpperCase());
+
+const AUX_AUDIO_INPUTS = new Set(['sync', 'pm', 'fm', 'am', 'exciter', 'sidechain', 'key']);
+
+function inferPrimitiveRole(spec) {
+  const signalIns = (spec.inputs ?? []).filter(
+    (p) => p.parameter === undefined || p.parameter === null,
+  );
+  const outs = spec.outputs ?? [];
+  const hasAudioIn = signalIns.some(
+    (p) => (p.signal === 'audio' || p.signal === 'ambisonics') && !AUX_AUDIO_INPUTS.has(p.name),
+  );
+  const hasAudioOut = outs.some((p) => p.signal === 'audio' || p.signal === 'ambisonics');
+  const hasMidiIn = signalIns.some((p) => p.signal === 'midi');
+  const hasMidiOut = outs.some((p) => p.signal === 'midi');
+  const hasControlOut = outs.some((p) => p.signal === 'control');
+  const hasPartialsOut = outs.some((p) => p.signal === 'partials');
+  if (hasMidiOut && !hasAudioOut) return 'midi';
+  if (hasAudioOut && !hasAudioIn) return hasMidiIn ? 'instrument' : 'source';
+  if (hasAudioIn && hasAudioOut) return 'effect';
+  if (hasAudioIn && !hasAudioOut) return 'analysis';
+  if (hasPartialsOut) return 'spectral';
+  if (hasControlOut) return 'modulator';
+  return 'utility';
+}
+
+function enrichPrimitive(spec) {
+  const pack = spec.customSpec ? 'custom' : (resolvePackId(spec.type) ?? 'core');
+  const meters = NODE_METERS[spec.type] ?? EMPTY_METERS;
+  const role = inferPrimitiveRole(spec);
+  const hint = NODE_AUDITION_HINTS[spec.type];
+  return Object.freeze({
+    ...spec,
+    exportName: toExportName(spec.type),
+    pack,
+    role,
+    meters,
+    ...(hint ? { audition: hint } : {}),
+  });
+}
 
 function editDistance(a, b) {
   const m = a.length;
@@ -49,7 +91,7 @@ function suggestPrimitives(query, all) {
   return scored;
 }
 
-/** Inspect any built-in or registered custom primitive's ports, parameters, ranges, and defaults. */
+/** Inspect any built-in or registered custom primitive's ports, parameters, ranges, pack origin, meters, and defaults. */
 export function describePrimitive(typeOrDefinition) {
   if (
     typeOrDefinition &&
@@ -57,13 +99,13 @@ export function describePrimitive(typeOrDefinition) {
     typeof typeOrDefinition.type === 'string'
   ) {
     const spec = getPrimitive(typeOrDefinition.type);
-    return Object.freeze({ ...spec, exportName: toExportName(spec.type) });
+    return enrichPrimitive(spec);
   }
   if (typeof typeOrDefinition === 'string') {
     const resolved = PRIMITIVE_ALIASES[typeOrDefinition] ?? typeOrDefinition;
     const all = listAllPrimitives();
     const match = all.find((p) => p.type === resolved || toExportName(p.type) === resolved);
-    if (match) return Object.freeze({ ...match, exportName: toExportName(match.type) });
+    if (match) return enrichPrimitive(match);
     const suggestions = suggestPrimitives(typeOrDefinition, all);
     const hint = suggestions.length ? ` Did you mean: ${suggestions.join(', ')}?` : '';
     throw new RangeError(
@@ -73,12 +115,12 @@ export function describePrimitive(typeOrDefinition) {
   throw new TypeError('describePrimitive expects a primitive definition, type id, or export name');
 }
 
-/** List all user-addable DSP primitives with their export names, ports, parameters, and ranges. */
+/** List all user-addable DSP primitives with their export names, pack origin, role, meters, ports, parameters, and ranges. */
 export function listPrimitives() {
   return Object.freeze(
     listAllPrimitives()
       .filter((spec) => !BOUNDARY_TYPES.has(spec.type))
-      .map((spec) => Object.freeze({ ...spec, exportName: toExportName(spec.type) })),
+      .map(enrichPrimitive),
   );
 }
 

@@ -832,3 +832,139 @@ export const NODE_METADATA = {
       'Phase-coherent 512-point 4x Hann COLA STFT spectral freezer and bin-persistence smear with brightness tilt and latency-compensated dry/wet mix.',
   },
 };
+
+/** Verified `meter(band)` telemetry contracts across core and official pack nodes. */
+export const NODE_METERS = Object.freeze({
+  'audio-tap': Object.freeze([
+    '0: rmsL (linear)',
+    '1: rmsR (linear)',
+    '2: peakL (linear)',
+    '3: peakR (linear)',
+    '4: correlation (-1..+1)',
+  ]),
+  compressor: Object.freeze(['0: gainReductionDb (dB, <= 0)']),
+  limiter: Object.freeze(['0: gainReductionDb (dB, <= 0)']),
+  'noise-gate': Object.freeze(['0: gainReductionDb (dB, <= 0)']),
+  'transient-shaper': Object.freeze(['0: envelopeDelta (-1..+1)']),
+  'stereo-widener': Object.freeze(['0: correlation (-1..+1)']),
+  'multiband-dynamics': Object.freeze(['0: lowGrDb (dB)', '1: midGrDb (dB)', '2: highGrDb (dB)']),
+  mseg: Object.freeze(['0: phase (0..1)', '1: out (0..1 or -1..+1 when bipolar)']),
+  'mod-matrix': Object.freeze([
+    '0..7: effSrc[0..7] (post-xmod source)',
+    '8..23: out[0..15] (final target output)',
+  ]),
+  'channel-strip': Object.freeze([
+    '0: peakL',
+    '1: peakR',
+    '2: rmsL',
+    '3: rmsR',
+    '4: clipped (0|1)',
+  ]),
+  'bus-mixer': Object.freeze(['0: peakL', '1: peakR', '2: rmsL', '3: rmsR']),
+  'loudness-meter': Object.freeze([
+    '0: momentaryLufs',
+    '1: shortTermLufs',
+    '2: integratedLufs',
+    '3: truePeakDbtp',
+    '4: correlation (-1..+1)',
+    '5: peakL',
+    '6: peakR',
+    '7: crestDb',
+  ]),
+  'clip-player': Object.freeze(['0: playheadNorm (0..1)', '1: playing (0|1)', '2: peak']),
+  'sample-region': Object.freeze(['0: playheadNorm (0..1)', '1: playing (0|1)']),
+  'sample-instrument': Object.freeze(['0: activeVoices', '1..N: voicePlayheadNorm (-1 when idle)']),
+  'sample-slicer': Object.freeze([
+    '0: playheadNorm (0..1)',
+    '1: activeSlice (-1 when idle)',
+    '2: activeVoices',
+    '3: peak',
+  ]),
+  'loop-layer': Object.freeze([
+    '0: positionSamples',
+    '1: bars',
+    '2: playing (0|1)',
+    '3: lengthSamples',
+    '4: pending',
+  ]),
+  'fft-spectrum': Object.freeze(['0..63: bandMagnitude (log-spaced)', '64: peakHz']),
+  'spectrum-analyzer': Object.freeze(['0..N: bandMagnitude (dB/norm)']),
+  eq8: Object.freeze(['0..63: magnitudeResponseDb (20 Hz..20 kHz log-spaced)']),
+  'pitch-detector': Object.freeze([
+    '0: freqHz',
+    '1: midiNote',
+    '2: confidence (0..1)',
+    '3: voicedGate (0|1)',
+  ]),
+  'stream-player': Object.freeze(['0: peak', '1: playheadNorm (0..1)', '2: underruns']),
+  'stream-recorder': Object.freeze(['0: peak', '1: recording (0|1)', '2: overruns']),
+});
+
+/**
+ * Lightweight audition hints for primitives whose defaults are silent until
+ * excited by a gate, trigger, PCM sample, or carrier signal.
+ */
+export const NODE_AUDITION_HINTS = Object.freeze({
+  'plucked-string': Object.freeze({
+    excitation: 'gate',
+    sweetSpot: Object.freeze({ decaySec: 2.2, brightness: 0.72, stiffness: 0.12 }),
+    pairsWith: Object.freeze(['voice-allocator', 'reverb']),
+  }),
+  'bowed-string': Object.freeze({
+    excitation: 'gate',
+    sweetSpot: Object.freeze({ bowPressure: 0.55, bowVelocity: 0.65, bowPosition: 0.18 }),
+    pairsWith: Object.freeze(['voice-allocator', 'early-reflections']),
+  }),
+  'membrane-drum': Object.freeze({
+    excitation: 'trigger',
+    sweetSpot: Object.freeze({ pitchHz: 140, decaySec: 0.45, tension: 0.35 }),
+    pairsWith: Object.freeze(['clock', 'compressor']),
+  }),
+  'hammer-bank': Object.freeze({
+    excitation: 'trigger',
+    sweetSpot: Object.freeze({ frequency: 220, hardness: 0.6, decaySec: 1.8 }),
+    pairsWith: Object.freeze(['voice-allocator', 'modal-bank']),
+  }),
+  'vented-reed': Object.freeze({
+    excitation: 'gate',
+    sweetSpot: Object.freeze({ breathPressure: 0.65, reedStiffness: 0.45 }),
+    pairsWith: Object.freeze(['voice-allocator', 'reverb']),
+  }),
+  'sample-region': Object.freeze({
+    excitation: 'sample+trigger',
+    pairsWith: Object.freeze(['clock', 'svf']),
+  }),
+  'sample-instrument': Object.freeze({
+    excitation: 'sample+midi',
+    pairsWith: Object.freeze(['midi-input', 'reverb']),
+  }),
+  'sample-slicer': Object.freeze({
+    excitation: 'sample+midi',
+    pairsWith: Object.freeze(['midi-input', 'compressor']),
+  }),
+  granulator: Object.freeze({
+    excitation: 'audio',
+    sweetSpot: Object.freeze({ grainSizeMs: 85, density: 14, mix: 0.85 }),
+    pairsWith: Object.freeze(['extended-oscillator', 'reverb']),
+  }),
+  convolver: Object.freeze({
+    excitation: 'audio+ir',
+    sweetSpot: Object.freeze({ mix: 0.45 }),
+    pairsWith: Object.freeze(['extended-oscillator']),
+  }),
+  vocoder: Object.freeze({
+    excitation: 'carrier+modulator',
+    sweetSpot: Object.freeze({ mix: 1.0 }),
+    pairsWith: Object.freeze(['extended-oscillator', 'noise']),
+  }),
+  adsr: Object.freeze({
+    excitation: 'gate',
+    sweetSpot: Object.freeze({ attack: 0.01, decay: 0.18, sustain: 0.6, release: 0.25 }),
+    pairsWith: Object.freeze(['oscillator', 'modulated-gain']),
+  }),
+  mseg: Object.freeze({
+    excitation: 'gate',
+    sweetSpot: Object.freeze({ rateHz: 1.5 }),
+    pairsWith: Object.freeze(['modulated-svf', 'wavetable-osc']),
+  }),
+});

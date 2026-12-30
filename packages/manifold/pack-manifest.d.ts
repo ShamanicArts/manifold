@@ -12,6 +12,8 @@ export interface NodePackDescriptor {
 
 /** Constant `PACK_MANIFEST` defining pack manifest for Manifold. */
 export const PACK_MANIFEST: Readonly<Record<string, NodePackDescriptor>>;
+/** Resolve the official pack id (e.g. `'manifold-fx'`) owning `nodeType`, or `null` for core primitives. */
+export function resolvePackId(nodeType: string): string | null;
 /** Resolve Pack Type Id for a Manifold graph or package. */
 export function resolvePackTypeId(nodeType: string): string | null;
 /** Resolve Required Pack Urls for a Manifold graph or package. */

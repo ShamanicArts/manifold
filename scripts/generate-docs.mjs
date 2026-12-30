@@ -10,11 +10,13 @@ import { writeGeneratedFile } from './write-generated-file.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SPEC_PATH = resolve(ROOT, 'packages/manifold/ui-spec.json');
 const CATALOG_PATH = resolve(ROOT, 'packages/manifold/catalog.generated.js');
+const PACK_MANIFEST_PATH = resolve(ROOT, 'packages/manifold/pack-manifest.js');
 const UI_CONTROLS_OUT = resolve(ROOT, 'docs/reference/ui-controls.md');
 const PRIMITIVES_OUT = resolve(ROOT, 'docs/reference/primitives.md');
 
 const spec = JSON.parse(readFileSync(SPEC_PATH, 'utf8'));
 const { PORT_CATALOG } = await import(pathToFileURL(CATALOG_PATH).href);
+const { PACK_MANIFEST, resolvePackId } = await import(pathToFileURL(PACK_MANIFEST_PATH).href);
 
 function escapeCell(value) {
   return String(value ?? '')
@@ -83,7 +85,7 @@ function emitUiControls() {
     '',
     'Standard controls render as DOM + inline SVG with `--mf-*` CSS custom properties (zero per-control `<canvas>` allocations). Hosts and third parties can supply bespoke visuals without leaving the themed happy path by calling `registerControlStyle(kind, name, skin)` from `@shamanicarts/manifold/ui`:',
     '',
-    '- **Primary skin descriptor:** `{ renderMode: \'svg\', mount(host, state) => { update(state), destroy?() } }` for deterministic SVG/DOM skins that inherit the active theme automatically.',
+    "- **Primary skin descriptor:** `{ renderMode: 'svg', mount(host, state) => { update(state), destroy?() } }` for deterministic SVG/DOM skins that inherit the active theme automatically.",
     '- **Legacy fallback:** Canvas2D `theme.renderers.*` entries and `(ctx, state) => void` functions remain supported lazily for backward compatibility.',
     '',
     '## Controls by Category',
@@ -112,138 +114,29 @@ function emitUiControls() {
 // Primitives reference
 // ---------------------------------------------------------------------------
 
-const PACK_GROUPS = [
-  {
-    id: 'core',
-    title: 'Core Primitives (manifold-core)',
-    keys: null,
-  },
-  {
-    id: 'fx',
-    title: 'FX Pack (manifold-pack-fx)',
-    keys: [
-      'reverb',
-      'shimmer',
-      'fdn-tank',
-      'diffuser',
-      'early-reflections',
-      'convolver',
-      'multiband-dynamics',
-      'chorus',
-      'phaser',
-      'analog-filter',
-      'wavefolder',
-      'modal-bank',
-    ],
-  },
-  {
-    id: 'synth',
-    title: 'Synth Pack (manifold-pack-synth)',
-    keys: [
-      'wavetable-osc',
-      'fm-operator',
-      'plucked-string',
-      'mseg',
-      'bowed-string',
-      'membrane-drum',
-      'chaos-osc',
-    ],
-  },
-  {
-    id: 'spatial',
-    title: 'Spatial Pack (manifold-pack-spatial)',
-    keys: [
-      'foa-encoder',
-      'foa-rotator',
-      'foa-binaural',
-      'foa-decoder',
-      'foa-mixer',
-      'foa-reverb',
-      'spatial-panner',
-    ],
-  },
-  {
-    id: 'daw',
-    title: 'DAW Pack (manifold-pack-daw)',
-    keys: [
-      'channel-strip',
-      'bus-mixer',
-      'clip-player',
-      'midi-clip',
-      'automation-lane',
-      'loudness-meter',
-      'crossfade-router',
-    ],
-  },
-  {
-    id: 'compose',
-    title: 'Compose Pack (manifold-pack-compose)',
-    keys: [
-      'euclidean-seq',
-      'step-sequencer',
-      'turing-machine',
-      'chord-engine',
-      'markov-melody',
-      'microtonal-mapper',
-    ],
-  },
-  {
-    id: 'spectral',
-    title: 'Spectral Pack (manifold-pack-spectral)',
-    keys: [
-      'eq8',
-      'three-band-eq',
-      'vocoder',
-      'granulator',
-      'spectrum-analyzer',
-      'fft-spectrum',
-      'phase-vocoder',
-      'partial-set',
-      'partial-shape',
-      'partial-drive',
-      'partial-morph',
-      'temporal-resynth',
-      'sine-bank',
-    ],
-  },
-  {
-    id: 'main',
-    title: 'Main Voice Pack (manifold-pack-main)',
-    keys: ['main-voice-bank'],
-  },
-  {
-    id: 'sampler',
-    title: 'Sampler Pack (manifold-pack-sampler)',
-    keys: ['sample-region', 'sample-instrument', 'sample-slicer'],
-  },
-  {
-    id: 'looper',
-    title: 'Looper Pack (manifold-pack-looper)',
-    keys: [
-      'loop-capture',
-      'retrospective-capture',
-      'loop-layer',
-      'playback-gate',
-      'transport-state',
-      'record-state',
-      'record-mode-policy',
-      'musical-quantizer',
-      'tempo-inference',
-      'forward-commit-scheduler',
-    ],
-  },
-  {
-    id: 'tape',
-    title: 'Tape Pack (manifold-pack-tape)',
-    keys: ['tape-deck'],
-  },
-];
+const PACK_TITLES = {
+  core: 'Core Primitives (manifold-core)',
+  'manifold-fx': 'FX Pack (manifold-pack-fx)',
+  'manifold-synth': 'Synth Pack (manifold-pack-synth)',
+  'manifold-spatial': 'Spatial Pack (manifold-pack-spatial)',
+  'manifold-daw': 'DAW Pack (manifold-pack-daw)',
+  'manifold-compose': 'Compose Pack (manifold-pack-compose)',
+  'manifold-spectral': 'Spectral Pack (manifold-pack-spectral)',
+  'manifold-main': 'Main Voice Pack (manifold-pack-main)',
+  'manifold-sampler': 'Sampler Pack (manifold-pack-sampler)',
+  'manifold-looper': 'Looper Pack (manifold-pack-looper)',
+  'manifold-tape': 'Tape Pack (manifold-pack-tape)',
+  'manifold-analysis': 'Analysis Pack (manifold-pack-analysis)',
+};
 
-const packOriginByKey = new Map();
-for (const group of PACK_GROUPS) {
-  if (!group.keys) continue;
-  for (const key of group.keys) packOriginByKey.set(key, group.id);
-}
+// Derived 100% from PACK_MANIFEST so pack bucketing never drifts from runtime packs.
+const PACK_GROUPS = [
+  { id: 'core', title: PACK_TITLES.core },
+  ...Object.values(PACK_MANIFEST).map((pack) => ({
+    id: pack.id,
+    title: PACK_TITLES[pack.id] ?? `${pack.id}`,
+  })),
+];
 
 function formatPorts(ports) {
   if (!Array.isArray(ports) || ports.length === 0) return '—';
@@ -265,7 +158,8 @@ function emitPrimitives() {
   const allKeys = Object.keys(PORT_CATALOG).sort();
   const grouped = new Map(PACK_GROUPS.map((g) => [g.id, []]));
   for (const key of allKeys) {
-    const origin = packOriginByKey.get(key) ?? 'core';
+    const origin = resolvePackId(key) ?? 'core';
+    if (!grouped.has(origin)) grouped.set(origin, []);
     grouped.get(origin).push(key);
   }
 

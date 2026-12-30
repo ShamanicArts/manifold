@@ -1,14 +1,14 @@
 // Zero-Rust prebuilt shell resolution and stamping for `manifold export --prebuilt`.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
-  createBundlePayloadFiles,
+  EDITOR_ASSET_FILENAMES,
+  assemblePrebuiltBundleFiles,
   prebuiltShellAssetName,
   prebuiltShellDownloadUrl,
-  stampClapBinary,
 } from '../export-prebuilt.js';
 
 /**
@@ -181,16 +181,13 @@ export async function stampPrebuiltExport({
   const isLinux = target.includes('linux');
   const isApple = target.includes('apple');
   const isWindows = target.includes('windows');
-  const safeName = manifest.name.replace(/[^A-Za-z0-9 _-]+/g, '').trim() || 'ManifoldPlugin';
 
   await mkdir(outDir, { recursive: true });
-  const artifacts = {};
-  const assetDestinations = [];
-  const editorFiles = ['index.html', 'editor.js', 'editor.css', 'modules.json'];
   const effectiveWebDist =
-    webDist && editorFiles.every((f) => existsSync(join(webDist, f)))
+    webDist && EDITOR_ASSET_FILENAMES.every((f) => existsSync(join(webDist, f)))
       ? webDist
-      : shells.assetsDir && editorFiles.every((f) => existsSync(join(shells.assetsDir, f)))
+      : shells.assetsDir &&
+          EDITOR_ASSET_FILENAMES.every((f) => existsSync(join(shells.assetsDir, f)))
         ? shells.assetsDir
         : null;
 
@@ -200,95 +197,47 @@ export async function stampPrebuiltExport({
     );
   }
 
-  if (wantClap) {
-    if (isLinux) {
-      const dst = join(outDir, `${safeName}.clap`);
-      const shellBytes = await readFile(shells.clap);
-      const stamped = stampClapBinary(shellBytes, manifest, pkg);
-      await writeFile(dst, stamped);
-      await chmod(dst, 0o755);
-      artifacts.clap = dst;
-      if (includeEditor) {
-        if (shells.editorBin) {
-          const ed = join(outDir, 'manifold-editor');
-          await copyFile(shells.editorBin, ed);
-          await chmod(ed, 0o755);
-        }
-        assetDestinations.push(join(outDir, 'assets'));
-      }
-    } else if (isApple) {
-      const bundle = join(outDir, `${safeName}.clap`);
-      await mkdir(join(bundle, 'Contents', 'MacOS'), { recursive: true });
-      const binDst = join(bundle, 'Contents', 'MacOS', safeName);
-      await copyFile(shells.clap, binDst);
-      await chmod(binDst, 0o755);
-      const payloadFiles = createBundlePayloadFiles(manifest, pkg, {
-        plist: { ext: 'clap', executableName: safeName },
-      });
-      for (const [relPath, bytes] of Object.entries(payloadFiles)) {
-        const full = join(bundle, relPath);
-        await mkdir(dirname(full), { recursive: true });
-        await writeFile(full, bytes);
-      }
-      artifacts.clap = bundle;
-      if (includeEditor) assetDestinations.push(join(bundle, 'Contents', 'Resources', 'assets'));
-    } else {
-      const dst = join(outDir, `${safeName}.clap`);
-      const shellBytes = await readFile(shells.clap);
-      const stamped = stampClapBinary(shellBytes, manifest, pkg);
-      await writeFile(dst, stamped);
-      artifacts.clap = dst;
-      if (includeEditor) {
-        assetDestinations.push(join(outDir, 'assets'));
-        if (shells.webView2Loader) {
-          await copyFile(shells.webView2Loader, join(outDir, 'WebView2Loader.dll'));
-        }
-      }
+  const shellBytes = {
+    clap: wantClap && shells.clap ? await readFile(shells.clap) : null,
+    vst3: wantVst3 && shells.vst3 ? await readFile(shells.vst3) : null,
+    editorBin:
+      includeEditor && isLinux && shells.editorBin ? await readFile(shells.editorBin) : null,
+    webView2Loader:
+      includeEditor && isWindows && shells.webView2Loader
+        ? await readFile(shells.webView2Loader)
+        : null,
+  };
+
+  let editorAssets = null;
+  if (includeEditor && effectiveWebDist) {
+    editorAssets = {};
+    for (const file of EDITOR_ASSET_FILENAMES) {
+      editorAssets[file] = await readFile(join(effectiveWebDist, file));
     }
   }
 
-  if (wantVst3) {
-    const vstBundle = join(outDir, `${safeName}.vst3`);
-    const moduleDir = isLinux
-      ? target.startsWith('aarch64')
-        ? 'aarch64-linux'
-        : 'x86_64-linux'
-      : isApple
-        ? 'MacOS'
-        : 'x86_64-win';
-    const moduleFile = isLinux ? `${safeName}.so` : isApple ? safeName : `${safeName}.vst3`;
-    const binDir = join(vstBundle, 'Contents', moduleDir);
-    await mkdir(binDir, { recursive: true });
-    const binDst = join(binDir, moduleFile);
-    await copyFile(shells.vst3, binDst);
-    if (isLinux || isApple) await chmod(binDst, 0o755);
+  const assembled = assemblePrebuiltBundleFiles({
+    manifest,
+    pkg,
+    target,
+    wantClap,
+    wantVst3,
+    includeEditor,
+    shells: shellBytes,
+    editorAssets,
+  });
 
-    const payloadFiles = createBundlePayloadFiles(
-      manifest,
-      pkg,
-      isApple ? { plist: { ext: 'vst3', executableName: safeName } } : undefined,
-    );
-    for (const [relPath, bytes] of Object.entries(payloadFiles)) {
-      const full = join(vstBundle, relPath);
-      await mkdir(dirname(full), { recursive: true });
-      await writeFile(full, bytes);
-    }
-    if (includeEditor && isLinux && shells.editorBin) {
-      const ed = join(binDir, 'manifold-editor');
-      await copyFile(shells.editorBin, ed);
-      await chmod(ed, 0o755);
-    }
-    if (includeEditor && isWindows && shells.webView2Loader) {
-      await copyFile(shells.webView2Loader, join(binDir, 'WebView2Loader.dll'));
-    }
-    if (includeEditor) assetDestinations.push(join(vstBundle, 'Contents', 'Resources', 'assets'));
-    artifacts.vst3 = vstBundle;
-  }
+  const safeName = assembled.safeName;
+  const artifacts = {};
+  if (assembled.artifacts.clap) artifacts.clap = join(outDir, assembled.artifacts.clap);
+  if (assembled.artifacts.vst3) artifacts.vst3 = join(outDir, assembled.artifacts.vst3);
 
-  for (const dst of new Set(assetDestinations)) {
-    await mkdir(dst, { recursive: true });
-    for (const file of editorFiles) {
-      await copyFile(join(effectiveWebDist, file), join(dst, file));
+  for (const [relPath, entry] of Object.entries(assembled.files)) {
+    const full = join(outDir, relPath);
+    await mkdir(dirname(full), { recursive: true });
+    await writeFile(full, entry.bytes);
+    if ((entry.mode & 0o111) !== 0) {
+      await chmod(full, entry.mode);
     }
   }
 

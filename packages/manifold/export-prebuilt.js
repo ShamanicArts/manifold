@@ -170,6 +170,157 @@ const PREBUILT_TARGETS = Object.freeze([
   'x86_64-pc-windows-msvc',
 ]);
 
+/** Canonical standard WebView editor filenames bundled into prebuilt plugin exports. */
+export const EDITOR_ASSET_FILENAMES = Object.freeze([
+  'index.html',
+  'editor.js',
+  'editor.css',
+  'modules.json',
+]);
+
+/** Sanitize a plugin display name into a portable bundle/binary filename stem. */
+export function sanitizePluginBundleName(name) {
+  return (
+    String(name ?? '')
+      .replace(/[^A-Za-z0-9 _-]+/g, '')
+      .trim() || 'ManifoldPlugin'
+  );
+}
+
+/**
+ * Assemble the complete virtual file tree (`{ [relativePath]: { bytes: Uint8Array, mode: number } }`)
+ * for a zero-Rust prebuilt CLAP and/or VST3 plugin export on Linux, macOS, or Windows.
+ *
+ * Portable across browsers, WebViews, Node, Deno, and Bun (zero filesystem dependencies) so
+ * CLI `manifold export --prebuilt` and client-side browser exporters share one layout contract.
+ */
+export function assemblePrebuiltBundleFiles({
+  manifest,
+  pkg,
+  target,
+  wantClap,
+  wantVst3,
+  includeEditor,
+  shells = {},
+  editorAssets = null,
+} = {}) {
+  if (typeof target !== 'string' || !target) {
+    throw new TypeError('assemblePrebuiltBundleFiles requires a target triple string');
+  }
+  const manifestBytes = toUint8Array(manifest, 'manifest');
+  const packageBytes = toUint8Array(pkg, 'package');
+  const parsedManifest = JSON.parse(decoder.decode(manifestBytes));
+  if (parsedManifest?.format !== 'manifold.plugin-export' || parsedManifest?.version !== 1) {
+    throw new TypeError('Expected a manifold.plugin-export v1 manifest');
+  }
+
+  const isLinux = target.includes('linux');
+  const isApple = target.includes('apple');
+  const isWindows = target.includes('windows');
+  if (!isLinux && !isApple && !isWindows) {
+    throw new RangeError(`Unsupported prebuilt target triple: ${target}`);
+  }
+
+  const safeName = sanitizePluginBundleName(parsedManifest.name);
+  const buildClap = wantClap ?? Boolean(shells?.clap);
+  const buildVst3 = wantVst3 ?? Boolean(shells?.vst3);
+  const withEditor = includeEditor ?? Boolean(editorAssets && Object.keys(editorAssets).length > 0);
+
+  if (withEditor) {
+    const missing = EDITOR_ASSET_FILENAMES.filter((file) => !editorAssets?.[file]);
+    if (missing.length > 0) {
+      throw new Error(`Missing WebView editor assets for prebuilt export: ${missing.join(', ')}`);
+    }
+  }
+
+  const files = {};
+  const artifacts = {};
+  const assetDirs = new Set();
+  const putFile = (relPath, raw, mode = 0o644) => {
+    files[relPath] = { bytes: toUint8Array(raw, relPath), mode };
+  };
+
+  if (buildClap) {
+    if (!shells?.clap) {
+      throw new Error(`Prebuilt CLAP shell bytes required for target ${target}.`);
+    }
+    if (isLinux) {
+      const clapPath = `${safeName}.clap`;
+      putFile(clapPath, stampClapBinary(shells.clap, manifestBytes, packageBytes), 0o755);
+      artifacts.clap = clapPath;
+      if (withEditor) {
+        if (shells.editorBin) putFile('manifold-editor', shells.editorBin, 0o755);
+        assetDirs.add('assets');
+      }
+    } else if (isApple) {
+      const bundle = `${safeName}.clap`;
+      putFile(`${bundle}/Contents/MacOS/${safeName}`, shells.clap, 0o755);
+      const payloadFiles = createBundlePayloadFiles(manifestBytes, packageBytes, {
+        plist: { ext: 'clap', executableName: safeName },
+      });
+      for (const [relPath, bytes] of Object.entries(payloadFiles)) {
+        putFile(`${bundle}/${relPath}`, bytes, 0o644);
+      }
+      artifacts.clap = bundle;
+      if (withEditor) assetDirs.add(`${bundle}/Contents/Resources/assets`);
+    } else {
+      const clapPath = `${safeName}.clap`;
+      putFile(clapPath, stampClapBinary(shells.clap, manifestBytes, packageBytes), 0o644);
+      artifacts.clap = clapPath;
+      if (withEditor) {
+        assetDirs.add('assets');
+        if (shells.webView2Loader) {
+          putFile('WebView2Loader.dll', shells.webView2Loader, 0o644);
+        }
+      }
+    }
+  }
+
+  if (buildVst3) {
+    if (!shells?.vst3) {
+      throw new Error(`Prebuilt VST3 shell bytes required for target ${target}.`);
+    }
+    const vstBundle = `${safeName}.vst3`;
+    const moduleDir = isLinux
+      ? target.startsWith('aarch64')
+        ? 'aarch64-linux'
+        : 'x86_64-linux'
+      : isApple
+        ? 'MacOS'
+        : 'x86_64-win';
+    const moduleFile = isLinux ? `${safeName}.so` : isApple ? safeName : `${safeName}.vst3`;
+    const binPrefix = `${vstBundle}/Contents/${moduleDir}`;
+    putFile(`${binPrefix}/${moduleFile}`, shells.vst3, isLinux || isApple ? 0o755 : 0o644);
+
+    const payloadFiles = createBundlePayloadFiles(
+      manifestBytes,
+      packageBytes,
+      isApple ? { plist: { ext: 'vst3', executableName: safeName } } : undefined,
+    );
+    for (const [relPath, bytes] of Object.entries(payloadFiles)) {
+      putFile(`${vstBundle}/${relPath}`, bytes, 0o644);
+    }
+    if (withEditor && isLinux && shells.editorBin) {
+      putFile(`${binPrefix}/manifold-editor`, shells.editorBin, 0o755);
+    }
+    if (withEditor && isWindows && shells.webView2Loader) {
+      putFile(`${binPrefix}/WebView2Loader.dll`, shells.webView2Loader, 0o644);
+    }
+    if (withEditor) assetDirs.add(`${vstBundle}/Contents/Resources/assets`);
+    artifacts.vst3 = vstBundle;
+  }
+
+  if (withEditor && editorAssets) {
+    for (const dir of assetDirs) {
+      for (const file of EDITOR_ASSET_FILENAMES) {
+        putFile(`${dir}/${file}`, editorAssets[file], 0o644);
+      }
+    }
+  }
+
+  return { safeName, target, artifacts, files };
+}
+
 /** Canonical Rust target triples published as prebuilt plugin shells on GitHub Releases. */
 export function supportedPrebuiltTargets() {
   return PREBUILT_TARGETS;

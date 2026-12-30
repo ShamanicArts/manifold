@@ -104,11 +104,14 @@ export function saveProjectPackage(
 export {
   MANIFOLD_EXPORT_TRAILER_MAGIC,
   MANIFOLD_EXPORT_TRAILER_FOOTER_BYTES,
+  EDITOR_ASSET_FILENAMES,
   encodeExportTrailer,
   decodeExportTrailer,
   stampClapBinary,
   plistXml,
   createBundlePayloadFiles,
+  sanitizePluginBundleName,
+  assemblePrebuiltBundleFiles,
   supportedPrebuiltTargets,
   prebuiltShellAssetName,
   prebuiltShellDownloadUrl,
@@ -116,4 +119,8 @@ export {
   type DecodedExportTrailer,
   type BundlePlistOptions,
   type CreateBundlePayloadOptions,
+  type AssembledBundleFile,
+  type PrebuiltShellBytes,
+  type AssemblePrebuiltBundleOptions,
+  type AssembledPrebuiltBundle,
 } from './export-prebuilt.js';

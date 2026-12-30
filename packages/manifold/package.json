@@ -394,6 +394,7 @@
     "wasm-bridge.d.ts",
     "pack-manifest.js",
     "pack-manifest.d.ts",
+    "pack-types.js",
     "midi-control.js",
     "midi-control.d.ts",
     "web-view.js",
