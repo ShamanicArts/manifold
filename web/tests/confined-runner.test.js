@@ -295,6 +295,28 @@ export default fx;`);
     // Cold single-use mode via reuseSession: false still works identically.
     const cold = await runConfinedDevice(simple, { typescript: false, reuseSession: false });
     assert.equal(cold.ok, true, JSON.stringify(cold.error));
+
+    // Shared warm-pool must NOT leak an earlier caller's nested limits.timeoutMs to later callers.
+    const busyWork = `import { createEffect, svf } from '@shamanicarts/manifold';
+const start = Date.now();
+while (Date.now() - start < 45) {}
+const fx = createEffect({ id: 'busy-fx', name: 'Busy FX' });
+const f = fx.add('f', svf, { cutoff: 1200 });
+fx.chain(fx.inputs.audio, f, fx.outputs.audio);
+export default fx;`;
+    const tight = await runConfinedDevice(busyWork, {
+      typescript: false,
+      limits: { timeoutMs: 10 },
+    });
+    assert.equal(tight.ok, false);
+    assert.equal(tight.error.kind, 'TimeoutExceeded');
+
+    // Subsequent call on the same shared pool with generous top-level timeoutMs must succeed!
+    const generous = await runConfinedDevice(busyWork, {
+      typescript: false,
+      timeoutMs: 1500,
+    });
+    assert.equal(generous.ok, true, JSON.stringify(generous.error));
   } finally {
     runner.dispose();
   }

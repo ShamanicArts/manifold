@@ -83,8 +83,11 @@ export interface ConfiguredReflectionPrimitive extends ReflectionPrimitive {
 
 export interface ReflectionWidgetArg {
   readonly name: string;
-  readonly type: string;
+  readonly type?: string;
+  readonly kind?: string;
   readonly required: boolean;
+  readonly values?: readonly string[];
+  readonly itemFields?: readonly ReflectionWidgetArg[];
 }
 
 export interface ReflectionWidgetContract {
@@ -92,6 +95,8 @@ export interface ReflectionWidgetContract {
   readonly category: 'layout' | 'control' | 'dsp' | 'telemetry' | 'composed';
   readonly signature: string;
   readonly args: readonly ReflectionWidgetArg[];
+  readonly overloads?: readonly (readonly ReflectionWidgetArg[])[];
+  readonly optionFields?: readonly ReflectionWidgetArg[];
 }
 
 export interface ReflectionDeviceFactoryContract {

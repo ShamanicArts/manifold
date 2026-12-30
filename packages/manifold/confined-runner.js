@@ -362,6 +362,7 @@ async function evaluateDeviceInSession(started, preparedCode, options) {
   started.setReporter((details) => {
     reported = details;
   });
+  let outcome;
   let dirty = false;
   try {
     const cell = AUTHOR_PREFIX + '\n'.repeat(AUTHOR_LINE_OFFSET) + preparedCode + AUTHOR_SUFFIX;
@@ -378,49 +379,43 @@ async function evaluateDeviceInSession(started, preparedCode, options) {
       if (reported?.suggestions?.length) error.suggestions = reported.suggestions;
       if (reported?.details) error.details = reported.details;
       if (reported?.name && error.kind === 'ExecutionFailure') error.kind = reported.name;
-      return { outcome: failure(error, logs), dirty };
-    }
-    const value = result.value;
-    if (value?.integrityOk !== true) {
-      dirty = true;
-    }
-    if (!value.valid) {
-      return {
-        outcome: failure({ kind: 'InvalidDevice', message: String(value.error) }, logs),
-        dirty,
-      };
-    }
-    return {
-      outcome: {
-        ok: true,
-        valid: true,
-        identity: value.identity,
-        project: value.project,
-        view: value.view,
-        presets: value.presets,
-        warnings: value.warnings,
-        logs,
-      },
-      dirty,
-    };
-  } catch (error) {
-    dirty = true;
-    return {
-      outcome: failure({ kind: error?.name ?? 'Error', message: error?.message ?? String(error) }),
-      dirty,
-    };
-  } finally {
-    started.setReporter(null);
-    if (!dirty) {
-      try {
-        if (started.session.bindings().length !== started.baselineBindingCount) {
-          dirty = true;
-        }
-      } catch {
+      outcome = failure(error, logs);
+    } else {
+      const value = result.value;
+      if (value?.integrityOk !== true) {
         dirty = true;
       }
+      if (!value.valid) {
+        outcome = failure({ kind: 'InvalidDevice', message: String(value.error) }, logs);
+      } else {
+        outcome = {
+          ok: true,
+          valid: true,
+          identity: value.identity,
+          project: value.project,
+          view: value.view,
+          presets: value.presets,
+          warnings: value.warnings,
+          logs,
+        };
+      }
+    }
+  } catch (error) {
+    dirty = true;
+    outcome = failure({ kind: error?.name ?? 'Error', message: error?.message ?? String(error) });
+  } finally {
+    started.setReporter(null);
+  }
+  if (!dirty) {
+    try {
+      if (started.session.bindings().length !== started.baselineBindingCount) {
+        dirty = true;
+      }
+    } catch {
+      dirty = true;
     }
   }
+  return { outcome, dirty };
 }
 
 /**
@@ -461,13 +456,19 @@ export function createConfinedDeviceRunner(baseOptions = {}) {
       });
     },
     async run(source, runOptions = {}) {
+      const effectiveTimeoutMs =
+        runOptions.limits?.timeoutMs ??
+        runOptions.timeoutMs ??
+        baseOptions.limits?.timeoutMs ??
+        baseOptions.timeoutMs;
+      const mergedLimits = runtimeLimits({
+        limits: { ...(baseOptions.limits ?? {}), ...(runOptions.limits ?? {}) },
+      });
       const options = {
         ...baseOptions,
         ...runOptions,
-        limits:
-          baseOptions.limits || runOptions.limits
-            ? { ...(baseOptions.limits ?? {}), ...(runOptions.limits ?? {}) }
-            : undefined,
+        ...(effectiveTimeoutMs !== undefined ? { timeoutMs: effectiveTimeoutMs } : {}),
+        limits: mergedLimits,
       };
       const { typescript = true } = options;
       let ps;
@@ -523,7 +524,7 @@ function getSharedWarmRunner(options) {
     warmRunnersByLimits.set(key, runner);
     return runner;
   }
-  runner = createConfinedDeviceRunner({ limits: options.limits });
+  runner = createConfinedDeviceRunner({ limits: runtimeLimits(options) });
   warmRunnersByLimits.set(key, runner);
   while (warmRunnersByLimits.size > MAX_WARM_RUNNERS) {
     const oldestKey = warmRunnersByLimits.keys().next().value;

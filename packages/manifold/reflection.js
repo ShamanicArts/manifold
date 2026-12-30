@@ -205,238 +205,705 @@ const DEVICE_CONTRACTS = Object.freeze({
   signals: Object.freeze(['audio', 'control', 'midi', 'partials', 'ambisonics']),
 });
 
-const widget = (name, category, signature, args) =>
+const freezeField = (field) =>
+  Object.freeze({
+    ...field,
+    ...(field.itemFields
+      ? { itemFields: Object.freeze(field.itemFields.map((sub) => freezeField(sub))) }
+      : {}),
+  });
+
+const widget = (name, category, signature, args, extra = {}) =>
   Object.freeze({
     name,
     category,
     signature,
-    args: Object.freeze(args.map((a) => Object.freeze(a))),
+    args: Object.freeze(args.map((a) => freezeField(a))),
+    ...(extra.overloads
+      ? {
+          overloads: Object.freeze(
+            extra.overloads.map((ov) => Object.freeze(ov.map((a) => freezeField(a)))),
+          ),
+        }
+      : {}),
+    ...(extra.optionFields
+      ? { optionFields: Object.freeze(extra.optionFields.map((f) => freezeField(f))) }
+      : {}),
   });
+
+const CONTROL_WIDGET_OPTIONS = Object.freeze([
+  { name: 'label', kind: 'string', required: false },
+  { name: 'min', kind: 'number', required: false },
+  { name: 'max', kind: 'number', required: false },
+  { name: 'unit', kind: 'string', required: false },
+  { name: 'group', kind: 'string', required: false },
+  { name: 'scale', kind: 'enum', values: ['linear', 'log', 'exp'], required: false },
+  { name: 'palette', kind: 'string', required: false },
+  { name: 'style', kind: 'object', required: false },
+]);
 
 /** Canonical contract for every method exposed on `present((ui, live) => ...)`'s `ui` surface. */
 export const PRESENT_WIDGET_CONTRACTS = Object.freeze([
   // Layout containers
-  widget('group', 'layout', 'ui.group(label, buildFn, options?)', [
-    { name: 'label', type: 'string', required: true },
-    { name: 'buildFn', type: '(ui) => void', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('row', 'layout', 'ui.row(buildFn, options?)', [
-    { name: 'buildFn', type: '(ui) => void', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('column', 'layout', 'ui.column(buildFn, options?)', [
-    { name: 'buildFn', type: '(ui) => void', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('grid', 'layout', 'ui.grid(buildFn, options?)', [
-    { name: 'buildFn', type: '(ui) => void', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('tabs', 'layout', 'ui.tabs(tabSpecs, options?)', [
-    { name: 'tabSpecs', type: 'Array<{ id?, label, build: (ui) => void }>', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('scrollRegion', 'layout', 'ui.scrollRegion(buildFn, options?)', [
-    { name: 'buildFn', type: '(ui) => void', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
+  widget(
+    'group',
+    'layout',
+    'ui.group(label, buildFn, options?)',
+    [
+      { name: 'label', type: 'string', kind: 'string', required: true },
+      { name: 'buildFn', type: '(ui) => void', kind: 'callback', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    {
+      optionFields: [
+        { name: 'id', kind: 'string', required: false },
+        { name: 'columns', kind: 'number', required: false },
+        { name: 'palette', kind: 'string', required: false },
+      ],
+    },
+  ),
+  widget(
+    'row',
+    'layout',
+    'ui.row(buildFn, options?)',
+    [
+      { name: 'buildFn', type: '(ui) => void', kind: 'callback', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    {
+      optionFields: [
+        { name: 'id', kind: 'string', required: false },
+        { name: 'gap', kind: 'number', required: false },
+        { name: 'wrap', kind: 'boolean', required: false },
+      ],
+    },
+  ),
+  widget(
+    'column',
+    'layout',
+    'ui.column(buildFn, options?)',
+    [
+      { name: 'buildFn', type: '(ui) => void', kind: 'callback', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    {
+      optionFields: [
+        { name: 'id', kind: 'string', required: false },
+        { name: 'gap', kind: 'number', required: false },
+      ],
+    },
+  ),
+  widget(
+    'grid',
+    'layout',
+    'ui.grid(buildFn, options?)',
+    [
+      { name: 'buildFn', type: '(ui) => void', kind: 'callback', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    {
+      optionFields: [
+        { name: 'id', kind: 'string', required: false },
+        { name: 'columns', kind: 'number', required: false },
+        { name: 'gap', kind: 'number', required: false },
+      ],
+    },
+  ),
+  widget(
+    'tabs',
+    'layout',
+    'ui.tabs(tabSpecs, options?)',
+    [
+      {
+        name: 'tabSpecs',
+        type: 'Array<{ id?, label, build: (ui) => void }>',
+        kind: 'array',
+        required: true,
+        itemFields: [
+          { name: 'id', kind: 'string', required: false },
+          { name: 'label', kind: 'string', required: true },
+          { name: 'build', kind: 'callback', required: true },
+        ],
+      },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    {
+      optionFields: [
+        { name: 'id', kind: 'string', required: false },
+        { name: 'activeTab', kind: 'string', required: false },
+      ],
+    },
+  ),
+  widget(
+    'scrollRegion',
+    'layout',
+    'ui.scrollRegion(buildFn, options?)',
+    [
+      { name: 'buildFn', type: '(ui) => void', kind: 'callback', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    {
+      optionFields: [
+        { name: 'id', kind: 'string', required: false },
+        { name: 'maxHeight', kind: 'number', required: false },
+      ],
+    },
+  ),
 
   // Value controls
-  widget('control', 'control', 'ui.control(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('slider', 'control', 'ui.slider(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('knob', 'control', 'ui.knob(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('encoder', 'control', 'ui.encoder(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('fader', 'control', 'ui.fader(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('toggle', 'control', 'ui.toggle(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('segmented', 'control', 'ui.segmented(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('numberbox', 'control', 'ui.numberbox(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('dropdown', 'control', 'ui.dropdown(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('valueCell', 'control', 'ui.valueCell(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('stepSelector', 'control', 'ui.stepSelector(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('readoutField', 'control', 'ui.readoutField(controlRef, options?)', [
-    { name: 'controlRef', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('xypad', 'control', 'ui.xypad(xControl, yControl, options?)', [
-    { name: 'xControl', type: 'DeviceControl | string', required: true },
-    { name: 'yControl', type: 'DeviceControl | string', required: true },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('button', 'control', 'ui.button(options?)', [
-    { name: 'options', type: '{ label?, control?, path?, markDrawn? }', required: false },
-  ]),
-  widget('label', 'control', 'ui.label(text, options?)', [
-    { name: 'text', type: 'string', required: true },
-    { name: 'options', type: '{ id?, group?, fontSize?, style? }', required: false },
-  ]),
+  widget(
+    'control',
+    'control',
+    'ui.control(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'slider',
+    'control',
+    'ui.slider(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'knob',
+    'control',
+    'ui.knob(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'encoder',
+    'control',
+    'ui.encoder(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'fader',
+    'control',
+    'ui.fader(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'toggle',
+    'control',
+    'ui.toggle(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'segmented',
+    'control',
+    'ui.segmented(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'numberbox',
+    'control',
+    'ui.numberbox(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'dropdown',
+    'control',
+    'ui.dropdown(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'valueCell',
+    'control',
+    'ui.valueCell(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'stepSelector',
+    'control',
+    'ui.stepSelector(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'readoutField',
+    'control',
+    'ui.readoutField(controlRef, options?)',
+    [
+      { name: 'controlRef', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    { optionFields: CONTROL_WIDGET_OPTIONS },
+  ),
+  widget(
+    'xypad',
+    'control',
+    'ui.xypad(xControl, yControl, options?)',
+    [
+      { name: 'xControl', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'yControl', type: 'DeviceControl | string', kind: 'controlRef', required: true },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
+    {
+      optionFields: [
+        { name: 'id', kind: 'string', required: false },
+        { name: 'label', kind: 'string', required: false },
+        { name: 'xLabel', kind: 'string', required: false },
+        { name: 'yLabel', kind: 'string', required: false },
+        { name: 'height', kind: 'number', required: false },
+      ],
+    },
+  ),
+  widget(
+    'button',
+    'control',
+    'ui.button(options?)',
+    [
+      {
+        name: 'options',
+        type: '{ label?, control?, path?, markDrawn? }',
+        kind: 'object',
+        required: false,
+      },
+    ],
+    {
+      optionFields: [
+        { name: 'id', kind: 'string', required: false },
+        { name: 'label', kind: 'string', required: false },
+        { name: 'control', kind: 'controlRef', required: false },
+        { name: 'path', kind: 'string', required: false },
+        { name: 'markDrawn', kind: 'boolean', required: false },
+      ],
+    },
+  ),
+  widget(
+    'label',
+    'control',
+    'ui.label(text, options?)',
+    [
+      { name: 'text', type: 'string', kind: 'string', required: true },
+      {
+        name: 'options',
+        type: '{ id?, group?, fontSize?, style? }',
+        kind: 'object',
+        required: false,
+      },
+    ],
+    {
+      optionFields: [
+        { name: 'id', kind: 'string', required: false },
+        { name: 'group', kind: 'string', required: false },
+        { name: 'fontSize', kind: 'number', required: false },
+        { name: 'style', kind: 'object', required: false },
+      ],
+    },
+  ),
 
   // DSP / playable / telemetry widgets
-  widget('adsr', 'dsp', 'ui.adsr(attackOrOpts, decay?, sustain?, release?, options?)', [
+  widget(
+    'adsr',
+    'dsp',
+    'ui.adsr(attackOrOpts, decay?, sustain?, release?, options?)',
+    [
+      {
+        name: 'attackOrOpts',
+        type: 'DeviceControl | { attack, decay, sustain, release, ... }',
+        kind: 'controlRef|object',
+        required: true,
+      },
+      { name: 'decay', type: 'DeviceControl | string', kind: 'controlRef', required: false },
+      { name: 'sustain', type: 'DeviceControl | string', kind: 'controlRef', required: false },
+      { name: 'release', type: 'DeviceControl | string', kind: 'controlRef', required: false },
+      { name: 'options', type: 'object', kind: 'object', required: false },
+    ],
     {
-      name: 'attackOrOpts',
-      type: 'DeviceControl | { attack, decay, sustain, release, ... }',
-      required: true,
+      overloads: [
+        [
+          { name: 'attack', kind: 'controlRef', required: true },
+          { name: 'decay', kind: 'controlRef', required: true },
+          { name: 'sustain', kind: 'controlRef', required: true },
+          { name: 'release', kind: 'controlRef', required: true },
+          { name: 'options', kind: 'object', required: false },
+        ],
+        [{ name: 'options', kind: 'object', required: true }],
+      ],
+      optionFields: [
+        { name: 'attack', kind: 'controlRef', required: false },
+        { name: 'decay', kind: 'controlRef', required: false },
+        { name: 'sustain', kind: 'controlRef', required: false },
+        { name: 'release', kind: 'controlRef', required: false },
+        { name: 'label', kind: 'string', required: false },
+        { name: 'height', kind: 'number', required: false },
+      ],
     },
-    { name: 'decay', type: 'DeviceControl | string', required: false },
-    { name: 'sustain', type: 'DeviceControl | string', required: false },
-    { name: 'release', type: 'DeviceControl | string', required: false },
-    { name: 'options', type: 'object', required: false },
-  ]),
-  widget('eq', 'dsp', 'ui.eq(options?)', [
+  ),
+  widget(
+    'eq',
+    'dsp',
+    'ui.eq(options?)',
+    [
+      {
+        name: 'options',
+        type: '{ bands: Array<{ id?, label?, bandType?, freq, gain?, q?, type?, enabled? }> }',
+        kind: 'object',
+        required: false,
+      },
+    ],
     {
-      name: 'options',
-      type: '{ bands: Array<{ id?, label?, bandType?, freq, gain?, q?, type?, enabled? }> }',
-      required: false,
+      optionFields: [
+        {
+          name: 'bands',
+          kind: 'array',
+          required: true,
+          itemFields: [
+            { name: 'id', kind: 'string', required: false },
+            { name: 'label', kind: 'string', required: false },
+            { name: 'bandType', kind: 'string', required: false },
+            { name: 'palette', kind: 'string', required: false },
+            { name: 'freq', kind: 'controlRef', required: true },
+            { name: 'gain', kind: 'controlRef', required: false },
+            { name: 'q', kind: 'controlRef', required: false },
+            { name: 'type', kind: 'controlRef', required: false },
+            { name: 'enabled', kind: 'controlRef', required: false },
+          ],
+        },
+        { name: 'height', kind: 'number', required: false },
+      ],
     },
-  ]),
-  widget('spatialPanner', 'dsp', 'ui.spatialPanner(options?)', [
-    { name: 'options', type: '{ azimuth?, elevation?, distance?, spread? }', required: false },
-  ]),
-  widget('stepGrid', 'dsp', 'ui.stepGrid(options?)', [
-    { name: 'options', type: '{ controls?, steps?, ... }', required: false },
-  ]),
-  widget('curve', 'dsp', 'ui.curve(options?)', [
-    { name: 'options', type: '{ drive?, symmetry?, markDrawn?, ... }', required: false },
-  ]),
-  widget('canvas', 'dsp', 'ui.canvas(options?)', [
-    { name: 'options', type: '{ commands, width?, height?, ... }', required: false },
-  ]),
+  ),
+  widget(
+    'spatialPanner',
+    'dsp',
+    'ui.spatialPanner(options?)',
+    [
+      {
+        name: 'options',
+        type: '{ azimuth?, elevation?, distance?, spread? }',
+        kind: 'object',
+        required: false,
+      },
+    ],
+    {
+      optionFields: [
+        { name: 'azimuth', kind: 'controlRef', required: false },
+        { name: 'elevation', kind: 'controlRef', required: false },
+        { name: 'distance', kind: 'controlRef', required: false },
+        { name: 'spread', kind: 'controlRef', required: false },
+      ],
+    },
+  ),
+  widget(
+    'stepGrid',
+    'dsp',
+    'ui.stepGrid(options?)',
+    [{ name: 'options', type: '{ controls?, steps?, ... }', kind: 'object', required: false }],
+    {
+      optionFields: [
+        { name: 'controls', kind: 'array', required: false },
+        { name: 'steps', kind: 'number', required: false },
+        { name: 'label', kind: 'string', required: false },
+      ],
+    },
+  ),
+  widget(
+    'curve',
+    'dsp',
+    'ui.curve(options?)',
+    [
+      {
+        name: 'options',
+        type: '{ drive?, symmetry?, markDrawn?, ... }',
+        kind: 'object',
+        required: false,
+      },
+    ],
+    {
+      optionFields: [
+        { name: 'drive', kind: 'controlRef', required: false },
+        { name: 'symmetry', kind: 'controlRef', required: false },
+        { name: 'markDrawn', kind: 'boolean', required: false },
+      ],
+    },
+  ),
+  widget(
+    'canvas',
+    'dsp',
+    'ui.canvas(options?)',
+    [
+      {
+        name: 'options',
+        type: '{ commands, width?, height?, ... }',
+        kind: 'object',
+        required: false,
+      },
+    ],
+    {
+      optionFields: [
+        { name: 'commands', kind: 'array', required: true },
+        { name: 'width', kind: 'number', required: false },
+        { name: 'height', kind: 'number', required: false },
+      ],
+    },
+  ),
   widget('webSlot', 'dsp', 'ui.webSlot(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
-  widget('keyboard', 'dsp', 'ui.keyboard(options?)', [
-    { name: 'options', type: '{ octaves?, startOctave?, scale?, ... }', required: false },
-  ]),
+  widget(
+    'keyboard',
+    'dsp',
+    'ui.keyboard(options?)',
+    [
+      {
+        name: 'options',
+        type: '{ octaves?, startOctave?, scale?, ... }',
+        kind: 'object',
+        required: false,
+      },
+    ],
+    {
+      optionFields: [
+        { name: 'octaves', kind: 'number', required: false },
+        { name: 'startOctave', kind: 'number', required: false },
+        { name: 'scale', kind: 'string', required: false },
+      ],
+    },
+  ),
   widget('filterResponse', 'dsp', 'ui.filterResponse(id?)', [
-    { name: 'id', type: 'string', required: false },
+    { name: 'id', type: 'string', kind: 'string', required: false },
   ]),
-  widget('wavetable', 'dsp', 'ui.wavetable(options?)', [
-    { name: 'options', type: '{ morph?, table?, warp?, markDrawn?, ... }', required: false },
-  ]),
-  widget('timeline', 'dsp', 'ui.timeline(options?)', [
-    { name: 'options', type: '{ seek?, tracks?, ... }', required: false },
-  ]),
-  widget('waveform', 'dsp', 'ui.waveform(options?)', [
-    { name: 'options', type: '{ seek?, ... }', required: false },
-  ]),
-  widget('euclidean', 'dsp', 'ui.euclidean(options?)', [
+  widget(
+    'wavetable',
+    'dsp',
+    'ui.wavetable(options?)',
+    [
+      {
+        name: 'options',
+        type: '{ morph?, table?, warp?, markDrawn?, ... }',
+        kind: 'object',
+        required: false,
+      },
+    ],
     {
-      name: 'options',
-      type: '{ steps?, pulses?, rotation?, markDrawn?, ... }',
-      required: false,
+      optionFields: [
+        { name: 'morph', kind: 'controlRef', required: false },
+        { name: 'table', kind: 'controlRef', required: false },
+        { name: 'warp', kind: 'controlRef', required: false },
+        { name: 'markDrawn', kind: 'boolean', required: false },
+      ],
     },
-  ]),
-  widget('granular', 'dsp', 'ui.granular(options?)', [
+  ),
+  widget(
+    'timeline',
+    'dsp',
+    'ui.timeline(options?)',
+    [{ name: 'options', type: '{ seek?, tracks?, ... }', kind: 'object', required: false }],
     {
-      name: 'options',
-      type: '{ position?, spray?, size?, regionStart?, regionEnd?, markDrawn?, ... }',
-      required: false,
+      optionFields: [
+        { name: 'seek', kind: 'controlRef', required: false },
+        {
+          name: 'tracks',
+          kind: 'array',
+          required: false,
+          itemFields: [
+            { name: 'name', kind: 'string', required: false },
+            { name: 'mute', kind: 'controlRef', required: false },
+            { name: 'arm', kind: 'controlRef', required: false },
+          ],
+        },
+      ],
     },
-  ]),
-  widget('dynamicsHistory', 'dsp', 'ui.dynamicsHistory(options?)', [
-    { name: 'options', type: '{ threshold?, ratio?, makeup?, ... }', required: false },
-  ]),
+  ),
+  widget(
+    'waveform',
+    'dsp',
+    'ui.waveform(options?)',
+    [{ name: 'options', type: '{ seek?, ... }', kind: 'object', required: false }],
+    {
+      optionFields: [{ name: 'seek', kind: 'controlRef', required: false }],
+    },
+  ),
+  widget(
+    'euclidean',
+    'dsp',
+    'ui.euclidean(options?)',
+    [
+      {
+        name: 'options',
+        type: '{ steps?, pulses?, rotation?, markDrawn?, ... }',
+        kind: 'object',
+        required: false,
+      },
+    ],
+    {
+      optionFields: [
+        { name: 'steps', kind: 'controlRef|number', required: false },
+        { name: 'pulses', kind: 'controlRef|number', required: false },
+        { name: 'rotation', kind: 'controlRef|number', required: false },
+        { name: 'markDrawn', kind: 'boolean', required: false },
+      ],
+    },
+  ),
+  widget(
+    'granular',
+    'dsp',
+    'ui.granular(options?)',
+    [
+      {
+        name: 'options',
+        type: '{ position?, spray?, size?, regionStart?, regionEnd?, markDrawn?, ... }',
+        kind: 'object',
+        required: false,
+      },
+    ],
+    {
+      optionFields: [
+        { name: 'position', kind: 'controlRef', required: false },
+        { name: 'spray', kind: 'controlRef', required: false },
+        { name: 'size', kind: 'controlRef', required: false },
+        { name: 'regionStart', kind: 'controlRef', required: false },
+        { name: 'regionEnd', kind: 'controlRef', required: false },
+        { name: 'markDrawn', kind: 'boolean', required: false },
+      ],
+    },
+  ),
+  widget(
+    'dynamicsHistory',
+    'dsp',
+    'ui.dynamicsHistory(options?)',
+    [
+      {
+        name: 'options',
+        type: '{ threshold?, ratio?, makeup?, ... }',
+        kind: 'object',
+        required: false,
+      },
+    ],
+    {
+      optionFields: [
+        { name: 'threshold', kind: 'controlRef', required: false },
+        { name: 'ratio', kind: 'controlRef', required: false },
+        { name: 'makeup', kind: 'controlRef', required: false },
+      ],
+    },
+  ),
 
   // Telemetry widgets
   widget('scope', 'telemetry', 'ui.scope(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('spectrum', 'telemetry', 'ui.spectrum(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('vectorscope', 'telemetry', 'ui.vectorscope(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('loudness', 'telemetry', 'ui.loudness(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
-  widget('meter', 'telemetry', 'ui.meter(options?)', [
-    { name: 'options', type: '{ control?, path?, ... }', required: false },
-  ]),
+  widget(
+    'meter',
+    'telemetry',
+    'ui.meter(options?)',
+    [{ name: 'options', type: '{ control?, path?, ... }', kind: 'object', required: false }],
+    {
+      optionFields: [
+        { name: 'control', kind: 'controlRef', required: false },
+        { name: 'path', kind: 'string', required: false },
+        { name: 'label', kind: 'string', required: false },
+      ],
+    },
+  ),
   widget('qualityBadge', 'telemetry', 'ui.qualityBadge(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('networkStatus', 'telemetry', 'ui.networkStatus(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
 
   // Composed House widgets
   widget('chordPads', 'composed', 'ui.chordPads(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('performanceDeck', 'composed', 'ui.performanceDeck(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('channelStrip', 'composed', 'ui.channelStrip(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('transportBar', 'composed', 'ui.transportBar(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('macroBar', 'composed', 'ui.macroBar(controls, options?)', [
-    { name: 'controls', type: 'readonly (DeviceControl | string)[]', required: true },
-    { name: 'options', type: 'object', required: false },
+    {
+      name: 'controls',
+      type: 'readonly (DeviceControl | string)[]',
+      kind: 'array',
+      required: true,
+    },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('drumPads', 'composed', 'ui.drumPads(pads, options?)', [
-    { name: 'pads', type: 'readonly object[]', required: true },
-    { name: 'options', type: 'object', required: false },
+    { name: 'pads', type: 'readonly object[]', kind: 'array', required: true },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('lfoView', 'composed', 'ui.lfoView(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('transferPlot', 'composed', 'ui.transferPlot(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('modMatrix', 'composed', 'ui.modMatrix(rows, options?)', [
-    { name: 'rows', type: 'readonly object[]', required: true },
-    { name: 'options', type: 'object', required: false },
+    { name: 'rows', type: 'readonly object[]', kind: 'array', required: true },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('clipLauncher', 'composed', 'ui.clipLauncher(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('harmonicGrid', 'composed', 'ui.harmonicGrid(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('chainRack', 'composed', 'ui.chainRack(modules, options?)', [
-    { name: 'modules', type: 'readonly object[]', required: true },
-    { name: 'options', type: 'object', required: false },
+    { name: 'modules', type: 'readonly object[]', kind: 'array', required: true },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
   widget('automationCurve', 'composed', 'ui.automationCurve(options?)', [
-    { name: 'options', type: 'object', required: false },
+    { name: 'options', type: 'object', kind: 'object', required: false },
   ]),
 ]);
 
@@ -574,7 +1041,7 @@ let cachedBuiltinSnapshot = null;
 /**
  * Return a deterministic, versioned full reflection snapshot of Manifold's primitives,
  * port/signal/parameter/meter contracts, config-dependent arity rules, Device/poly host I/O
- * contracts, and `present()` UI widget signatures, tagged with a SHA-256 `schemaHash`.
+ * contracts, and `present()` UI widget signatures, tagged with a deterministic 128-bit `schemaHash`.
  */
 export function getReflectionSnapshot({ includeCustomNodes = true } = {}) {
   const customNodes = includeCustomNodes ? listCustomNodes() : [];

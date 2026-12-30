@@ -72,6 +72,17 @@ test('PRESENT_WIDGET_CONTRACTS matches every method on the live present() ui sur
   const extraInContract = [...contractNames].filter((k) => !liveNames.has(k));
   assert.deepEqual(missingFromContract, [], 'every present() ui method must be reflected');
   assert.deepEqual(extraInContract, [], 'no stale widget contracts may drift from device-live.js');
+
+  // Verify machine-readable optionFields / overloads are populated for complex widgets.
+  const adsrWidget = PRESENT_WIDGET_CONTRACTS.find((w) => w.name === 'adsr');
+  assert.equal(adsrWidget?.overloads?.length, 2);
+  assert.ok(adsrWidget?.optionFields?.some((f) => f.name === 'attack' && f.kind === 'controlRef'));
+  const tabsWidget = PRESENT_WIDGET_CONTRACTS.find((w) => w.name === 'tabs');
+  assert.ok(
+    tabsWidget?.args[0]?.itemFields?.some((f) => f.name === 'build' && f.kind === 'callback'),
+  );
+  const eqWidget = PRESENT_WIDGET_CONTRACTS.find((w) => w.name === 'eq');
+  assert.ok(eqWidget?.optionFields?.some((f) => f.name === 'bands' && Array.isArray(f.itemFields)));
 });
 
 test('describeConfiguredPrimitive resolves config-dependent arity and prepared bounds', () => {
