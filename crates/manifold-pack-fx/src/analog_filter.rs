@@ -1053,15 +1053,33 @@ impl AnalogFilter {
         dc.process(sat)
     }
 
+    #[inline(always)]
+    fn smooth_param(cur: &mut f32, target: f32, alpha: f32) {
+        let next = *cur + (target - *cur) * alpha;
+        *cur = if next == *cur { target } else { next };
+    }
+
+    #[inline(always)]
+    fn is_smoothing(&self) -> bool {
+        (self.target[1] - self.cutoff_hz).abs() > self.target[1].abs() * 1e-5 + 0.05
+            || (self.target[2] - self.resonance).abs() > 1e-5
+            || (self.target_drive_gain - self.drive_gain).abs()
+                > self.target_drive_gain.abs() * 1e-5 + 1e-5
+            || (self.target[4] - self.bass_comp).abs() > 1e-5
+            || (self.target[5] - self.morph).abs() > 1e-5
+            || (self.target[6] - self.fm_depth).abs() > 1e-5
+            || (self.target[7] - self.mix).abs() > 1e-5
+    }
+
     #[inline]
     pub fn process_frame_wet(&mut self, in_l: f32, in_r: f32, fm_l: f32, fm_r: f32) -> (f32, f32) {
-        self.cutoff_hz += (self.target[1] - self.cutoff_hz) * self.smooth;
-        self.resonance += (self.target[2] - self.resonance) * self.smooth;
-        self.drive_gain += (self.target_drive_gain - self.drive_gain) * self.smooth;
-        self.bass_comp += (self.target[4] - self.bass_comp) * self.smooth;
-        self.morph += (self.target[5] - self.morph) * self.smooth;
-        self.fm_depth += (self.target[6] - self.fm_depth) * self.smooth;
-        self.mix += (self.target[7] - self.mix) * self.smooth;
+        Self::smooth_param(&mut self.cutoff_hz, self.target[1], self.smooth);
+        Self::smooth_param(&mut self.resonance, self.target[2], self.smooth);
+        Self::smooth_param(&mut self.drive_gain, self.target_drive_gain, self.smooth);
+        Self::smooth_param(&mut self.bass_comp, self.target[4], self.smooth);
+        Self::smooth_param(&mut self.morph, self.target[5], self.smooth);
+        Self::smooth_param(&mut self.fm_depth, self.target[6], self.smooth);
+        Self::smooth_param(&mut self.mix, self.target[7], self.smooth);
 
         let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
         let sr = self.sample_rate;
@@ -1197,13 +1215,13 @@ impl AnalogFilter {
     #[inline]
     pub fn process_mono_channel_wet(&mut self, ch: usize, x: f32, fm: f32) -> f32 {
         let ch = ch & 1;
-        self.cutoff_hz += (self.target[1] - self.cutoff_hz) * self.smooth;
-        self.resonance += (self.target[2] - self.resonance) * self.smooth;
-        self.drive_gain += (self.target_drive_gain - self.drive_gain) * self.smooth;
-        self.bass_comp += (self.target[4] - self.bass_comp) * self.smooth;
-        self.morph += (self.target[5] - self.morph) * self.smooth;
-        self.fm_depth += (self.target[6] - self.fm_depth) * self.smooth;
-        self.mix += (self.target[7] - self.mix) * self.smooth;
+        Self::smooth_param(&mut self.cutoff_hz, self.target[1], self.smooth);
+        Self::smooth_param(&mut self.resonance, self.target[2], self.smooth);
+        Self::smooth_param(&mut self.drive_gain, self.target_drive_gain, self.smooth);
+        Self::smooth_param(&mut self.bass_comp, self.target[4], self.smooth);
+        Self::smooth_param(&mut self.morph, self.target[5], self.smooth);
+        Self::smooth_param(&mut self.fm_depth, self.target[6], self.smooth);
+        Self::smooth_param(&mut self.mix, self.target[7], self.smooth);
 
         let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
         let sr = self.sample_rate;
@@ -1334,13 +1352,7 @@ impl AnalogFilter {
             }
         }
 
-        let smooth_needed = (self.target[1] - self.cutoff_hz).abs() > 0.05
-            || (self.target[2] - self.resonance).abs() > 1e-5
-            || (self.target_drive_gain - self.drive_gain).abs() > 1e-5
-            || (self.target[4] - self.bass_comp).abs() > 1e-5
-            || (self.target[5] - self.morph).abs() > 1e-5
-            || (self.target[6] - self.fm_depth).abs() > 1e-5
-            || (self.target[7] - self.mix).abs() > 1e-5;
+        let smooth_needed = self.is_smoothing();
 
         let has_fm = !fm.is_empty() && (self.fm_depth.abs() > 1e-5 || self.target[6].abs() > 1e-5);
 
@@ -1586,13 +1598,7 @@ impl AnalogFilter {
             }
         }
 
-        let smooth_needed = (self.target[1] - self.cutoff_hz).abs() > 0.05
-            || (self.target[2] - self.resonance).abs() > 1e-5
-            || (self.target_drive_gain - self.drive_gain).abs() > 1e-5
-            || (self.target[4] - self.bass_comp).abs() > 1e-5
-            || (self.target[5] - self.morph).abs() > 1e-5
-            || (self.target[6] - self.fm_depth).abs() > 1e-5
-            || (self.target[7] - self.mix).abs() > 1e-5;
+        let smooth_needed = self.is_smoothing();
 
         let has_fm = fm.is_some() && (self.fm_depth.abs() > 1e-5 || self.target[6].abs() > 1e-5);
 
@@ -2373,5 +2379,35 @@ mod tests {
                 "topology {topo} transfer_state_from diverged: max_diff={max_diff}"
             );
         }
+    }
+
+    #[test]
+    fn high_cutoff_smoother_converges_without_f32_ulp_stall() {
+        let sr = 48_000.0;
+        let mut init = DEFAULTS;
+        init[0] = 0.0; // Ladder24
+        init[1] = 200.0;
+        init[3] = 0.0; // 0 dB drive
+        let mut f = AnalogFilter::new(sr, init);
+        assert!(f.set_parameter(1, 18_000.0));
+        assert!(f.set_parameter(3, 18.0));
+        assert!(f.is_smoothing());
+
+        let tone: Vec<f32> = (0..256)
+            .map(|i| 0.25 * (TAU * 220.0 * i as f32 / sr).sin())
+            .collect();
+        let (mut ol, mut or) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        // ~200 ms at 48 kHz (38 blocks of 256 samples); previously stalled forever at 17,999.66 Hz.
+        for _ in 0..40 {
+            f.process_planar([&tone, &tone], None, [&mut ol, &mut or]);
+        }
+        assert!(
+            !f.is_smoothing(),
+            "AnalogFilter stalled in f32 ULP smoothing: cutoff={} target={} drive={} target_drive={}",
+            f.cutoff_hz,
+            f.target[1],
+            f.drive_gain,
+            f.target_drive_gain
+        );
     }
 }

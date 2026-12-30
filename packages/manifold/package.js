@@ -1,5 +1,4 @@
 // @ts-self-types="./package.d.ts"
-import { validateWebView } from './web-view.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { isDevice, lowerDevice } from './device.js';
 
@@ -194,8 +193,11 @@ export async function readProjectPackage(input) {
       !themed ||
       (typeof face.theme === 'string' && face.theme.trim().length > 0) ||
       (face.theme && typeof face.theme === 'object' && !Array.isArray(face.theme));
-    if (!exactKeys(face, allowed) || !validTheme || (custom && !validateWebView(face.webView)))
-      fail('presentation');
+    if (!exactKeys(face, allowed) || !validTheme) fail('presentation');
+    if (custom) {
+      const { validateWebView } = await import('./web-view.js');
+      if (!validateWebView(face.webView)) fail('presentation');
+    }
   }
   const control = value.control;
   if (

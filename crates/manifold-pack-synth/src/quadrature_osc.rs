@@ -88,9 +88,9 @@ impl QuadratureOsc {
         }
         let inv_sr = 1.0 / self.sample_rate;
         let alpha = self.smooth_alpha;
-        let settled = (self.smooth[0] - self.target[0]).abs() < 1e-4
-            && (self.smooth[1] - self.target[1]).abs() < 1e-5
-            && (self.smooth[2] - self.target[2]).abs() < 1e-5;
+        let settled = (self.smooth[0] - self.target[0]).abs() <= self.target[0].abs() * 1e-5 + 1e-4
+            && (self.smooth[1] - self.target[1]).abs() <= 1e-5
+            && (self.smooth[2] - self.target[2]).abs() <= 1e-5;
 
         if settled {
             self.smooth = self.target;
@@ -115,9 +115,12 @@ impl QuadratureOsc {
 
         let mut ph = self.phase;
         for i in 0..frames {
-            self.smooth[0] += (self.target[0] - self.smooth[0]) * alpha;
-            self.smooth[1] += (self.target[1] - self.smooth[1]) * alpha;
-            self.smooth[2] += (self.target[2] - self.smooth[2]) * alpha;
+            for k in 0..3 {
+                let cur = self.smooth[k];
+                let tgt = self.target[k];
+                let next = cur + (tgt - cur) * alpha;
+                self.smooth[k] = if next == cur { tgt } else { next };
+            }
             let rad = (ph + f64::from(self.smooth[1])) * TAU;
             let (s, c) = rad.sin_cos();
             let level = f64::from(self.smooth[2]);

@@ -265,9 +265,10 @@ impl SineBank {
         // advance each active partial with a block-seeded QuadraturePhasor (0 libm sin() per sample!).
         let settled = !sync_on
             && norm_settled
-            && (self.target[0] - self.current_frequency).abs() < 1e-3
+            && (self.target[0] - self.current_frequency).abs()
+                <= self.target[0].abs() * 1e-5 + 1e-3
             && (self.target[1] - self.current_amplitude).abs() < 1e-5
-            && (self.target[5] - self.current_detune).abs() < 1e-4
+            && (self.target[5] - self.current_detune).abs() <= self.target[5].abs() * 1e-5 + 1e-4
             && (self.target[3] - self.current_spread).abs() < 1e-4
             && self.last_requested_unison == target_unison
             && (0..voice_limit).all(|v| {
@@ -405,12 +406,34 @@ impl SineBank {
                 }
                 self.previous_sync = sample;
             }
-            self.current_frequency +=
-                (self.target[0] - self.current_frequency) * self.frequency_smoothing;
-            self.current_amplitude +=
-                (self.target[1] - self.current_amplitude) * self.amplitude_smoothing;
-            self.current_detune += (self.target[5] - self.current_detune) * self.detune_smoothing;
-            self.current_spread += (self.target[3] - self.current_spread) * self.spread_smoothing;
+            let next_freq = self.current_frequency
+                + (self.target[0] - self.current_frequency) * self.frequency_smoothing;
+            self.current_frequency = if next_freq == self.current_frequency {
+                self.target[0]
+            } else {
+                next_freq
+            };
+            let next_amp = self.current_amplitude
+                + (self.target[1] - self.current_amplitude) * self.amplitude_smoothing;
+            self.current_amplitude = if next_amp == self.current_amplitude {
+                self.target[1]
+            } else {
+                next_amp
+            };
+            let next_det = self.current_detune
+                + (self.target[5] - self.current_detune) * self.detune_smoothing;
+            self.current_detune = if next_det == self.current_detune {
+                self.target[5]
+            } else {
+                next_det
+            };
+            let next_spr = self.current_spread
+                + (self.target[3] - self.current_spread) * self.spread_smoothing;
+            self.current_spread = if next_spr == self.current_spread {
+                self.target[3]
+            } else {
+                next_spr
+            };
             let pitch_ratio = self.current_frequency.max(1.0) as f64 / reference_fundamental as f64;
             let mut live_amp_sum = 0.0f32;
             for (cur, &tgt) in self.current_partial_amplitudes[..active]

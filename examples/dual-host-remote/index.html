@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>Manifold — Dual-Host + Remote Touch Starter</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0e1116; color: #e8eef7; font-family: system-ui, sans-serif; }
+    #stage { width: 960px; height: 540px; padding: 24px; box-sizing: border-box; display: grid; grid-template-columns: 1fr 220px; gap: 20px; background: #151a24; border: 1px solid #2b3548; }
+    .controls { display: grid; gap: 14px; align-content: start; }
+    .row { display: flex; gap: 10px; align-items: center; }
+    input[type="range"] { flex: 1; }
+    button { padding: 10px 14px; background: #223047; color: #fff; border: 1px solid #3c547a; border-radius: 2px; cursor: pointer; }
+    .qr-box { display: grid; gap: 8px; align-content: start; justify-items: center; font-size: 12px; color: #9db0cc; }
+    #qr { width: 168px; height: 168px; background: #fff; padding: 8px; border-radius: 2px; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <div class="controls">
+      <div class="row">
+        <strong id="title">Dual-Host Remote Synth</strong>
+        <span id="status">idle</span>
+      </div>
+      <label class="row">Cutoff <input id="cutoff" type="range" min="100" max="12000" value="1800" /></label>
+      <label class="row">Resonance <input id="resonance" type="range" min="0.1" max="0.95" step="0.01" value="0.4" /></label>
+      <label class="row">Delay Mix <input id="delayMix" type="range" min="0" max="1" step="0.01" value="0.28" /></label>
+      <div class="row">
+        <button id="play">Hold Chord</button>
+        <button id="enableRemote">Enable Remote Touch</button>
+      </div>
+    </div>
+    <div class="qr-box">
+      <canvas id="qr" width="168" height="168"></canvas>
+      <div id="remoteUrl">Remote disabled</div>
+    </div>
+  </div>
+  <script type="module">
+    import {
+      createDualHostPlayer,
+      createRemoteViewportFit,
+      encodeQrMatrix,
+    } from '@shamanicarts/manifold/browser';
+
+    // Desktop boots lazily with `waitForResume: false`; phone/tablet remote opens with
+    // zero-lowering `prepareRemote()` and never calls `createDevice()`.
+    const dual = createDualHostPlayer({
+      createDevice: async () => (await import('./device.js')).buildDevice(),
+    });
+
+    if (dual.isRemoteClient) {
+      createRemoteViewportFit(document.getElementById('stage'), {
+        width: 960,
+        height: 540,
+        orientation: 'landscape',
+      });
+    }
+
+    const statusEl = document.getElementById('status');
+    const cutoffEl = document.getElementById('cutoff');
+    const resEl = document.getElementById('resonance');
+    const delayEl = document.getElementById('delayMix');
+
+    dual.onStateChange((state) => {
+      statusEl.textContent = `${dual.isRemoteClient ? 'remote' : 'host'}:${state}`;
+    });
+    dual.onControl((vals) => {
+      if (vals.cutoff !== undefined) cutoffEl.value = String(Math.round(vals.cutoff));
+      if (vals.resonance !== undefined) resEl.value = String(vals.resonance);
+      if (vals.delayMix !== undefined) delayEl.value = String(vals.delayMix);
+    });
+
+    cutoffEl.addEventListener('input', () => dual.setControl('cutoff', Number(cutoffEl.value)));
+    resEl.addEventListener('input', () => dual.setControl('resonance', Number(resEl.value)));
+    delayEl.addEventListener('input', () => dual.setControl('delayMix', Number(delayEl.value)));
+
+    const playBtn = document.getElementById('play');
+    playBtn.addEventListener('pointerdown', () => {
+      for (const n of [57, 60, 64, 67]) dual.noteOn(n, 98);
+    });
+    playBtn.addEventListener('pointerup', () => dual.allNotesOff());
+
+    function drawQr(url) {
+      const qr = encodeQrMatrix(url, { ecc: 'M' });
+      const canvas = document.getElementById('qr');
+      const ctx = canvas.getContext('2d');
+      const scale = Math.floor(canvas.width / (qr.size + 4));
+      const pad = Math.floor((canvas.width - qr.size * scale) * 0.5);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#000000';
+      for (let y = 0; y < qr.size; y++) {
+        for (let x = 0; x < qr.size; x++) {
+          if (qr.isDark(x, y)) ctx.fillRect(pad + x * scale, pad + y * scale, scale, scale);
+        }
+      }
+    }
+
+    document.getElementById('enableRemote').addEventListener('click', async () => {
+      const st = await dual.configureNetwork({
+        remoteUiEnabled: true,
+        remoteBindAddr: '0.0.0.0',
+      });
+      const url = st?.reachableUrls?.[0] ?? st?.remoteFullUiUrl ?? st?.remoteUiUrl;
+      if (url) {
+        document.getElementById('remoteUrl').textContent = url;
+        drawQr(url);
+      }
+    });
+  </script>
+</body>
+</html>

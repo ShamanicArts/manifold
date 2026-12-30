@@ -892,6 +892,30 @@ export function validateDevice(device) {
       });
     }
   }
+
+  // Surface 256-slot concrete modulation-route budget pressure early (poly() multiplies per-voice routes).
+  const MAX_SLOTS = 256;
+  const PRESSURE_THRESHOLD = 192;
+  const concreteRoutes = project.modulation?.routes?.length ?? 0;
+  if (concreteRoutes > MAX_SLOTS) {
+    warnings.push({
+      code: 'mod-route-budget-exceeded',
+      used: concreteRoutes,
+      limit: MAX_SLOTS,
+      headroom: 0,
+      message: `Device lowers to ${concreteRoutes} concrete modulation route slots, exceeding the ${MAX_SLOTS}-slot runtime table limit`,
+    });
+  } else if (concreteRoutes >= PRESSURE_THRESHOLD) {
+    const headroom = MAX_SLOTS - concreteRoutes;
+    warnings.push({
+      code: 'mod-route-budget-pressure',
+      used: concreteRoutes,
+      limit: MAX_SLOTS,
+      headroom,
+      message: `Device uses ${concreteRoutes}/${MAX_SLOTS} concrete modulation route slots (${headroom} remaining for live/preset/MorphBank routes)`,
+    });
+  }
+
   return Object.freeze({
     valid: true,
     warnings: Object.freeze(warnings),

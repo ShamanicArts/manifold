@@ -78,6 +78,7 @@
       "kit-session.d.ts",
       "device-browser.js",
       "device-browser.d.ts",
+      "device-browser-remote.js",
       "dual-host.js",
       "dual-host.d.ts",
       "remote-utils.js",

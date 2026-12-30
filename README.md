@@ -8,13 +8,15 @@
 # Install the Manifold CLI (macOS / Linux — zero npmjs.org)
 curl -fsSL https://raw.githubusercontent.com/ShamanicArts/manifold/main/install.sh | sh
 
-# Create a synth, play it live in your browser, export it as a native CLAP + VST3 plug-in
+# Create a synth, play it live in your browser, export it as a native CLAP + VST3 plug-in (zero Rust toolchain required)
 manifold init my-synth --instrument --web
 manifold preview my-synth
 manifold export my-synth/instrument.js
 ```
 
-`manifold` is self-contained (Rust/WASM core + all 11 DSP packs + 28-theme House UI kit + bundled WebView editor assets) — no monorepo clone and no `pnpm install` required to scaffold, preview, render, or export. Run `manifold upgrade` anytime to update the CLI to the latest release. `manifold export` compiles native CLAP and VST3 plug-ins directly against `manifold-clap` / `manifold-vst3` on crates.io (requires `rustc`/`cargo` on PATH).
+`manifold` is self-contained (Rust/WASM core + all 11 DSP packs + 28-theme House UI kit + bundled WebView editor assets) — no monorepo clone and no `pnpm install` required to scaffold, preview, render, or export. Run `manifold upgrade` anytime to update the CLI to the latest release.
+
+**Zero-Rust 3-OS plug-in export (`--prebuilt`):** `manifold export` stamps prebuilt native CLAP + VST3 shells for **Linux (`x86_64`)**, **Windows (`x86_64`)**, and **macOS (`arm64`)** from GitHub Releases in under a second with **no `rustc` or `cargo` required** (automatically selected when `rustc` is absent, or pass `--prebuilt` / `--target <triple>`). Need custom Rust nodes or a trimmed static binary? Pass `--compile` to compile from source via `manifold-clap` / `manifold-vst3` on crates.io. See [docs/plugin-export.md](docs/plugin-export.md).
 
 ### Other Ways to Install
 
@@ -128,10 +130,20 @@ If you build audio software, you run into two walls fast:
 |---|---|
 | **Native Rust hosts** | `manifold-audio` (`--features native,ui,ui-app,native-gui,editor,clap,vst3,services`) from **crates.io** via Cargo |
 | **Websites, apps & plain iframes** | `startInstrument(keys)` or `startEffect(fx, { input })` (or `BrowserDeviceHost` for explicit bus routing). Auto-selects `prepared` off-thread execution with lock-free SAB ring on COOP/COEP pages, or `AudioWorklet` execution in plain iframes; loads needed DSP packs and custom `.wasm` modules dynamically. |
-| **Native CLAP plug-in** | `manifold export my-synth.js --format clap` (standalone via crates.io, zero repo clone) or `manifold_audio::clap::export_clap_plugin!()` |
-| **Native VST3 plug-in** | `manifold export my-synth.js --format vst3` (standalone via crates.io, zero repo clone) or `manifold_audio::vst3::export_vst3_plugin!()` |
+| **Native CLAP plug-in** | `manifold export my-synth.js --format clap` (zero-Rust `--prebuilt` stamping for Linux/Windows/macOS, or `--compile` from crates.io) or `manifold_audio::clap::export_clap_plugin!()` |
+| **Native VST3 plug-in** | `manifold export my-synth.js --format vst3` (zero-Rust `--prebuilt` stamping for Linux/Windows/macOS, or `--compile` from crates.io) or `manifold_audio::vst3::export_vst3_plugin!()` |
 | **macOS AUv2 (`.component`)** | `manifold export my-synth.js --format auv2` (standalone on macOS, zero repo clone) or `./scripts/build-auv2.sh` |
 | **macOS AUv3 (`.app` + `.appex`)** | `manifold export my-synth.js --format auv3` (standalone on macOS via crates.io, zero repo clone, zero CMake, zero WebView, macOS/Apple Silicon adapter, App Sandbox–compliant) |
+
+### Minimal Starters (`examples/`)
+
+| Starter | What it demonstrates |
+|---|---|
+| [`examples/minimal-synth/`](examples/minimal-synth/) | Minimal polyphonic JS synth with `poly()`, presets, and portable `present()` face (`manifold preview` / `manifold render` / `manifold export --prebuilt`) |
+| [`examples/minimal-fx/`](examples/minimal-fx/) | Minimal stereo FX chain (`wetDry`, analog filter, shimmer) |
+| [`examples/custom-ui-canvas/`](examples/custom-ui-canvas/) | Custom Canvas2D oscilloscope + HTML controls bound directly to `startInstrument`, `readTap`, and `onControl` |
+| [`examples/dual-host-remote/`](examples/dual-host-remote/) | Dual-host desktop + zero-lowering phone/tablet Remote Touch client using `createDualHostPlayer`, `createRemoteViewportFit`, and `encodeQrMatrix` |
+| [`examples/custom-tape-saturator/`](examples/custom-tape-saturator/) | External Rust `CustomNode` (`manifold-node-v1`) compiled to `.wasm` and loaded into stock Manifold |
 
 ---
 

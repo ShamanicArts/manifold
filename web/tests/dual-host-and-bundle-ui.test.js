@@ -322,3 +322,38 @@ export default synth;
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('device.validate() surfaces 256-slot concrete modulation-route budget pressure early', async () => {
+  const { createInstrument, oscillator, lowPassFilter, lfo } = await import(
+    '../../packages/manifold/index.js'
+  );
+  const synth = createInstrument({ id: 'mod-budget', name: 'Mod Budget' });
+  const mod = synth.add('lfo', lfo, { rate: 1.5 });
+  synth.modSource('lfo1', mod.outputs.out);
+
+  // 8 voices x 25 routes/voice = 200 concrete slots (>= 192 pressure threshold, < 256 limit)
+  const voices = synth.poly(8, (v) => {
+    const osc = v.add('osc', oscillator, { waveform: 'saw' });
+    const f1 = v.add('f1', lowPassFilter, { cutoff: 1200 });
+    v.chain(osc, f1, v.outputs.audio);
+    v.connect(v.inputs.pitch, osc.inputs.frequency);
+    for (let i = 0; i < 25; i++) {
+      v.modRoute('lfo1', i % 2 === 0 ? f1.parameters.cutoff : f1.parameters.resonance, {
+        id: `r${i}`,
+        amount: 0.01,
+      });
+    }
+  });
+  synth.chain(synth.inputs.midi, voices, synth.outputs.audio);
+
+  const report = synth.validate();
+  assert.equal(report.valid, true);
+  const pressure = report.warnings.find((w) => w.code === 'mod-route-budget-pressure');
+  assert.ok(
+    pressure,
+    `expected mod-route-budget-pressure warning, got: ${JSON.stringify(report.warnings)}`,
+  );
+  assert.equal(pressure.used, 200);
+  assert.equal(pressure.limit, 256);
+  assert.equal(pressure.headroom, 56);
+});

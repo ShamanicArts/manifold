@@ -1,10 +1,24 @@
-# Native plug-in export: editor backends, pack gating, AUv2 & AUv3
+# Native plug-in export: zero-Rust prebuilt stamping, editor backends, pack gating, AUv2 & AUv3
 
 `manifold package` turns a Device into a `manifold.package` plus a
-`manifold.plugin-export` manifest. `manifold export` bakes that manifest into
-the Graph CLAP/VST3 adapters through `build/plugin-export.rs`
-(`MANIFOLD_EXPORT_CONFIG`). This note records why the exported plug-in is put
-together the way it is, so later changes can keep or deliberately revisit it.
+`manifold.plugin-export` manifest. `manifold export` supports two modes:
+
+1. **Zero-Rust 3-OS prebuilt stamping (`--prebuilt`, automatic when `rustc` is absent):**
+   Downloads (and caches) generic signed-off Manifold CLAP + VST3 shells for
+   `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, and
+   `aarch64-apple-darwin` from GitHub Releases and stamps the manifest +
+   package into them in milliseconds — **no Rust toolchain required**. The
+   layout and trailer assembly live in browser- and Node-portable
+   `@shamanicarts/manifold/export-prebuilt` (`assemblePrebuiltBundleFiles`,
+   `stampClapBinary`, `createBundlePayloadFiles`) so both `manifold export --prebuilt`
+   and browser-based exporters share one single source of truth.
+2. **Source compilation (`--compile`):** Bakes that manifest directly into the
+   Graph CLAP/VST3/AUv2/AUv3 adapters through `build/plugin-export.rs`
+   (`MANIFOLD_EXPORT_CONFIG`) against crates.io or a local checkout, linking
+   only the required DSP packs and omitting PsychoScript when static.
+
+This note records why the exported plug-in is put together the way it is, so
+later changes can keep or deliberately revisit it.
 
 ## Editor: native egui unless the device is a web page
 
@@ -53,20 +67,24 @@ and Win32 (`HWND` + UIA) presenters are implemented alongside Linux X11 + AT-SPI
 
 ## Official pack gating
 
-`manifold-native` features: `pack-fx`, `pack-spectral`, `pack-main`,
-`pack-sampler`, `pack-looper`, `pack-tape` (default `all-packs`), forwarded by
+`manifold-native` features: `pack-fx`, `pack-synth`, `pack-spatial`,
+`pack-daw`, `pack-compose`, `pack-spectral`, `pack-main`, `pack-sampler`,
+`pack-looper`, `pack-tape` (default `all-packs`; plus standalone off-thread
+`manifold-pack-analysis` = 11 modular packs total), forwarded by
 `manifold-project-js`, `manifold-plugin-host`, `manifold-clap` and
 `manifold-vst3`. The plug-in crates depend on the others with
 `default-features = false` so feature unification cannot silently re-enable
-every pack. `manifold export` derives the list from the package graph with
-`resolveRequiredPackIds` and builds with `--no-default-features --features
+every pack. `manifold export --compile` derives the list from the package graph
+with `resolveRequiredPackIds` and builds with `--no-default-features --features
 manifold-clap/pack-…`. A node type it cannot map falls back to all packs;
 `--packs all|fx,spectral,…` overrides.
 
-- All 7 packs (`fx`, `synth`, `spectral`, `main`, `sampler`, `looper`, `tape`) are
-  100% optional dependencies of `manifold-native` and are dropped from the link
-  entirely when disabled — shared wire types (`PartialSet`, `TemporalFrame`,
-  `MainTemporalRecipe`, looper staging/timing) live in `manifold_node::protocol`.
+- All 10 native-linkable DSP packs (`fx`, `synth`, `spatial`, `daw`, `compose`,
+  `spectral`, `main`, `sampler`, `looper`, `tape`, plus standalone
+  `analysis` for 11 total packs) are 100% optional dependencies of
+  `manifold-native` and are dropped from the link entirely when disabled —
+  shared wire types (`PartialSet`, `TemporalFrame`, `MainTemporalRecipe`,
+  looper staging/timing) live in `manifold_node::protocol`.
   `cargo check -p manifold-native --no-default-features` links zero pack crates.
 - A graph naming a pack the build left out fails to prepare with an
   unknown-node error. It is never silently bypassed.

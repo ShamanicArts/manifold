@@ -301,10 +301,10 @@ impl BiquadFilter {
         if frames == 0 {
             return;
         }
-        let settled = (self.smooth[1] - self.target[1]).abs() < 1e-3
-            && (self.smooth[2] - self.target[2]).abs() < 1e-4
-            && (self.smooth[3] - self.target[3]).abs() < 1e-4
-            && (self.smooth[4] - self.target[4]).abs() < 1e-5;
+        let settled = (self.smooth[1] - self.target[1]).abs() <= self.target[1].abs() * 1e-5 + 1e-3
+            && (self.smooth[2] - self.target[2]).abs() <= self.target[2].abs() * 1e-5 + 1e-4
+            && (self.smooth[3] - self.target[3]).abs() <= self.target[3].abs() * 1e-5 + 1e-4
+            && (self.smooth[4] - self.target[4]).abs() <= 1e-5;
 
         let [out_l, out_r] = output;
         if settled {
@@ -336,10 +336,12 @@ impl BiquadFilter {
             .zip(out_l[..frames].iter_mut().zip(&mut out_r[..frames]))
             .enumerate()
         {
-            self.smooth[1] += (self.target[1] - self.smooth[1]) * alpha;
-            self.smooth[2] += (self.target[2] - self.smooth[2]) * alpha;
-            self.smooth[3] += (self.target[3] - self.smooth[3]) * alpha;
-            self.smooth[4] += (self.target[4] - self.smooth[4]) * alpha;
+            for k in 1..5 {
+                let cur = self.smooth[k];
+                let tgt = self.target[k];
+                let next = cur + (tgt - cur) * alpha;
+                self.smooth[k] = if next == cur { tgt } else { next };
+            }
             if (i & 7) == 0 {
                 self.coeff = Coeffs::compute(
                     mode,
