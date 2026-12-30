@@ -1516,7 +1516,19 @@ test('Hub plugin switch race: Remote connected before Host switches Device A -> 
     );
     const unsubApp = remoteHost.onRemoteAppState((st) => appStateEvents.push(st));
 
-    // 3. Desktop unloads Host A and boots Host B (True-Q) with a different catalog + colliding key.
+    // 3. Desktop navigates to Plugin B and immediately updates upstreamAppPath via configure()
+    // before Wasm finishes booting — verify HEAD / flips immediately without waiting for Host hello.
+    const preSwitchStatus = await bridge.configure({ upstreamAppPath: '/apps/true-q/' });
+    assert.ok(preSwitchStatus.remoteUiPort > 0);
+    const headRes = await fetch(`http://127.0.0.1:${preSwitchStatus.remoteUiPort}/`, {
+      method: 'HEAD',
+      redirect: 'manual',
+      headers: { connection: 'close' },
+    });
+    assert.equal(headRes.status, 302);
+    assert.equal(headRes.headers.get('location'), '/apps/true-q/');
+
+    // Desktop unloads Host A and boots Host B (True-Q) with a different catalog + colliding key.
     hostAWs.close();
     const hostBInbound = [];
     hostBWs = new WebSocket(`ws://127.0.0.1:${port}/__manifold/ws?role=host`);

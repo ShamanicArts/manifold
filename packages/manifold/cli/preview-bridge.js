@@ -2767,6 +2767,21 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
       oscFeedbackTarget = parseHostPortTarget(config.oscFeedbackTarget);
     }
 
+    const nextAppPath =
+      typeof config.upstreamAppPath === 'string' ? config.upstreamAppPath : config.appPath;
+    if (
+      typeof nextAppPath === 'string' &&
+      nextAppPath.startsWith('/') &&
+      !nextAppPath.startsWith('//')
+    ) {
+      remoteAppPath = nextAppPath;
+    }
+    const nextOrigin =
+      typeof config.upstreamOrigin === 'string' ? config.upstreamOrigin : config.appOrigin;
+    if (typeof nextOrigin === 'string' && nextOrigin.trim()) {
+      remoteAppOrigin = nextOrigin.trim();
+    }
+
     const hasServiceFlags =
       config.active !== undefined ||
       config.oscEnabled !== undefined ||
