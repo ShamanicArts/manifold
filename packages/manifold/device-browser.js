@@ -466,6 +466,8 @@ export class BrowserDeviceHost {
   #networkMeterLastCpuSig = '';
   #defaultTapNodeId = null;
   #remoteClientMode = false;
+  #remoteCatalogManaged = false;
+  #remoteAppPath = null;
   #remoteWsUrlOverride = null;
   #pendingRemoteWsQueue = [];
   #networkWs = null;
@@ -692,20 +694,69 @@ export class BrowserDeviceHost {
     );
   }
 
-  #hydrateFromRemoteCatalog({ name, controls, values, presets, modSources } = {}) {
-    if (!this.#device) {
+  #remoteCatalogChanged({ name, appPath, controls } = {}) {
+    if (!Array.isArray(controls) || controls.length === 0) return false;
+    if (this.#byName.size === 0) return true;
+    const nextName = typeof name === 'string' && name.trim() ? name.trim() : null;
+    if (nextName && this.#device?.name && nextName !== this.#device.name) return true;
+    const nextAppPath = typeof appPath === 'string' && appPath.startsWith('/') ? appPath : null;
+    if (nextAppPath && this.#remoteAppPath && nextAppPath !== this.#remoteAppPath) return true;
+    let validCount = 0;
+    for (const raw of controls) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rawPath =
+        typeof raw.path === 'string' && raw.path
+          ? raw.path.startsWith('/')
+            ? raw.path
+            : `/${raw.path}`
+          : typeof raw.key === 'string' && raw.key
+            ? `/${raw.key.replace(/^\/+/, '')}`
+            : null;
+      if (!rawPath) continue;
+      const ctrlName =
+        typeof raw.key === 'string' && raw.key ? raw.key : rawPath.replace(/^\/+/, '');
+      validCount++;
+      const existing = this.#byName.get(ctrlName);
+      if (!existing || existing.meta.path !== rawPath) return true;
+    }
+    return validCount !== this.#byName.size;
+  }
+
+  #hydrateFromRemoteCatalog({ name, appPath, controls, values, presets, modSources } = {}) {
+    const canReplaceCatalog = this.#remoteCatalogManaged || this.#byName.size === 0;
+    const catalogChanged =
+      canReplaceCatalog && this.#remoteCatalogChanged({ name, appPath, controls });
+    const resolvedName =
+      typeof name === 'string' && name.trim() ? name.trim() : this.#device?.name || 'Remote Device';
+    if (!this.#device || catalogChanged) {
       this.#device = {
-        name: typeof name === 'string' && name ? name : 'Remote Device',
+        name: resolvedName,
         toPresentation: () => ({
-          name: typeof name === 'string' && name ? name : 'Remote Device',
+          name: this.#device?.name ?? resolvedName,
           controls: Object.values(this.#controls),
         }),
       };
+    } else if (
+      this.#remoteCatalogManaged &&
+      typeof name === 'string' &&
+      name.trim() &&
+      this.#device.name === 'Remote Device'
+    ) {
+      this.#device.name = name.trim();
+    }
+    if (typeof appPath === 'string' && appPath.startsWith('/') && canReplaceCatalog) {
+      this.#remoteAppPath = appPath;
     }
     if (this.#midi.size === 0) {
       this.#midi.set('midi', 0);
     }
-    if (Array.isArray(controls) && controls.length > 0 && this.#byName.size === 0) {
+    if (catalogChanged) {
+      this.#byName.clear();
+      this.#byPath.clear();
+      this.#values.clear();
+      this.#pendingControlBatch.clear();
+      this.#latestControlSeq.clear();
+      const hydratedPairs = [];
       let idx = 0;
       for (const raw of controls) {
         if (!raw || typeof raw !== 'object') continue;
@@ -752,49 +803,68 @@ export class BrowserDeviceHost {
         this.#byName.set(ctrlName, entry);
         this.#byPath.set(rawPath, entry);
         const val =
-          values && typeof values === 'object' && typeof values[rawPath] === 'number'
+          values &&
+          typeof values === 'object' &&
+          typeof values[rawPath] === 'number' &&
+          Number.isFinite(values[rawPath])
             ? values[rawPath]
-            : values && typeof values === 'object' && typeof values[ctrlName] === 'number'
+            : values &&
+                typeof values === 'object' &&
+                typeof values[ctrlName] === 'number' &&
+                Number.isFinite(values[ctrlName])
               ? values[ctrlName]
               : Number.isFinite(Number(raw.value))
                 ? Number(raw.value)
                 : def;
-        this.#values.set(ctrlName, val);
+        hydratedPairs.push([entry, val]);
       }
       this.#controls = Object.freeze(
         Object.fromEntries([...this.#byName].map(([k, entry]) => [k, entry.meta])),
       );
       this.#snapshotDirty = true;
+      if (hydratedPairs.length > 0) {
+        this.#publish(hydratedPairs, { f32Tolerance: false, suppressNetwork: true });
+      }
     }
-    if (Array.isArray(presets) && presets.length > 0 && this.#presets.length === 0) {
-      this.#presets = Object.freeze(
-        presets
-          .filter((p) => p && typeof p.name === 'string')
-          .map((p) =>
-            Object.freeze({
-              name: p.name,
-              ...(p.category !== undefined ? { category: p.category } : {}),
-              ...(Array.isArray(p.tags) ? { tags: Object.freeze([...p.tags]) } : {}),
-              values: Object.freeze({}),
-            }),
-          ),
-      );
+    if (
+      catalogChanged ||
+      (Array.isArray(presets) && presets.length > 0 && this.#presets.length === 0)
+    ) {
+      const nextPresets = Array.isArray(presets)
+        ? presets
+            .filter((p) => p && typeof p.name === 'string')
+            .map((p) =>
+              Object.freeze({
+                name: p.name,
+                ...(p.category !== undefined ? { category: p.category } : {}),
+                ...(Array.isArray(p.tags) ? { tags: Object.freeze([...p.tags]) } : {}),
+                values: Object.freeze({}),
+              }),
+            )
+        : [];
+      this.#presets = Object.freeze(nextPresets);
     }
-    if (Array.isArray(modSources) && modSources.length > 0 && this.#modSources.length === 0) {
+    if (
+      catalogChanged ||
+      (Array.isArray(modSources) && modSources.length > 0 && this.#modSources.length === 0)
+    ) {
+      this.#modSourceByKey.clear();
       const list = [];
       let slot = 0;
-      for (const s of modSources) {
-        if (!s || typeof s.key !== 'string' || !s.key) continue;
-        const info = Object.freeze({
-          key: s.key,
-          label: typeof s.label === 'string' && s.label ? s.label : s.key,
-          bipolar: Boolean(s.bipolar),
-          slot: slot++,
-          voiceSlots: null,
-          reduction: 'first',
-        });
-        list.push(info);
-        this.#modSourceByKey.set(info.key, info);
+      if (Array.isArray(modSources)) {
+        for (const s of modSources) {
+          if (!s || typeof s.key !== 'string' || !s.key) continue;
+          const info = Object.freeze({
+            key: s.key,
+            label: typeof s.label === 'string' && s.label ? s.label : s.key,
+            bipolar: Boolean(s.bipolar),
+            slot: slot++,
+            voiceSlots: null,
+            reduction: 'first',
+          });
+          list.push(info);
+          this.#modSourceByKey.set(info.key, info);
+        }
       }
       this.#modSources = Object.freeze(list);
     }
@@ -815,6 +885,7 @@ export class BrowserDeviceHost {
     if (typeof options.remoteWsUrl === 'string' && options.remoteWsUrl.trim()) {
       this.#remoteWsUrlOverride = options.remoteWsUrl.trim();
     }
+    this.#remoteCatalogManaged = true;
     this.#started = true;
     await this.#host.prepare(null);
     if (this.#closed) throw new Error('Device host was closed during preparation');
@@ -858,6 +929,7 @@ export class BrowserDeviceHost {
       throw new Error('Create a new host to prepare another device');
     const lowered = lowerDevice(device);
     const { project } = lowered;
+    this.#remoteCatalogManaged = true;
     this.#started = true;
     if (this.#remoteClientMode) {
       await this.#host.prepare(project);

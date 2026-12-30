@@ -1428,3 +1428,225 @@ test('Remote Client telemetry: live Host meters + CPU relay through preview-brid
     await new Promise((r) => srv.close(r));
   }
 });
+
+test('Hub plugin switch race: Remote connected before Host switches Device A -> Device B re-hydrates catalog, resets stale state, and syncs bidirectionally', async () => {
+  const srv = await startPreviewServer();
+  const bridge = createPreviewNetworkBridge({ server: srv });
+  const { port } = srv.address();
+
+  let hostAWs = null;
+  let hostBWs = null;
+  let hostCWs = null;
+  let spyWs = null;
+  let remoteHost = null;
+
+  try {
+    await bridge.configure({
+      remoteUiEnabled: true,
+      remoteUiPort: 0,
+      remoteBindAddr: '127.0.0.1',
+    });
+    const waitOpen = (ws) =>
+      new Promise((resolve, reject) => {
+        ws.addEventListener('open', resolve, { once: true });
+        ws.addEventListener(
+          'error',
+          (err) => reject(new Error(`WS error: ${err?.message ?? 'failed'}`)),
+          {
+            once: true,
+          },
+        );
+      });
+
+    // 1. Host A (CurveBox) connects first and populates bridge state.
+    hostAWs = new WebSocket(`ws://127.0.0.1:${port}/__manifold/ws?role=host`);
+    await waitOpen(hostAWs);
+    hostAWs.send(
+      JSON.stringify({
+        kind: 'hello',
+        role: 'host',
+        name: 'CurveBox',
+        appPath: '/apps/curvebox/',
+        controls: [
+          { path: '/curveMix', label: 'Curve Mix', min: 0, max: 1, default: 0.5 },
+          { path: '/drive', label: 'Drive', min: 0, max: 1, default: 0.2 },
+        ],
+        presets: [{ name: 'Pump Init' }],
+        modSources: [{ key: 'lfo1', label: 'LFO 1', bipolar: true }],
+        values: { '/curveMix': 0.75, '/drive': 0.4 },
+        morphEditorMeta: { kind: 'curve-meta' },
+        morphBankSlots: [3],
+        appState: { tab: 'curve', presetId: 'pump-1' },
+      }),
+    );
+
+    // Spy remote to inspect raw bridge snapshots too.
+    const spySnapshots = [];
+    spyWs = new WebSocket(`ws://127.0.0.1:${port}/__manifold/ws?role=remote`);
+    spyWs.addEventListener('message', (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data));
+        if (msg.kind === 'snapshot') spySnapshots.push(msg);
+      } catch {}
+    });
+    await waitOpen(spyWs);
+    spyWs.send(JSON.stringify({ kind: 'hello', role: 'remote' }));
+    await waitForCondition(
+      () => spySnapshots.some((s) => s.name === 'CurveBox'),
+      2000,
+      'spy saw CurveBox snapshot',
+    );
+
+    // 2. Tablet Remote navigates to Plugin B early and connects while bridge still holds Plugin A.
+    remoteHost = new BrowserDeviceHost(null, {
+      remoteClient: true,
+      remoteWsUrl: `ws://127.0.0.1:${port}/__manifold/ws?role=remote`,
+    });
+    await remoteHost.prepareRemote({ timeoutMs: 2000 });
+    assert.equal(remoteHost.toPresentation().name, 'CurveBox');
+    assert.equal(remoteHost.values.curveMix, 0.75);
+    assert.equal(remoteHost.values.drive, 0.4);
+    assert.deepEqual(remoteHost.getRemoteAppState(), { tab: 'curve', presetId: 'pump-1' });
+
+    // Attach listeners after prepareRemote (matching a real mounted Plugin B Remote UI).
+    const controlEvents = [];
+    const appStateEvents = [];
+    const unsubCtrl = remoteHost.onControl((ev) =>
+      controlEvents.push({ name: ev.name, value: ev.value }),
+    );
+    const unsubApp = remoteHost.onRemoteAppState((st) => appStateEvents.push(st));
+
+    // 3. Desktop unloads Host A and boots Host B (True-Q) with a different catalog + colliding key.
+    hostAWs.close();
+    const hostBInbound = [];
+    hostBWs = new WebSocket(`ws://127.0.0.1:${port}/__manifold/ws?role=host`);
+    hostBWs.addEventListener('message', (ev) => {
+      try {
+        hostBInbound.push(JSON.parse(String(ev.data)));
+      } catch {}
+    });
+    await waitOpen(hostBWs);
+    hostBWs.send(
+      JSON.stringify({
+        kind: 'hello',
+        role: 'host',
+        name: 'True-Q',
+        appPath: '/apps/true-q/',
+        controls: [
+          {
+            path: '/band1Freq',
+            label: 'Band 1 Freq',
+            min: 20,
+            max: 20000,
+            default: 500,
+            scale: 'log',
+          },
+          { path: '/band1Gain', label: 'Band 1 Gain', min: -24, max: 24, default: 0 },
+          { path: '/curveMix', label: 'Curve Mix', min: 0, max: 1, default: 0.1 },
+        ],
+        presets: [{ name: 'Vocal Air' }],
+        values: { '/band1Freq': 880, '/band1Gain': 4.5, '/curveMix': 0.2 },
+        appState: { activeBand: 1 },
+      }),
+    );
+
+    await waitForCondition(
+      () => remoteHost.toPresentation().name === 'True-Q' && remoteHost.values.band1Freq === 880,
+      2000,
+      'remote re-hydrated True-Q catalog and values',
+    );
+
+    // Bridge snapshot carried appPath and cleared Plugin A's stale morph/values/modSources.
+    const trueQSnap = spySnapshots.findLast((s) => s.name === 'True-Q');
+    assert.ok(trueQSnap, 'True-Q snapshot broadcast');
+    assert.equal(trueQSnap.appPath, '/apps/true-q/');
+    assert.equal(trueQSnap.values['/drive'], undefined);
+    assert.equal(trueQSnap.morphEditorMeta, null);
+    assert.deepEqual(trueQSnap.morphBankSlots, []);
+    assert.deepEqual(trueQSnap.modSources, []);
+
+    // Remote catalog rebuilt cleanly and notified onControl without echoing back to Host B.
+    assert.equal(remoteHost.controls.drive, undefined);
+    assert.equal(remoteHost.values.drive, undefined);
+    assert.equal(remoteHost.controls.band1Freq.scale, 'log');
+    assert.equal(remoteHost.values.band1Freq, 880);
+    assert.equal(remoteHost.values.band1Gain, 4.5);
+    assert.equal(remoteHost.values.curveMix, 0.2);
+    assert.deepEqual(
+      remoteHost.presets.map((p) => p.name),
+      ['Vocal Air'],
+    );
+    assert.equal(remoteHost.modSources.length, 0);
+    assert.deepEqual(remoteHost.getRemoteAppState(), { activeBand: 1 });
+    assert.ok(controlEvents.some((e) => e.name === 'band1Freq' && e.value === 880));
+    assert.ok(controlEvents.some((e) => e.name === 'band1Gain' && e.value === 4.5));
+    assert.ok(controlEvents.some((e) => e.name === 'curveMix' && e.value === 0.2));
+    assert.ok(appStateEvents.some((s) => s?.activeBand === 1));
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(
+      hostBInbound.filter((m) => m.kind === 'parameter' || m.kind === 'parameters').length,
+      0,
+      'hydration must not echo parameters back to Host B',
+    );
+
+    // 4. Verify bidirectional setControl + appState sync on Device B.
+    await remoteHost.setControl('band1Freq', 1200);
+    await waitForCondition(
+      () =>
+        hostBInbound.some(
+          (m) => m.kind === 'parameter' && m.path === '/band1Freq' && m.value === 1200,
+        ),
+      2000,
+      'Host B received Remote setControl on band1Freq',
+    );
+
+    hostBWs.send(JSON.stringify({ kind: 'parameter', path: '/band1Gain', value: -3 }));
+    await waitForCondition(
+      () => remoteHost.values.band1Gain === -3,
+      2000,
+      'Remote received Host B parameter update on band1Gain',
+    );
+
+    hostBWs.send(JSON.stringify({ kind: 'app-state', state: { activeBand: 2 } }));
+    await waitForCondition(
+      () => remoteHost.getRemoteAppState()?.activeBand === 2,
+      2000,
+      'Remote received Host B app-state update',
+    );
+
+    // 5. Switch to Host C omitting appState and presets — verify bridge + remote reset both cleanly.
+    hostBWs.close();
+    hostCWs = new WebSocket(`ws://127.0.0.1:${port}/__manifold/ws?role=host`);
+    await waitOpen(hostCWs);
+    hostCWs.send(
+      JSON.stringify({
+        kind: 'hello',
+        role: 'host',
+        name: 'Vigor',
+        appPath: '/apps/vigor/',
+        controls: [{ path: '/cutoff', label: 'Cutoff', min: 20, max: 20000, default: 1200 }],
+        values: { '/cutoff': 2400 },
+      }),
+    );
+
+    await waitForCondition(
+      () => remoteHost.toPresentation().name === 'Vigor' && remoteHost.values.cutoff === 2400,
+      2000,
+      'Remote re-hydrated Host C',
+    );
+    assert.equal(remoteHost.values.band1Freq, undefined);
+    assert.equal(remoteHost.presets.length, 0);
+    assert.equal(remoteHost.getRemoteAppState(), null);
+
+    unsubCtrl();
+    unsubApp();
+  } finally {
+    await remoteHost?.close().catch(() => {});
+    if (spyWs && spyWs.readyState <= 1) spyWs.close();
+    if (hostAWs && hostAWs.readyState <= 1) hostAWs.close();
+    if (hostBWs && hostBWs.readyState <= 1) hostBWs.close();
+    if (hostCWs && hostCWs.readyState <= 1) hostCWs.close();
+    bridge.close();
+    await new Promise((r) => srv.close(r));
+  }
+});

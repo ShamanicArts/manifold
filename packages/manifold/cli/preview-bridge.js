@@ -1216,6 +1216,7 @@ function renderRemoteTouchHtml(deviceName) {
         if (msg.name) devNameEl.textContent = msg.name;
         controls = Array.isArray(msg.controls) ? msg.controls : [];
         byPath.clear();
+        values.clear();
         for (const c of controls) byPath.set(c.path, c);
         if (msg.values && typeof msg.values === 'object') {
           for (const [k, v] of Object.entries(msg.values)) {
@@ -1547,6 +1548,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     return {
       kind: 'snapshot',
       name,
+      appPath: remoteAppPath,
       controls,
       presets,
       values: valuesObj,
@@ -1708,35 +1710,75 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
         client.role = 'remote';
       }
       if (client.role === 'host' && client.isLocalPeer) {
-        if (typeof msg.name === 'string' && msg.name.trim()) {
-          overrideDeviceName = msg.name.trim();
+        const nextName = typeof msg.name === 'string' && msg.name.trim() ? msg.name.trim() : null;
+        const nextAppPath =
+          typeof msg.appPath === 'string' && msg.appPath.startsWith('/') ? msg.appPath : null;
+        const nextControls = msg.controls ? normalizeControlsList(msg.controls) : null;
+
+        let controlsChanged = false;
+        if (nextControls) {
+          if (!Array.isArray(overrideControls) || overrideControls.length !== nextControls.length) {
+            controlsChanged = true;
+          } else {
+            for (let i = 0; i < nextControls.length; i++) {
+              if (overrideControls[i]?.path !== nextControls[i]?.path) {
+                controlsChanged = true;
+                break;
+              }
+            }
+          }
         }
-        if (msg.controls) {
-          overrideControls = normalizeControlsList(msg.controls);
+        const deviceChanged =
+          controlsChanged ||
+          (nextName !== null && overrideDeviceName !== null && nextName !== overrideDeviceName) ||
+          (nextAppPath !== null && remoteAppPath && nextAppPath !== remoteAppPath);
+        const hadPriorHostCatalog = overrideControls !== null;
+
+        if (deviceChanged || nextControls) {
+          liveValues.clear();
+          lastMeters = { rms: 0, peak: 0, nodeMeters: null };
+        }
+        if (nextName !== null) {
+          overrideDeviceName = nextName;
+        }
+        if (nextControls) {
+          overrideControls = nextControls;
         }
         if (Array.isArray(msg.presets)) {
           overridePresets = normalizePresetsList(msg.presets);
+        } else if (deviceChanged && hadPriorHostCatalog) {
+          overridePresets = [];
         }
         if (typeof msg.appOrigin === 'string' && msg.appOrigin.trim()) {
           remoteAppOrigin = msg.appOrigin.trim();
         }
-        if (typeof msg.appPath === 'string' && msg.appPath.startsWith('/')) {
-          remoteAppPath = msg.appPath;
+        if (nextAppPath !== null) {
+          remoteAppPath = nextAppPath;
         }
         if (Object.hasOwn(msg, 'morphEditorMeta')) {
           latestMorphEditorMeta = msg.morphEditorMeta ?? null;
+        } else if (deviceChanged) {
+          latestMorphEditorMeta = null;
         }
         if (Array.isArray(msg.morphBankSlots)) {
           latestMorphBankSlots = [...msg.morphBankSlots];
+        } else if (deviceChanged) {
+          latestMorphBankSlots = [];
         }
         if (Array.isArray(msg.modRoutes)) {
           latestModRoutes = msg.modRoutes;
+        } else if (deviceChanged) {
+          latestModRoutes = [];
         }
         if (Array.isArray(msg.modSources)) {
           latestModSources = msg.modSources;
+        } else if (deviceChanged) {
+          latestModSources = [];
         }
         if (Object.hasOwn(msg, 'appState')) {
           latestAppState = msg.appState ?? null;
+        } else if (deviceChanged) {
+          latestAppState = null;
         }
         if (msg.values && typeof msg.values === 'object') {
           for (const [k, v] of Object.entries(msg.values)) {
