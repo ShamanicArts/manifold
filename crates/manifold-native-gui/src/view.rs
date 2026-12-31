@@ -188,6 +188,29 @@ impl PluginView {
                     Inbound::Ignored
                 }
             }
+            Some("parameters-delta") => {
+                let Some(face) = self.face.as_mut() else {
+                    return Inbound::Ignored;
+                };
+                let updates = face.apply_parameter_deltas(&message["changes"]);
+                if updates.is_empty() {
+                    return Inbound::Ignored;
+                }
+                for (path, physical) in updates {
+                    if let Some(param) = self
+                        .view
+                        .state
+                        .parameters
+                        .iter_mut()
+                        .find(|p| p.path == path)
+                    {
+                        param.value = physical;
+                    }
+                }
+                self.view.state.revision = face.revision();
+                self.dirty = true;
+                Inbound::Redraw
+            }
             Some("network-status") => {
                 if !message["network"].is_null() {
                     if let Ok(n) = serde_json::from_value::<manifold_ui::ViewNetworkState>(
@@ -527,8 +550,24 @@ impl PluginView {
             }
         }
         if !pointer_down {
+            let (gestures, reconciled) = face.release_and_reconcile();
             self.outbound
-                .extend(face.release().iter().map(|gesture| gesture.line()));
+                .extend(gestures.iter().map(|gesture| gesture.line()));
+            if !reconciled.is_empty() {
+                for (path, physical) in reconciled {
+                    if let Some(param) = self
+                        .view
+                        .state
+                        .parameters
+                        .iter_mut()
+                        .find(|p| p.path == path)
+                    {
+                        param.value = physical;
+                    }
+                }
+                self.view.state.revision = face.revision();
+                self.dirty = true;
+            }
         }
     }
 

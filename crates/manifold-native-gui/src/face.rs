@@ -68,8 +68,12 @@ pub struct PluginFace {
     presets: Vec<FacePreset>,
     selected_preset: Option<usize>,
     by_path: BTreeMap<String, HostControl>,
-    /// Latest normalized value per host slot (for instant A/B compare snapshots).
+    by_key: BTreeMap<(u64, u64), (String, HostControl, bool)>,
+    /// Latest displayed normalized value per host slot (for instant A/B compare snapshots).
     current_normalized: BTreeMap<u32, f64>,
+    /// Latest authoritative host normalized value per host slot, updated even while
+    /// a local drag gesture overlays `active`, so release reconciles cleanly.
+    authoritative_normalized: BTreeMap<u32, f64>,
     ab_slot_b: bool,
     ab_store_a: BTreeMap<u32, f64>,
     ab_store_b: BTreeMap<u32, f64>,
@@ -136,7 +140,9 @@ impl PluginFace {
             presets,
             selected_preset: None,
             by_path: BTreeMap::new(),
+            by_key: BTreeMap::new(),
             current_normalized: BTreeMap::new(),
+            authoritative_normalized: BTreeMap::new(),
             ab_slot_b: false,
             ab_store_a: BTreeMap::new(),
             ab_store_b: BTreeMap::new(),
@@ -145,6 +151,37 @@ impl PluginFace {
             latest_network: device.get("network").cloned().unwrap_or_else(|| json!({})),
             revision: 0,
         })
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn refresh_selected_preset(&mut self) {
+        if self.presets.is_empty() {
+            return;
+        }
+        let mut matched = None;
+        for (idx, preset) in self.presets.iter().enumerate() {
+            if preset.values.is_empty() {
+                continue;
+            }
+            let ok = preset.values.iter().all(|(path, want)| {
+                let Some(ctrl) = self.by_path.get(path) else {
+                    return true;
+                };
+                let Some(&norm) = self.current_normalized.get(&ctrl.id) else {
+                    return false;
+                };
+                let actual = ctrl.min + norm * (ctrl.max - ctrl.min);
+                (actual - want).abs() <= 1e-3 * want.abs().max(1.0)
+            });
+            if ok {
+                matched = Some(idx);
+                break;
+            }
+        }
+        self.selected_preset = matched;
     }
 
     pub fn is_slot_b(&self) -> bool {
@@ -346,6 +383,7 @@ impl PluginFace {
             })
             .unwrap_or_default();
         self.by_path.clear();
+        self.by_key.clear();
         let mut parameters = Vec::with_capacity(self.endpoints.len());
         for endpoint in &self.endpoints {
             let (Some(path), Some(k)) = (
@@ -365,11 +403,12 @@ impl PluginFace {
                 continue;
             };
             let discrete = control["discrete"].as_bool().unwrap_or(false);
-            let normalized = self
-                .active
-                .get(&id)
-                .copied()
-                .unwrap_or_else(|| control["normalized"].as_f64().unwrap_or(0.0));
+            let host_norm = control["normalized"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            self.authoritative_normalized.insert(id, host_norm);
+            let normalized = self.active.get(&id).copied().unwrap_or(host_norm);
             let physical = min + normalized * (max - min);
             let value = if discrete { physical.round() } else { physical };
             let default = endpoint["default"]
@@ -379,33 +418,12 @@ impl PluginFace {
             parameters.push(json!({"path": path, "min": min, "max": max, "value": value,
                 "default": default, "discrete": discrete, "operation": "parameter.set"}));
             self.current_normalized.insert(id, normalized);
-            self.by_path
-                .insert(path.to_owned(), HostControl { id, min, max });
+            let hc = HostControl { id, min, max };
+            self.by_path.insert(path.to_owned(), hc.clone());
+            self.by_key.insert(k, (path.to_owned(), hc, discrete));
         }
         self.revision += 1;
-        if !self.presets.is_empty() {
-            let mut matched = None;
-            for (idx, preset) in self.presets.iter().enumerate() {
-                if preset.values.is_empty() {
-                    continue;
-                }
-                let ok = preset.values.iter().all(|(path, want)| {
-                    let Some(ctrl) = self.by_path.get(path) else {
-                        return true;
-                    };
-                    let Some(&norm) = self.current_normalized.get(&ctrl.id) else {
-                        return false;
-                    };
-                    let actual = ctrl.min + norm * (ctrl.max - ctrl.min);
-                    (actual - want).abs() <= 1e-3 * want.abs().max(1.0)
-                });
-                if ok {
-                    matched = Some(idx);
-                    break;
-                }
-            }
-            self.selected_preset = matched;
-        }
+        self.refresh_selected_preset();
         let analysis = document
             .get("analysis")
             .cloned()
@@ -432,6 +450,55 @@ impl PluginFace {
         if !quality.is_null() {
             self.latest_quality = quality;
         }
+    }
+
+    /// Apply incremental `[nodeId, paramId, normalized]` deltas from a
+    /// `parameters-delta` host frame. Always updates authoritative host values
+    /// (even during an active drag overlay so release reconciles accurately),
+    /// refreshes matched preset selection, and advances the revision.
+    /// Returns `(path, physical_value)` pairs for visibly updated controls.
+    pub fn apply_parameter_deltas(&mut self, changes: &Value) -> Vec<(String, f64)> {
+        let Some(list) = changes.as_array() else {
+            return Vec::new();
+        };
+        let mut updated = Vec::with_capacity(list.len());
+        for entry in list {
+            let Some(arr) = entry.as_array() else {
+                continue;
+            };
+            if arr.len() < 3 {
+                continue;
+            }
+            let (Some(node_id), Some(param_id), Some(norm)) = (
+                arr[0].as_u64(),
+                arr[1].as_u64(),
+                arr[2].as_f64().filter(|v| v.is_finite()),
+            ) else {
+                continue;
+            };
+            let Some((path, ctrl, discrete)) = self.by_key.get(&(node_id, param_id)) else {
+                continue;
+            };
+            let host_norm = norm.clamp(0.0, 1.0);
+            self.authoritative_normalized.insert(ctrl.id, host_norm);
+            if let Some(&drag_norm) = self.active.get(&ctrl.id) {
+                self.current_normalized.insert(ctrl.id, drag_norm);
+                continue;
+            }
+            self.current_normalized.insert(ctrl.id, host_norm);
+            let physical = ctrl.min + host_norm * (ctrl.max - ctrl.min);
+            let value = if *discrete {
+                physical.round()
+            } else {
+                physical
+            };
+            updated.push((path.clone(), value));
+        }
+        if !updated.is_empty() {
+            self.revision += 1;
+            self.refresh_selected_preset();
+        }
+        updated
     }
 
     /// Update cached network status from a standalone `network-status` host line.
@@ -543,13 +610,43 @@ impl PluginFace {
         Ok(gestures)
     }
 
+    /// Close every open gesture once the pointer is up and return both the
+    /// `HostGesture::End` messages and any `(path, physical)` reconciliations
+    /// where authoritative host automation changed during the drag.
+    pub fn release_and_reconcile(&mut self) -> (Vec<HostGesture>, Vec<(String, f64)>) {
+        let released = std::mem::take(&mut self.active);
+        let mut gestures = Vec::with_capacity(released.len());
+        let mut reconciled = Vec::new();
+        for (id, drag_norm) in released {
+            gestures.push(HostGesture::End { id });
+            if let Some(&auth_norm) = self.authoritative_normalized.get(&id)
+                && (auth_norm - drag_norm).abs() > 1e-6
+            {
+                self.current_normalized.insert(id, auth_norm);
+                if let Some((path, ctrl, discrete)) =
+                    self.by_key.values().find(|(_, hc, _)| hc.id == id)
+                {
+                    let physical = ctrl.min + auth_norm * (ctrl.max - ctrl.min);
+                    let value = if *discrete {
+                        physical.round()
+                    } else {
+                        physical
+                    };
+                    reconciled.push((path.clone(), value));
+                }
+            }
+        }
+        if !reconciled.is_empty() {
+            self.revision += 1;
+            self.refresh_selected_preset();
+        }
+        (gestures, reconciled)
+    }
+
     /// Close every open gesture once the pointer is up. Covers drags that
     /// ended where they began (no undoable commit) and discrete clicks.
     pub fn release(&mut self) -> Vec<HostGesture> {
-        std::mem::take(&mut self.active)
-            .into_keys()
-            .map(|id| HostGesture::End { id })
-            .collect()
+        self.release_and_reconcile().0
     }
 }
 
@@ -685,5 +782,50 @@ mod tests {
             face.translate(&json!({"operation": "quality.setMode", "mode": "turbo"}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn parameter_deltas_update_physical_values_reconcile_on_release_and_refresh_presets() {
+        let mut face = PluginFace::from_device(&json!({
+            "name": "Test",
+            "presentation": {"view": [
+                {"id": "drive", "type": "parameter", "label": "Drive", "path": "/fx/drive"}
+            ]},
+            "endpoints": [{"path": "/fx/drive", "nodeId": 4, "id": 0, "min": 0, "max": 2, "default": 1}],
+            "initialParameters": [{"nodeId": 4, "id": 0, "value": 1}],
+            "presets": [
+                {"name": "Soft", "values": {"/fx/drive": 0.2}},
+                {"name": "Hot", "values": {"/fx/drive": 1.5}}
+            ]
+        }))
+        .unwrap();
+        let _ = face.snapshot(&json!({"controls": [
+            {"id": 1_000_001, "nodeId": 4, "parameterId": 0, "min": 0, "max": 2,
+             "discrete": false, "normalized": 0.25}
+        ]}));
+        let rev0 = face.revision();
+        assert_eq!(face.selected_preset(), None);
+
+        // Idle delta updates value, advances revision, and refreshes matched preset ("Hot").
+        let updates = face.apply_parameter_deltas(&json!([[4, 0, 0.75]]));
+        assert_eq!(updates, vec![("/fx/drive".to_owned(), 1.5)]);
+        assert!(face.revision() > rev0);
+        assert_eq!(face.selected_preset(), Some(1));
+
+        // Active drag gesture is not snapped back by incoming automation at 0.1 (physical 0.2),
+        // AND releasing reconciles back to authoritative 0.2 + matches preset "Soft" (0).
+        face.translate(&json!({"operation": "parameter.set", "path": "/fx/drive", "value": 1.8}))
+            .unwrap();
+        let guarded = face.apply_parameter_deltas(&json!([[4, 0, 0.1]]));
+        assert!(
+            guarded.is_empty(),
+            "active drag overlay suppresses immediate snap-back"
+        );
+        let (gestures, reconciled) = face.release_and_reconcile();
+        assert_eq!(gestures, vec![HostGesture::End { id: 1_000_001 }]);
+        assert_eq!(reconciled.len(), 1);
+        assert_eq!(reconciled[0].0, "/fx/drive");
+        assert!((reconciled[0].1 - 0.2).abs() < 1e-6);
+        assert_eq!(face.selected_preset(), Some(0));
     }
 }

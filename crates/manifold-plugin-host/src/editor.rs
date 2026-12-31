@@ -1904,10 +1904,148 @@ impl EditorSession {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct ControlMetaKey {
+    id: u32,
+    node_id: u32,
+    param_id: u32,
+    min_bits: u64,
+    max_bits: u64,
+    discrete: bool,
+}
+
+/// Cached non-control presentation state + last-pushed normalized control values
+/// used by `EditorLink::send_state` to downgrade parameter-only updates into
+/// lightweight `parameters-delta` messages across CLAP, VST3, and AUv3.
+#[derive(Clone, Debug)]
+struct ParameterDeltaCache {
+    non_control_fields: serde_json::Map<String, Value>,
+    controls_meta: Vec<ControlMetaKey>,
+    last_normalized: Vec<f32>,
+}
+
+enum StateUpdatePlan {
+    FullState,
+    NoChange,
+    ParameterDeltas(Vec<(u32, u32, f32)>),
+}
+
+impl ParameterDeltaCache {
+    fn capture(document: &Value) -> Option<Self> {
+        let obj = document.as_object()?;
+        let controls = obj.get("controls")?.as_array()?;
+        let mut non_control_fields = serde_json::Map::with_capacity(obj.len());
+        for (k, v) in obj {
+            if k != "controls" && k != "device" {
+                non_control_fields.insert(k.clone(), v.clone());
+            }
+        }
+        let mut controls_meta = Vec::with_capacity(controls.len());
+        let mut last_normalized = Vec::with_capacity(controls.len());
+        for c in controls {
+            let id = u32::try_from(c["id"].as_u64()?).ok()?;
+            let node_id = u32::try_from(c["nodeId"].as_u64()?).ok()?;
+            let param_id = u32::try_from(c["parameterId"].as_u64()?).ok()?;
+            let min = c["min"].as_f64()?;
+            let max = c["max"].as_f64()?;
+            let discrete = c["discrete"].as_bool().unwrap_or(false);
+            let normalized = c["normalized"].as_f64()? as f32;
+            controls_meta.push(ControlMetaKey {
+                id,
+                node_id,
+                param_id,
+                min_bits: min.to_bits(),
+                max_bits: max.to_bits(),
+                discrete,
+            });
+            last_normalized.push(normalized);
+        }
+        Some(Self {
+            non_control_fields,
+            controls_meta,
+            last_normalized,
+        })
+    }
+
+    fn plan_update(&self, document: &Value) -> StateUpdatePlan {
+        let Some(obj) = document.as_object() else {
+            return StateUpdatePlan::FullState;
+        };
+        let Some(controls) = obj.get("controls").and_then(Value::as_array) else {
+            return StateUpdatePlan::FullState;
+        };
+        if controls.len() != self.controls_meta.len() {
+            return StateUpdatePlan::FullState;
+        }
+        let non_ctrl_count = obj
+            .keys()
+            .filter(|k| k.as_str() != "controls" && k.as_str() != "device")
+            .count();
+        if non_ctrl_count != self.non_control_fields.len() {
+            return StateUpdatePlan::FullState;
+        }
+        for (k, v) in obj {
+            if k == "controls" || k == "device" {
+                continue;
+            }
+            if self.non_control_fields.get(k) != Some(v) {
+                return StateUpdatePlan::FullState;
+            }
+        }
+        let mut deltas = Vec::new();
+        for (idx, c) in controls.iter().enumerate() {
+            let (Some(id), Some(node_id), Some(param_id), Some(min), Some(max), Some(norm)) = (
+                c["id"].as_u64().and_then(|v| u32::try_from(v).ok()),
+                c["nodeId"].as_u64().and_then(|v| u32::try_from(v).ok()),
+                c["parameterId"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok()),
+                c["min"].as_f64(),
+                c["max"].as_f64(),
+                c["normalized"].as_f64(),
+            ) else {
+                return StateUpdatePlan::FullState;
+            };
+            let discrete = c["discrete"].as_bool().unwrap_or(false);
+            let meta = ControlMetaKey {
+                id,
+                node_id,
+                param_id,
+                min_bits: min.to_bits(),
+                max_bits: max.to_bits(),
+                discrete,
+            };
+            if self.controls_meta[idx] != meta {
+                return StateUpdatePlan::FullState;
+            }
+            let norm_f32 = norm as f32;
+            if (norm_f32 - self.last_normalized[idx]).abs() > 1e-6 {
+                deltas.push((node_id, param_id, norm_f32));
+            }
+        }
+        if deltas.is_empty() {
+            StateUpdatePlan::NoChange
+        } else {
+            StateUpdatePlan::ParameterDeltas(deltas)
+        }
+    }
+
+    fn apply_deltas(&mut self, deltas: &[(u32, u32, f32)]) {
+        for &(node_id, param_id, norm) in deltas {
+            for (idx, meta) in self.controls_meta.iter().enumerate() {
+                if meta.node_id == node_id && meta.param_id == param_id {
+                    self.last_normalized[idx] = norm;
+                }
+            }
+        }
+    }
+}
+
 /// The host side of one editor connection: the session, whether the editor
 /// has announced itself, and whether it was opened in creator mode.
 pub struct EditorLink {
     session: Mutex<Option<EditorSession>>,
+    last_state_cache: Mutex<Option<ParameterDeltaCache>>,
     ready: AtomicBool,
     needs_face: AtomicBool,
     creator: AtomicBool,
@@ -1923,6 +2061,7 @@ impl EditorLink {
     pub const fn new() -> Self {
         Self {
             session: Mutex::new(None),
+            last_state_cache: Mutex::new(None),
             ready: AtomicBool::new(false),
             needs_face: AtomicBool::new(true),
             creator: AtomicBool::new(false),
@@ -1955,6 +2094,9 @@ impl EditorLink {
     }
 
     pub fn mark_ready(&self) {
+        if let Ok(mut cache) = self.last_state_cache.lock() {
+            *cache = None;
+        }
         self.needs_face.store(true, Ordering::Release);
         self.ready.store(true, Ordering::Release);
     }
@@ -2021,17 +2163,51 @@ impl EditorLink {
         self.command(&json!({"kind": "parameters-delta", "changes": changes}).to_string())
     }
 
-    /// Send the immutable, compiled-in editor definition once per attach.
+    /// Send the immutable, compiled-in editor definition once per attach,
+    /// automatically downgrading parameter-only subsequent ticks to
+    /// `parameters-delta` frames (and skipping identical no-op ticks).
     pub fn send_state(&self, mut document: Value, editor: &[u8]) -> bool {
-        let initial = !editor.is_empty()
-            && !self.is_creator()
-            && self.needs_face.swap(false, Ordering::AcqRel);
+        let is_creator = self.is_creator();
+        let initial =
+            !editor.is_empty() && !is_creator && self.needs_face.swap(false, Ordering::AcqRel);
+
+        if !initial && !is_creator {
+            let plan = self
+                .last_state_cache
+                .lock()
+                .ok()
+                .and_then(|cache| cache.as_ref().map(|c| c.plan_update(&document)));
+            match plan {
+                Some(StateUpdatePlan::NoChange) => return true,
+                Some(StateUpdatePlan::ParameterDeltas(deltas)) => {
+                    let sent = self.send_parameter_deltas(&deltas);
+                    if sent
+                        && let Ok(mut cache) = self.last_state_cache.lock()
+                        && let Some(c) = cache.as_mut()
+                    {
+                        c.apply_deltas(&deltas);
+                    }
+                    return sent;
+                }
+                Some(StateUpdatePlan::FullState) | None => {}
+            }
+        }
+
         if initial {
             document["device"] =
                 serde_json::from_slice(editor).expect("compiled editor definition");
         }
+        let next_cache = if !is_creator {
+            ParameterDeltaCache::capture(&document)
+        } else {
+            None
+        };
         let sent = self.command(&json!({"kind": "state", "document": document}).to_string());
-        if initial && !sent {
+        if sent {
+            if let Ok(mut cache) = self.last_state_cache.lock() {
+                *cache = next_cache;
+            }
+        } else if initial {
             self.needs_face.store(true, Ordering::Release);
         }
         sent
@@ -2086,6 +2262,9 @@ impl EditorLink {
     /// Close the editor and join its reader. Safe to call repeatedly.
     pub fn close(&self) {
         self.ready.store(false, Ordering::Release);
+        if let Ok(mut cache) = self.last_state_cache.lock() {
+            *cache = None;
+        }
         let session = self
             .session
             .lock()
@@ -2791,5 +2970,63 @@ mod tests {
                 "invalid project import description"
             )))
         );
+    }
+
+    #[test]
+    fn parameter_delta_cache_downgrades_parameter_only_updates_and_preserves_full_state_changes() {
+        let doc1 = json!({
+            "nodes": [{"id": 10, "type": "gain"}],
+            "connections": [],
+            "analysis": {"rms": 0.0},
+            "controls": [
+                {"id": 1, "nodeId": 10, "parameterId": 0, "min": 20.0, "max": 20000.0, "discrete": false, "normalized": 0.25},
+                {"id": 2, "nodeId": 10, "parameterId": 1, "min": 0.0, "max": 3.0, "discrete": true, "normalized": 0.0}
+            ]
+        });
+        let mut cache = ParameterDeltaCache::capture(&doc1).expect("capture initial state");
+
+        // Identical document -> NoChange (skip redundant tick).
+        assert!(matches!(
+            cache.plan_update(&doc1),
+            StateUpdatePlan::NoChange
+        ));
+
+        // Only control 0 normalized value changed -> ParameterDeltas with just that entry.
+        let doc2 = json!({
+            "nodes": [{"id": 10, "type": "gain"}],
+            "connections": [],
+            "analysis": {"rms": 0.0},
+            "controls": [
+                {"id": 1, "nodeId": 10, "parameterId": 0, "min": 20.0, "max": 20000.0, "discrete": false, "normalized": 0.75},
+                {"id": 2, "nodeId": 10, "parameterId": 1, "min": 0.0, "max": 3.0, "discrete": true, "normalized": 0.0}
+            ]
+        });
+        match cache.plan_update(&doc2) {
+            StateUpdatePlan::ParameterDeltas(deltas) => {
+                assert_eq!(deltas, vec![(10, 0, 0.75)]);
+                cache.apply_deltas(&deltas);
+            }
+            _ => panic!("expected ParameterDeltas for parameter-only update"),
+        }
+        // Re-sending doc2 after applying deltas -> NoChange.
+        assert!(matches!(
+            cache.plan_update(&doc2),
+            StateUpdatePlan::NoChange
+        ));
+
+        // Non-control field (analysis / nodes / presets) changed -> FullState.
+        let doc3 = json!({
+            "nodes": [{"id": 10, "type": "gain"}],
+            "connections": [],
+            "analysis": {"rms": 0.42},
+            "controls": [
+                {"id": 1, "nodeId": 10, "parameterId": 0, "min": 20.0, "max": 20000.0, "discrete": false, "normalized": 0.75},
+                {"id": 2, "nodeId": 10, "parameterId": 1, "min": 0.0, "max": 3.0, "discrete": true, "normalized": 0.0}
+            ]
+        });
+        assert!(matches!(
+            cache.plan_update(&doc3),
+            StateUpdatePlan::FullState
+        ));
     }
 }
