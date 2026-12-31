@@ -94,24 +94,54 @@ export async function extractNativeGraphMetadata(device) {
   };
 }
 
+async function unwrapDeviceCandidate(val) {
+  const built = typeof val === 'function' ? await val({ includeWebView: false }) : val;
+  if (built && typeof built === 'object') {
+    if (built.synth && typeof built.synth.toProjectJson === 'function') return built.synth;
+    if (built.device && typeof built.device.toProjectJson === 'function') return built.device;
+    if (built.effect && typeof built.effect.toProjectJson === 'function') return built.effect;
+  }
+  return built;
+}
+
 async function resolveDeviceExport(devicePath, exportName = null) {
   const mod = await import(pathToFileURL(resolve(devicePath)).href);
-  if (exportName && mod[exportName]) {
-    const val = mod[exportName];
-    return typeof val === 'function' ? await val({ includeWebView: false }) : val;
+  if (exportName) {
+    if (!(exportName in mod)) {
+      throw new Error(`Export "${exportName}" not found in ${devicePath}`);
+    }
+    return await unwrapDeviceCandidate(mod[exportName]);
   }
   if (mod.default) {
-    const val = mod.default;
-    if (typeof val === 'function') {
-      const built = await val({ includeWebView: false });
-      return built?.synth ?? built?.device ?? built?.effect ?? built;
-    }
-    return val;
+    return await unwrapDeviceCandidate(mod.default);
   }
   for (const val of Object.values(mod)) {
     if (val && typeof val === 'object' && typeof val.toProjectJson === 'function') return val;
   }
   throw new Error(`No Manifold Device export found in ${devicePath}`);
+}
+
+function parseCliDefines(rawDefines) {
+  if (!rawDefines) return {};
+  const list = Array.isArray(rawDefines) ? rawDefines : [rawDefines];
+  const out = {};
+  for (const entry of list) {
+    const str = String(entry ?? '');
+    const eq = str.indexOf('=');
+    if (eq <= 0) {
+      throw new Error(`Invalid --define "${str}". Expected IDENT=JSON_OR_STRING`);
+    }
+    const key = str.slice(0, eq).trim();
+    const rawVal = str.slice(eq + 1);
+    if (!key) throw new Error(`Invalid --define "${str}": empty identifier`);
+    try {
+      JSON.parse(rawVal);
+      out[key] = rawVal;
+    } catch {
+      out[key] = JSON.stringify(rawVal);
+    }
+  }
+  return out;
 }
 
 /**
@@ -228,7 +258,8 @@ export async function cmdBundleUi(positionals, flags) {
         '                          [--device <device.js>] [--device-export <name>] [--css <styles.css>]\n' +
         '                          [--role instrument|effect] [--width 1440] [--height 900]\n' +
         '                          [--prefix <NAME>] [--css-define <IDENT>] [--controls-define <IDENT>]\n' +
-        '                          [--graph-define <IDENT>] [--external <a,b>] [--no-minify] [--json]\n' +
+        '                          [--graph-define <IDENT>] [--define IDENT=JSON]... [--external <a,b>]\n' +
+        '                          [--no-minify] [--json]\n' +
         '  Bundle a custom WebView UI entry into a validated offline device.webView() ES module.',
     );
     return flags.help ? 0 : 2;
@@ -257,6 +288,7 @@ export async function cmdBundleUi(positionals, flags) {
     controlsDefine: flags['controls-define'] ?? '__MANIFOLD_CONTROLS_META__',
     graphDefine: flags['graph-define'] ?? '__MANIFOLD_NATIVE_GRAPH_MAP__',
     external,
+    define: parseCliDefines(flags.define),
     minify: flags['no-minify'] ? false : true,
   });
 

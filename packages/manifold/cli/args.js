@@ -106,7 +106,7 @@ function ensureManifoldSelfResolve() {
 export function parseArgs(argv) {
   const positionals = [];
   const flags = {};
-  const repeatable = new Set(['compare', 'module']);
+  const repeatable = new Set(['compare', 'module', 'define']);
   const setFlag = (key, value) => {
     if (repeatable.has(key)) {
       if (!Array.isArray(flags[key])) flags[key] = [];
@@ -147,6 +147,7 @@ export function parseArgs(argv) {
             'standalone',
             'no-web-build',
             'no-editor',
+            'no-minify',
             'confined',
             'check',
             'force',

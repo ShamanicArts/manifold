@@ -44,6 +44,10 @@
       "types": "./browser.d.ts",
       "default": "./browser.js"
     },
+    "./remote-utils": {
+      "types": "./remote-utils.d.ts",
+      "default": "./remote-utils.js"
+    },
     "./headless": {
       "types": "./headless.d.ts",
       "default": "./headless.js"

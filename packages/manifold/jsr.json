@@ -5,6 +5,7 @@
   "exports": {
     ".": "./index.js",
     "./browser": "./browser.js",
+    "./remote-utils": "./remote-utils.js",
     "./headless": "./headless.js",
     "./host-services": "./host-services.js",
     "./live-project": "./live-project.js",

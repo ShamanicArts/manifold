@@ -261,12 +261,15 @@ test('manifold bundle-ui CLI bundles entry, CSS, and device metadata into a vali
     writeFileSync(
       devPath,
       `import { createInstrument, oscillator, lowPassFilter } from '${join(ROOT, 'packages', 'manifold', 'index.js')}';
-const synth = createInstrument({ id: 'bundle-test', name: 'Bundle Test' });
-const osc = synth.add('osc', oscillator, { waveform: 'saw', frequency: 220 });
-const filt = synth.add('filt', lowPassFilter, { cutoff: 1400, resonance: 0.4 });
-synth.control('cutoff', filt.parameters.cutoff, { label: 'Cutoff', min: 100, max: 10000, default: 1400, unit: 'Hz' });
-synth.chain(osc, filt, synth.outputs.audio);
-export default synth;
+export function createBundleDevice() {
+  const synth = createInstrument({ id: 'bundle-test', name: 'Bundle Test' });
+  const osc = synth.add('osc', oscillator, { waveform: 'saw', frequency: 220 });
+  const filt = synth.add('filt', lowPassFilter, { cutoff: 1400, resonance: 0.4 });
+  synth.control('cutoff', filt.parameters.cutoff, { label: 'Cutoff', min: 100, max: 10000, default: 1400, unit: 'Hz' });
+  synth.chain(osc, filt, synth.outputs.audio);
+  return { synth, extras: true };
+}
+export default createBundleDevice().synth;
 `,
     );
     writeFileSync(cssPath, '.mf-root { color: #00e5ff; }\n');
@@ -278,6 +281,8 @@ export default synth;
   root.appendChild(style);
   root.dataset.controls = String(Object.keys(__MANIFOLD_CONTROLS_META__).length);
   root.dataset.targets = String(Object.keys(__MANIFOLD_NATIVE_GRAPH_MAP__.targetsByControl).length);
+  root.dataset.bands = String(__PROQ_CAPABILITIES__.bands);
+  root.dataset.tag = __BUILD_TAG__;
   return { dispose() {} };
 }
 `,
@@ -291,6 +296,8 @@ export default synth;
         entryPath,
         '--device',
         devPath,
+        '--device-export',
+        'createBundleDevice',
         '--css',
         cssPath,
         '--out',
@@ -299,6 +306,10 @@ export default synth;
         '1280',
         '--height',
         '760',
+        '--define',
+        '__PROQ_CAPABILITIES__={"bands":24}',
+        '--define',
+        '__BUILD_TAG__=canary',
         '--json',
       ],
       { encoding: 'utf8' },
@@ -318,6 +329,8 @@ export default synth;
     assert.equal(generated.WEBVIEW_SPEC.version, 1);
     assert.ok(generated.WEBVIEW_SOURCE.includes('#00e5ff'));
     assert.ok(generated.WEBVIEW_SOURCE.includes('cutoff'));
+    assert.ok(generated.WEBVIEW_SOURCE.includes('24'));
+    assert.ok(generated.WEBVIEW_SOURCE.includes('canary'));
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
