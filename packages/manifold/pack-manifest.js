@@ -159,6 +159,10 @@ export function resolveRequiredPackIds(graph) {
       (value) => typeof value === 'string' && value.startsWith('manifold/'),
     );
     if (!external) continue;
+    if (external === 'manifold/ydsp') {
+      ids.add('manifold-ydsp');
+      continue;
+    }
     const owner = [...TYPE_TO_PACK.values()].find((e) => e.externalTypeId === external);
     if (!owner) return null;
     ids.add(owner.pack.id);

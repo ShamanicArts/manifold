@@ -7,9 +7,29 @@ pub mod worker;
 
 #[cfg(feature = "native-jit")]
 pub use native_jit::YupYdspBackend;
-pub use node::{MAX_YDSP_CHANNELS, YdspLiveNode, YdspNodeConfig, YdspNodeFactory};
+pub use node::{
+    MAX_YDSP_CHANNELS, OfficialYdspFactory, YdspLiveNode, YdspNodeConfig, YdspNodeFactory,
+    official_ydsp_spec,
+};
 pub use port::*;
 pub use worker::{MAX_YDSP_SOURCE_BYTES, YdspLiveHandle};
+
+/// Register the official multi-instance `manifold/ydsp` custom node backed by
+/// YUP's native AsmJit + SLEEF live-JIT compiler.
+#[cfg(feature = "native-jit")]
+pub fn register_official(
+    registry: &mut manifold_node::custom_node::NodeRegistry,
+) -> Result<(), manifold_node::GraphError> {
+    if registry.contains(OFFICIAL_YDSP_TYPE_ID) {
+        return Ok(());
+    }
+    let backend = std::sync::Arc::new(
+        YupYdspBackend::new().map_err(|_| manifold_node::GraphError::InvalidPreparation)?,
+    );
+    let factory = OfficialYdspFactory::new(backend, DEFAULT_PASSTHROUGH_YDSP)
+        .map_err(|_| manifold_node::GraphError::InvalidPreparation)?;
+    registry.register(factory)
+}
 
 #[cfg(test)]
 mod tests {
@@ -295,5 +315,131 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(render(&mut plan), [0., 0.25, 0.5, 0.75]);
+    }
+
+    #[test]
+    fn official_factory_supports_multi_instance_dynamic_params_and_status_export() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let backend: Arc<dyn YdspCompilerBackend> = Arc::new(MockYdspBackend(drops));
+        let factory = OfficialYdspFactory::new(backend, "freq=6000 gain=0.5").unwrap();
+        let spec = Arc::new(factory.spec().clone());
+        let mut registry = NodeRegistry::new();
+        registry.register(factory).unwrap();
+
+        let description = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: spec.clone(),
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = description
+            .compile_with_registry(48000., 64, false, None, &registry)
+            .unwrap();
+
+        // Reload ONLY node 2 with a 3-param script; node 3 stays isolated on its own handle!
+        let new_src: Vec<f32> = "freq=12000 gain=0.8 extra=0.25"
+            .bytes()
+            .map(f32::from)
+            .collect();
+        assert!(plan.load_node_resource(2, 0, RESOURCE_YDSP_SOURCE, &[], &new_src));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let parsed = loop {
+            let mut l = [0.0f32; 4];
+            let mut r = [0.0f32; 4];
+            plan.process([&[0.0; 4]; 2], [&mut l, &mut r]);
+            let mut meta = [0.0f32; 4];
+            let mut data = vec![0.0f32; 4096];
+            if let Some((_, written)) =
+                plan.export_node_resource(2, 0, RESOURCE_YDSP_STATUS, 0, &mut meta, &mut data)
+            {
+                let bytes: Vec<u8> = data[..written].iter().map(|&v| v as u8).collect();
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                    && v["generation"].as_u64() == Some(1)
+                {
+                    break v;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for status export"
+            );
+            std::thread::yield_now();
+        };
+        assert_eq!(parsed["params"].as_array().unwrap().len(), 3);
+        assert_eq!(parsed["params"][2]["name"], "extra");
+        // Set newly added 3rd parameter on dynamic slot p2!
+        assert!(plan.set_parameter(2, 2, 0.75));
+        assert_eq!(plan.parameter_target(2, 2), Some(0.75));
+
+        // Node 3 remained at generation 0 with its own 2 initial params (isolated!)
+        let mut meta3 = [0.0f32; 4];
+        let mut data3 = vec![0.0f32; 4096];
+        let (_, w3) = plan
+            .export_node_resource(3, 0, RESOURCE_YDSP_STATUS, 0, &mut meta3, &mut data3)
+            .unwrap();
+        let bytes3: Vec<u8> = data3[..w3].iter().map(|&v| v as u8).collect();
+        let parsed3: serde_json::Value = serde_json::from_slice(&bytes3).unwrap();
+        assert_eq!(parsed3["generation"], 0);
+        assert_eq!(parsed3["params"].as_array().unwrap().len(), 2);
     }
 }

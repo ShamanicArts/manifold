@@ -28,6 +28,9 @@ pack-main = ["dep:manifold-pack-main"]
 pack-sampler = ["dep:manifold-pack-sampler"]
 pack-looper = ["dep:manifold-pack-looper"]
 pack-tape = ["dep:manifold-pack-tape"]
+# Opt-in native YUP YDSP live-JIT pack (registers `manifold/ydsp`; requires
+# YDSP_SOURCE_DIR=/path/to/yup or YDSP_AUTO_FETCH=1).
+pack-ydsp = ["dep:manifold-ydsp", "manifold-ydsp/native-jit"]
 
 [dependencies]
 manifold-core = { version = "0.2.69", path = "../manifold-core" }
@@ -46,6 +49,7 @@ manifold-pack-main = { version = "0.2.69", path = "../manifold-pack-main", defau
 manifold-pack-sampler = { version = "0.2.69", path = "../manifold-pack-sampler", default-features = false, optional = true }
 manifold-pack-looper = { version = "0.2.69", path = "../manifold-pack-looper", default-features = false, optional = true }
 manifold-pack-tape = { version = "0.2.69", path = "../manifold-pack-tape", default-features = false, optional = true }
+manifold-ydsp = { version = "0.2.69", path = "../manifold-ydsp", optional = true }
 serde_json = "1"
 base64 = "0.23"
 crossbeam-queue = "0.3.14"

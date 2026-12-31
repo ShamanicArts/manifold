@@ -3,6 +3,195 @@ const nowMs =
     ? () => performance.now()
     : () => Date.now();
 
+function _readUleb128(bytes, pos) {
+  let val = 0;
+  let shift = 0;
+  let i = pos;
+  while (i < bytes.length) {
+    const b = bytes[i++];
+    val |= (b & 0x7f) << shift;
+    if ((b & 0x80) === 0) break;
+    shift += 7;
+  }
+  return [val >>> 0, i];
+}
+
+function _decodeAsciiUtf8(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]);
+  return out;
+}
+
+function _patchKernelMemoryUnshared(bytes) {
+  if (bytes.length < 8 || bytes[0] !== 0x00 || bytes[1] !== 0x61) return bytes;
+  const out = bytes.slice();
+  let pos = 8;
+  while (pos < out.length) {
+    const secId = out[pos++];
+    const [secLen, secStart] = _readUleb128(out, pos);
+    const secEnd = secStart + secLen;
+    if (secId === 2) {
+      let p = secStart;
+      const [count, afterCount] = _readUleb128(out, p);
+      p = afterCount;
+      for (let i = 0; i < count && p < secEnd; i++) {
+        const [modLen, pMod] = _readUleb128(out, p);
+        const modName = _decodeAsciiUtf8(out.subarray(pMod, pMod + modLen));
+        p = pMod + modLen;
+        const [fieldLen, pField] = _readUleb128(out, p);
+        const fieldName = _decodeAsciiUtf8(out.subarray(pField, pField + fieldLen));
+        p = pField + fieldLen;
+        const kind = out[p++];
+        if (kind === 0x00) {
+          [, p] = _readUleb128(out, p);
+        } else if (kind === 0x01) {
+          p += 1;
+          const flags = out[p++];
+          [, p] = _readUleb128(out, p);
+          if (flags & 0x01) [, p] = _readUleb128(out, p);
+        } else if (kind === 0x02) {
+          const flagsPos = p;
+          const flags = out[p++];
+          [, p] = _readUleb128(out, p);
+          if (flags & 0x01) [, p] = _readUleb128(out, p);
+          if (modName === 'env' && fieldName === 'memory' && (flags & 0x02) !== 0) {
+            out[flagsPos] = flags & ~0x02;
+          }
+        } else if (kind === 0x03) {
+          p += 2;
+        }
+      }
+      break;
+    }
+    pos = secEnd;
+  }
+  return out;
+}
+
+async function instantiateWorkletNodeModule(mod) {
+  const declared = mod instanceof WebAssembly.Module ? WebAssembly.Module.imports(mod) : [];
+  if (declared.length === 0) return WebAssembly.instantiate(mod, {});
+  let exportsRef = null;
+  const freeSlots = [];
+  const needed = new Set(declared.map((e) => e.module));
+  const importObj = {};
+  if (needed.has('wasi_snapshot_preview1')) {
+    const EBADF = 8;
+    const ENOSYS = 52;
+    const dv = () => new DataView(exportsRef.memory.buffer);
+    const u8 = () => new Uint8Array(exportsRef.memory.buffer);
+    importObj.wasi_snapshot_preview1 = {
+      args_sizes_get(a, b) {
+        const v = dv();
+        v.setUint32(a, 0, true);
+        v.setUint32(b, 0, true);
+        return 0;
+      },
+      args_get: () => 0,
+      environ_sizes_get(a, b) {
+        const v = dv();
+        v.setUint32(a, 0, true);
+        v.setUint32(b, 0, true);
+        return 0;
+      },
+      environ_get: () => 0,
+      clock_res_get(_id, ptr) {
+        dv().setBigUint64(ptr, 1_000_000n, true);
+        return 0;
+      },
+      clock_time_get(_id, _p, ptr) {
+        dv().setBigUint64(ptr, BigInt(Math.max(0, Math.round(nowMs() * 1_000_000))), true);
+        return 0;
+      },
+      random_get(ptr, len) {
+        const s = u8().subarray(ptr, ptr + len);
+        for (let i = 0; i < s.length; i++) s[i] = (Math.random() * 256) | 0;
+        return 0;
+      },
+      fd_close: () => 0,
+      fd_fdstat_get: () => EBADF,
+      fd_fdstat_set_flags: () => EBADF,
+      fd_prestat_get: () => EBADF,
+      fd_prestat_dir_name: () => EBADF,
+      fd_read(_fd, _i, _l, n) {
+        dv().setUint32(n, 0, true);
+        return EBADF;
+      },
+      fd_seek: () => EBADF,
+      fd_write(_fd, iovs, len, n) {
+        const v = dv();
+        let w = 0;
+        for (let i = 0; i < len; i++) w += v.getUint32(iovs + i * 8 + 4, true);
+        v.setUint32(n, w, true);
+        return 0;
+      },
+      fd_filestat_get: () => EBADF,
+      fd_readdir: () => EBADF,
+      path_filestat_get: () => ENOSYS,
+      path_open: () => ENOSYS,
+      path_create_directory: () => ENOSYS,
+      path_remove_directory: () => ENOSYS,
+      path_unlink_file: () => ENOSYS,
+      path_rename: () => ENOSYS,
+      path_readlink: () => ENOSYS,
+      path_symlink: () => ENOSYS,
+      poll_oneoff: () => ENOSYS,
+      sched_yield: () => 0,
+      proc_exit(c) {
+        throw new Error(`WASI exit ${c}`);
+      },
+    };
+  }
+  if (needed.has('manifold_jit')) {
+    importObj.manifold_jit = {
+      register_kernel(bytesPtr, bytesLen, envTablePtr, errPtr, errCap) {
+        try {
+          const memory = exportsRef.memory;
+          const table = exportsRef.__indirect_function_table;
+          const u8 = new Uint8Array(memory.buffer);
+          const u32 = new Uint32Array(memory.buffer);
+          const raw = u8.subarray(bytesPtr, bytesPtr + bytesLen);
+          const isShared =
+            typeof SharedArrayBuffer !== 'undefined' && memory.buffer instanceof SharedArrayBuffer;
+          const bytes = isShared ? raw.slice() : _patchKernelMemoryUnshared(raw);
+          const env = { memory };
+          for (let i = envTablePtr >>> 2; u32[i] !== 0; i += 2) {
+            let end = u32[i];
+            while (end < u8.length && u8[end] !== 0) end++;
+            env[_decodeAsciiUtf8(u8.subarray(u32[i], end))] = table.get(u32[i + 1]);
+          }
+          const kInst = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env });
+          const fn = kInst.exports.ydsp_kernel;
+          if (typeof fn !== 'function') throw new Error('Missing ydsp_kernel export');
+          const slot = freeSlots.length > 0 ? freeSlots.pop() : table.grow(1);
+          table.set(slot, fn);
+          return slot;
+        } catch (err) {
+          if (exportsRef?.memory && errPtr && errCap) {
+            const msg = String(err?.message ?? err);
+            const u8 = new Uint8Array(exportsRef.memory.buffer);
+            const n = Math.min(errCap - 1, msg.length);
+            for (let i = 0; i < n; i++) u8[errPtr + i] = msg.charCodeAt(i) & 0x7f;
+            u8[errPtr + n] = 0;
+          }
+          return -1;
+        }
+      },
+      free_kernel(slot) {
+        const table = exportsRef?.__indirect_function_table;
+        if (table && slot > 0 && slot < table.length) {
+          table.set(slot, null);
+          freeSlots.push(slot);
+        }
+      },
+    };
+  }
+  const inst = await WebAssembly.instantiate(mod, importObj);
+  exportsRef = inst.exports;
+  if (typeof exportsRef._initialize === 'function') exportsRef._initialize();
+  return inst;
+}
+
 // Audio-thread ownership of explicitly prepared Rust engines. No live graph
 // construction or retirement here; node-module instantiation and resource
 // allocation happen only in port.onmessage, never inside process().
@@ -193,7 +382,7 @@ class PreparedNodeModules {
   async load(index, { module, bytes }) {
     if (this.modules[index]) return;
     const mod = module ?? (await WebAssembly.compile(bytes));
-    const inst = await WebAssembly.instantiate(mod, {});
+    const inst = await instantiateWorkletNodeModule(mod);
     const exports = (inst.instance ?? inst).exports;
     if (exports.manifold_node_abi_version?.() !== 1)
       throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');

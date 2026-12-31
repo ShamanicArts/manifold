@@ -19,6 +19,7 @@ native-jit = []
 [dependencies]
 crossbeam-queue = "0.3"
 manifold-node = { version = "0.2.69", path = "../manifold-node" }
+serde_json = "1"
 
 [dev-dependencies]
 manifold-core = { version = "0.2.69", path = "../manifold-core", default-features = false }

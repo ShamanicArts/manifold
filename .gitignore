@@ -98,6 +98,8 @@ __pycache__/
 !/web/public/nacre/
 /web/public/nacre/*
 !/web/public/nacre/2026-10-10-graph/
+# Opt-in C++ YDSP Wasm JIT pack (built via ./scripts/build-ydsp-wasm.sh; never committed to Git).
+/packages/manifold/runtime/packs/manifold-ydsp.wasm
 !/web/public/studio/
 /web/public/studio/*
 !/web/public/studio/*.manifold.json

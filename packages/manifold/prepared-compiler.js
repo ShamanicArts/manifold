@@ -9,6 +9,7 @@ import {
 } from './custom-nodes.js';
 import { packNodeConfig } from './pack-manifest.js';
 import { NODE_RESOURCE, applyProjectModulation } from './wasm-bridge.js';
+import { instantiateNodeModule } from './wasm-module-imports.js';
 let wasm;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -286,7 +287,7 @@ const extImports = {
 /** Load one compiled node module at a runtime-assigned index; returns its manifest. */
 async function loadNodeModule(index, module) {
   if (nodeModules[index]) return nodeModules[index].manifest;
-  const mod = (await WebAssembly.instantiate(module, {})).exports;
+  const mod = (await instantiateNodeModule(module)).exports;
   if (mod.manifold_node_abi_version?.() !== 1)
     throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');
   const length = mod.manifold_node_manifest_len();

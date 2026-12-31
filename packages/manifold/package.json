@@ -140,6 +140,10 @@
       "types": "./voronoi-morph.d.ts",
       "default": "./voronoi-morph.js"
     },
+    "./ydsp": {
+      "types": "./ydsp.d.ts",
+      "default": "./ydsp.js"
+    },
     "./ui-perception": {
       "types": "./ui-perception.d.ts",
       "default": "./ui-perception.js"
@@ -347,6 +351,9 @@
     "patch-morph.d.ts",
     "voronoi-morph.js",
     "voronoi-morph.d.ts",
+    "ydsp.js",
+    "ydsp.d.ts",
+    "wasm-module-imports.js",
     "primitives.js",
     "primitives.d.ts",
     "project-source.js",
