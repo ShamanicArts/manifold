@@ -16,6 +16,12 @@ export interface WebView {
   dependencies: Record<string, string>;
   width?: number;
   height?: number;
+  resizable?: boolean;
+  preserveAspectRatio?: boolean;
+  minWidth?: number;
+  minHeight?: number;
+  maxWidth?: number;
+  maxHeight?: number;
   role?: 'visual' | 'instrument';
   layout?: PresentationControl[];
 }

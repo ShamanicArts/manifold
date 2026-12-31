@@ -13,8 +13,8 @@ use crossbeam_queue::ArrayQueue;
 use manifold_plugin_host::GuiMidiEvent;
 use manifold_plugin_host::editor::{
     CaptureLength, CreatorEdits, CreatorOutcome, EditorBackend, EditorBundle, EditorLink,
-    EditorPreference, EditorRequest, EditorSession, GestureKind, MAX_HEIGHT, MAX_WIDTH, MIN_HEIGHT,
-    MIN_WIDTH, creator_parameter_updates, preferred_size,
+    EditorPreference, EditorRequest, EditorResizePolicy, EditorSession, GestureKind,
+    creator_parameter_updates, preferred_size, resize_policy,
 };
 #[cfg(target_os = "linux")]
 use vst3::ComRef;
@@ -558,6 +558,10 @@ impl View {
             scale_milli: AtomicU32::new(1000),
         }
     }
+    fn resize_policy(&self) -> EditorResizePolicy {
+        let native = backend(self.state.shared.has_creator()) == EditorBackend::Native;
+        resize_policy(crate::product::editor(), native)
+    }
     fn stop_timer(&self) {
         if let Ok(mut timer) = self.timer.lock()
             && let Some(timer) = timer.take()
@@ -742,10 +746,11 @@ impl IPlugViewTrait for View {
         let size = unsafe { &*size };
         let w = (size.right - size.left).max(0) as u32;
         let h = (size.bottom - size.top).max(0) as u32;
-        if backend(self.state.shared.has_creator()) != EditorBackend::Native {
-            return if w == self.width.load(Ordering::Acquire)
-                && h == self.height.load(Ordering::Acquire)
-            {
+        let policy = self.resize_policy();
+        let cur_w = self.width.load(Ordering::Acquire);
+        let cur_h = self.height.load(Ordering::Acquire);
+        if !policy.resizable {
+            return if w == cur_w && h == cur_h {
                 if self.state.link.is_open() {
                     self.state.link.resize(w, h);
                 }
@@ -754,12 +759,18 @@ impl IPlugViewTrait for View {
                 kResultFalse
             };
         }
-        let clamped_w = w.clamp(MIN_WIDTH, MAX_WIDTH);
-        let clamped_h = h.clamp(MIN_HEIGHT, MAX_HEIGHT);
-        self.width.store(clamped_w, Ordering::Release);
-        self.height.store(clamped_h, Ordering::Release);
+        if w < policy.min_width
+            || w > policy.max_width
+            || h < policy.min_height
+            || h > policy.max_height
+        {
+            return kResultFalse;
+        }
+        // Apply host-negotiated dimensions verbatim without running a second rounding pass.
+        self.width.store(w, Ordering::Release);
+        self.height.store(h, Ordering::Release);
         if self.state.link.is_open() {
-            self.state.link.resize(clamped_w, clamped_h);
+            self.state.link.resize(w, h);
         }
         kResultOk
     }
@@ -803,7 +814,7 @@ impl IPlugViewTrait for View {
         }
     }
     unsafe fn canResize(&self) -> tresult {
-        if backend(self.state.shared.has_creator()) == EditorBackend::Native {
+        if self.resize_policy().resizable {
             kResultTrue
         } else {
             kResultFalse
@@ -813,14 +824,22 @@ impl IPlugViewTrait for View {
         if size.is_null() {
             return kInvalidArgument;
         }
-        if backend(self.state.shared.has_creator()) != EditorBackend::Native {
+        let policy = self.resize_policy();
+        if !policy.resizable {
             return unsafe { self.getSize(size) };
         }
         let rect = unsafe { &mut *size };
-        let w = (rect.right - rect.left).clamp(MIN_WIDTH as i32, MAX_WIDTH as i32);
-        let h = (rect.bottom - rect.top).clamp(MIN_HEIGHT as i32, MAX_HEIGHT as i32);
-        rect.right = rect.left + w;
-        rect.bottom = rect.top + h;
+        let cur = (
+            self.width.load(Ordering::Acquire),
+            self.height.load(Ordering::Acquire),
+        );
+        let prop = (
+            (rect.right - rect.left).max(0) as u32,
+            (rect.bottom - rect.top).max(0) as u32,
+        );
+        let (w, h) = policy.constrain_size(cur, prop);
+        rect.right = rect.left + w as i32;
+        rect.bottom = rect.top + h as i32;
         kResultOk
     }
 }
@@ -959,7 +978,6 @@ mod tests {
         );
         assert_eq!(translate_vst3_key(b'\t' as u16, 0, 0), (1, Some('\t'), 0));
     }
-
     struct MockContextMenu {
         popped: Arc<Mutex<Option<(i32, i32)>>>,
         dropped: Arc<std::sync::atomic::AtomicBool>,
@@ -1124,5 +1142,37 @@ mod tests {
             10,
             20
         ));
+    }
+
+    #[test]
+    fn vst3_check_size_constraint_handles_side_grips_and_aspect_ratio() {
+        let policy = EditorResizePolicy::from_editor_json(
+            br#"{"presentation":{"webView":{"width":960,"height":600,"resizable":true,"preserveAspectRatio":true,"minWidth":640,"minHeight":400,"maxWidth":1600,"maxHeight":1000}}}"#,
+            false,
+        );
+        // Simulate VST3 checkSizeConstraint on horizontal-only, vertical-only, and corner drags.
+        let mut rect = ViewRect {
+            left: 10,
+            top: 20,
+            right: 10 + 1120,
+            bottom: 20 + 600,
+        };
+        let (w, h) = policy.constrain_size(
+            (960, 600),
+            (
+                (rect.right - rect.left) as u32,
+                (rect.bottom - rect.top) as u32,
+            ),
+        );
+        rect.right = rect.left + w as i32;
+        rect.bottom = rect.top + h as i32;
+        assert_eq!(
+            (rect.right - rect.left, rect.bottom - rect.top),
+            (1120, 700)
+        );
+
+        // Vertical edge drag
+        let (w2, h2) = policy.constrain_size((1120, 700), (1120, 800));
+        assert_eq!((w2, h2), (1280, 800));
     }
 }

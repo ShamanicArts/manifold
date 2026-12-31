@@ -11,7 +11,7 @@ use clap_sys::ext::context_menu::{
     CLAP_CONTEXT_MENU_TARGET_KIND_PARAM, CLAP_EXT_CONTEXT_MENU, CLAP_EXT_CONTEXT_MENU_COMPAT,
     clap_context_menu_target, clap_host_context_menu,
 };
-use clap_sys::ext::gui::{clap_plugin_gui, clap_window};
+use clap_sys::ext::gui::{clap_gui_resize_hints, clap_plugin_gui, clap_window};
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_host_params};
 use clap_sys::host::clap_host;
 use clap_sys::plugin::clap_plugin;
@@ -19,8 +19,8 @@ use crossbeam_queue::ArrayQueue;
 use manifold_native::parameters::HOST_SLOT_BASE;
 use manifold_plugin_host::editor::{
     CaptureLength, CreatorEdits, CreatorOutcome, EditorBackend, EditorBundle, EditorLink,
-    EditorPreference, EditorRequest, EditorSession, HIDE_COMMAND, MAX_HEIGHT, MAX_WIDTH,
-    MIN_HEIGHT, MIN_WIDTH, SHOW_COMMAND, creator_parameter_updates, preferred_size,
+    EditorPreference, EditorRequest, EditorResizePolicy, EditorSession, HIDE_COMMAND, SHOW_COMMAND,
+    creator_parameter_updates, preferred_size, resize_policy,
 };
 
 use crate::PLUGIN_PATH;
@@ -593,7 +593,7 @@ pub(crate) static GUI: clap_plugin_gui = clap_plugin_gui {
     set_scale: Some(scale),
     get_size: Some(size),
     can_resize: Some(can_resize),
-    get_resize_hints: None,
+    get_resize_hints: Some(resize_hints),
     adjust_size: Some(adjust),
     set_size: Some(set_size),
     set_parent: Some(parent),
@@ -657,6 +657,39 @@ unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
 unsafe extern "C" fn scale(plugin: *const clap_plugin, value: f64) -> bool {
     crate::ffi_guard(false, || unsafe { scale_inner(plugin, value) })
 }
+fn logical_to_surface_size(logical_w: u32, logical_h: u32, scale_milli: u32) -> (u32, u32) {
+    // Per CLAP gui spec, X11 and Win32 report physical pixels; Cocoa uses logical points.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        let factor = f64::from(scale_milli.max(500)) / 1000.0;
+        (
+            (f64::from(logical_w) * factor).round().max(1.0) as u32,
+            (f64::from(logical_h) * factor).round().max(1.0) as u32,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = scale_milli;
+        (logical_w, logical_h)
+    }
+}
+
+fn surface_to_logical_size(surface_w: u32, surface_h: u32, scale_milli: u32) -> (u32, u32) {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        let factor = f64::from(scale_milli.max(500)) / 1000.0;
+        (
+            (f64::from(surface_w) / factor).round().max(1.0) as u32,
+            (f64::from(surface_h) / factor).round().max(1.0) as u32,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = scale_milli;
+        (surface_w, surface_h)
+    }
+}
+
 unsafe fn scale_inner(plugin: *const clap_plugin, value: f64) -> bool {
     let Some(instance) = (unsafe { get(plugin) }) else {
         return false;
@@ -667,21 +700,20 @@ unsafe fn scale_inner(plugin: *const clap_plugin, value: f64) -> bool {
     if backend(instance.has_creator()) != EditorBackend::Native {
         return false;
     }
+    let scale_milli = (value * 1000.0).round() as u32;
     instance
         .gui
         .scale_milli
-        .store((value * 1000.0).round() as u32, Ordering::Release);
+        .store(scale_milli, Ordering::Release);
     if instance.gui.link.is_open() {
         instance.gui.link.set_scale(value as f32);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            let phys_w = (f64::from(instance.gui.width.load(Ordering::Acquire)) * value)
-                .round()
-                .clamp(f64::from(MIN_WIDTH), f64::from(MAX_WIDTH)) as u32;
-            let phys_h = (f64::from(instance.gui.height.load(Ordering::Acquire)) * value)
-                .round()
-                .clamp(f64::from(MIN_HEIGHT), f64::from(MAX_HEIGHT))
-                as u32;
+            let (phys_w, phys_h) = logical_to_surface_size(
+                instance.gui.width.load(Ordering::Acquire),
+                instance.gui.height.load(Ordering::Acquire),
+                scale_milli,
+            );
             instance.gui.link.resize(phys_w, phys_h);
         }
     }
@@ -699,31 +731,46 @@ unsafe fn size_inner(plugin: *const clap_plugin, width: *mut u32, height: *mut u
     }
     let logical_w = instance.gui.width.load(Ordering::Acquire);
     let logical_h = instance.gui.height.load(Ordering::Acquire);
-    // Per CLAP gui spec, X11 sizes are physical pixels; Cocoa/Win32 use logical points.
-    #[cfg(target_os = "linux")]
-    let (out_w, out_h) = {
-        let factor = f64::from(instance.gui.scale_milli.load(Ordering::Acquire).max(500)) / 1000.0;
-        (
-            (f64::from(logical_w) * factor)
-                .round()
-                .clamp(f64::from(MIN_WIDTH), f64::from(MAX_WIDTH)) as u32,
-            (f64::from(logical_h) * factor)
-                .round()
-                .clamp(f64::from(MIN_HEIGHT), f64::from(MAX_HEIGHT)) as u32,
-        )
-    };
-    #[cfg(not(target_os = "linux"))]
-    let (out_w, out_h) = (logical_w, logical_h);
+    let scale_milli = instance.gui.scale_milli.load(Ordering::Acquire);
+    let (out_w, out_h) = logical_to_surface_size(logical_w, logical_h, scale_milli);
     unsafe {
         *width = out_w;
         *height = out_h;
     }
     true
 }
+fn instance_resize_policy(instance: &Instance) -> EditorResizePolicy {
+    let native = backend(instance.has_creator()) == EditorBackend::Native;
+    resize_policy(crate::product::editor(), native)
+}
+
 unsafe extern "C" fn can_resize(plugin: *const clap_plugin) -> bool {
     crate::ffi_guard(false, || {
-        unsafe { get(plugin) }
-            .is_some_and(|instance| backend(instance.has_creator()) == EditorBackend::Native)
+        unsafe { get(plugin) }.is_some_and(|instance| instance_resize_policy(instance).resizable)
+    })
+}
+unsafe extern "C" fn resize_hints(
+    plugin: *const clap_plugin,
+    hints: *mut clap_gui_resize_hints,
+) -> bool {
+    crate::ffi_guard(false, || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return false;
+        };
+        if hints.is_null() {
+            return false;
+        }
+        let policy = instance_resize_policy(instance);
+        unsafe {
+            *hints = clap_gui_resize_hints {
+                can_resize_horizontally: policy.resizable,
+                can_resize_vertically: policy.resizable,
+                preserve_aspect_ratio: policy.preserve_aspect_ratio,
+                aspect_ratio_width: policy.aspect_width,
+                aspect_ratio_height: policy.aspect_height,
+            };
+        }
+        true
     })
 }
 unsafe extern "C" fn adjust(plugin: *const clap_plugin, width: *mut u32, height: *mut u32) -> bool {
@@ -734,12 +781,20 @@ unsafe extern "C" fn adjust(plugin: *const clap_plugin, width: *mut u32, height:
         if width.is_null() || height.is_null() {
             return false;
         }
-        if backend(instance.has_creator()) != EditorBackend::Native {
+        let policy = instance_resize_policy(instance);
+        if !policy.resizable {
             return unsafe { size(plugin, width, height) };
         }
+        let cur_w = instance.gui.width.load(Ordering::Acquire);
+        let cur_h = instance.gui.height.load(Ordering::Acquire);
+        let scale_milli = instance.gui.scale_milli.load(Ordering::Acquire);
+        let prop_logical =
+            surface_to_logical_size(unsafe { *width }, unsafe { *height }, scale_milli);
+        let (lw, lh) = policy.constrain_size((cur_w, cur_h), prop_logical);
+        let (out_w, out_h) = logical_to_surface_size(lw, lh, scale_milli);
         unsafe {
-            *width = (*width).clamp(MIN_WIDTH, MAX_WIDTH);
-            *height = (*height).clamp(MIN_HEIGHT, MAX_HEIGHT);
+            *width = out_w;
+            *height = out_h;
         }
         true
     })
@@ -751,7 +806,11 @@ unsafe fn set_size_inner(plugin: *const clap_plugin, width: u32, height: u32) ->
     let Some(instance) = (unsafe { get(plugin) }) else {
         return false;
     };
-    if backend(instance.has_creator()) != EditorBackend::Native {
+    if width == 0 || height == 0 {
+        return false;
+    }
+    let policy = instance_resize_policy(instance);
+    if !policy.resizable {
         let mut expected_w = 0;
         let mut expected_h = 0;
         if !unsafe { size(plugin, &mut expected_w, &mut expected_h) }
@@ -765,22 +824,20 @@ unsafe fn set_size_inner(plugin: *const clap_plugin, width: u32, height: u32) ->
         }
         return true;
     }
-    let w = width.clamp(MIN_WIDTH, MAX_WIDTH);
-    let h = height.clamp(MIN_HEIGHT, MAX_HEIGHT);
-    #[cfg(target_os = "linux")]
-    let (logical_w, logical_h) = {
-        let factor = f64::from(instance.gui.scale_milli.load(Ordering::Acquire).max(500)) / 1000.0;
-        (
-            (f64::from(w) / factor).round().max(1.0) as u32,
-            (f64::from(h) / factor).round().max(1.0) as u32,
-        )
-    };
-    #[cfg(not(target_os = "linux"))]
-    let (logical_w, logical_h) = (w, h);
+    let scale_milli = instance.gui.scale_milli.load(Ordering::Acquire);
+    let (logical_w, logical_h) = surface_to_logical_size(width, height, scale_milli);
+    if logical_w < policy.min_width
+        || logical_w > policy.max_width
+        || logical_h < policy.min_height
+        || logical_h > policy.max_height
+    {
+        return false;
+    }
+    // Apply host-negotiated dimensions verbatim without running a second rounding pass.
     instance.gui.width.store(logical_w, Ordering::Release);
     instance.gui.height.store(logical_h, Ordering::Release);
     if instance.gui.link.is_open() {
-        instance.gui.link.resize(w, h);
+        instance.gui.link.resize(width, height);
     }
     true
 }
@@ -899,7 +956,6 @@ mod assignment_tests {
         fixture::assert_mixer_assignments(&moved, 17, 0);
         assert!(instance.restore(moved));
     }
-
     #[test]
     fn clap_host_context_menu_popup_forwards_param_target_and_falls_back_gracefully() {
         use std::ffi::c_void;
@@ -988,5 +1044,52 @@ mod assignment_tests {
             0,
             0
         ));
+    }
+
+    #[test]
+    fn clap_gui_exposes_resize_hints_and_updates_size() {
+        let instance = Instance::new(std::ptr::null(), crate::graph_descriptor());
+        let plugin = clap_plugin {
+            desc: crate::graph_descriptor(),
+            plugin_data: &*instance as *const Instance as *mut std::ffi::c_void,
+            init: None,
+            destroy: None,
+            activate: None,
+            deactivate: None,
+            start_processing: None,
+            stop_processing: None,
+            reset: None,
+            process: None,
+            get_extension: None,
+            on_main_thread: None,
+        };
+        assert!(unsafe { can_resize(&plugin) });
+        let mut hints = clap_gui_resize_hints {
+            can_resize_horizontally: false,
+            can_resize_vertically: false,
+            preserve_aspect_ratio: true,
+            aspect_ratio_width: 0,
+            aspect_ratio_height: 0,
+        };
+        assert!(unsafe { resize_hints(&plugin, &mut hints) });
+        assert!(hints.can_resize_horizontally);
+        assert!(hints.can_resize_vertically);
+        assert!(hints.aspect_ratio_width > 0 && hints.aspect_ratio_height > 0);
+
+        let mut w = 900;
+        let mut h = 540;
+        assert!(unsafe { adjust(&plugin, &mut w, &mut h) });
+        assert!(unsafe { set_size(&plugin, w, h) });
+        let mut got_w = 0;
+        let mut got_h = 0;
+        assert!(unsafe { size(&plugin, &mut got_w, &mut got_h) });
+        assert_eq!((got_w, got_h), (w, h));
+
+        // High-DPI physical sizing preserves 16:9 aspect ratio (1600x900 @ 2x -> 3200x1800).
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            assert_eq!(logical_to_surface_size(1600, 900, 2000), (3200, 1800));
+            assert_eq!(surface_to_logical_size(3200, 1800, 2000), (1600, 900));
+        }
     }
 }

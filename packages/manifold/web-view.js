@@ -39,6 +39,22 @@ export function validateWebView(value) {
   const width = value.width;
   if (width !== undefined && (!Number.isFinite(width) || width < 320 || width > 2560))
     throw new Error('Web view width must be between 320 and 2560 pixels');
+  const resizable = value.resizable;
+  if (resizable !== undefined && typeof resizable !== 'boolean')
+    throw new Error('Web view resizable must be a boolean');
+  const preserveAspectRatio = value.preserveAspectRatio;
+  if (preserveAspectRatio !== undefined && typeof preserveAspectRatio !== 'boolean')
+    throw new Error('Web view preserveAspectRatio must be a boolean');
+  for (const [key, min, max] of [
+    ['minWidth', 320, 2560],
+    ['maxWidth', 320, 2560],
+    ['minHeight', 160, 1600],
+    ['maxHeight', 160, 1600],
+  ]) {
+    const v = value[key];
+    if (v !== undefined && (!Number.isFinite(v) || v < min || v > max))
+      throw new Error(`Web view ${key} must be between ${min} and ${max} pixels`);
+  }
   const role = value.role ?? 'visual';
   if (!['visual', 'instrument'].includes(role)) throw new Error('Unknown web view role');
   const layout = value.layout ?? [];
@@ -82,6 +98,12 @@ export function validateWebView(value) {
     dependencies: { ...dependencies },
     ...(width !== undefined ? { width } : {}),
     height,
+    ...(resizable !== undefined ? { resizable } : {}),
+    ...(preserveAspectRatio !== undefined ? { preserveAspectRatio } : {}),
+    ...(value.minWidth !== undefined ? { minWidth: value.minWidth } : {}),
+    ...(value.minHeight !== undefined ? { minHeight: value.minHeight } : {}),
+    ...(value.maxWidth !== undefined ? { maxWidth: value.maxWidth } : {}),
+    ...(value.maxHeight !== undefined ? { maxHeight: value.maxHeight } : {}),
     ...(value.role ? { role } : {}),
     ...(value.layout
       ? {

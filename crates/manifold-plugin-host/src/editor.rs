@@ -317,6 +317,190 @@ pub fn preferred_size(editor_json: &[u8], native: bool) -> (u32, u32) {
         .unwrap_or(6);
     (560, (66 + count * 30 + 24).clamp(220, 720))
 }
+
+fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a.max(1)
+}
+
+/// Host-agnostic window resize policy shared by CLAP (`can_resize` /
+/// `get_resize_hints` / `adjust_size` / `set_size`) and VST3 (`canResize` /
+/// `checkSizeConstraint` / `onSize`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorResizePolicy {
+    pub resizable: bool,
+    pub preserve_aspect_ratio: bool,
+    pub min_width: u32,
+    pub min_height: u32,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub aspect_width: u32,
+    pub aspect_height: u32,
+}
+
+impl EditorResizePolicy {
+    /// Derive resize policy from the embedded editor JSON and active backend.
+    pub fn from_editor_json(editor_json: &[u8], native: bool) -> Self {
+        let (pref_w, pref_h) = preferred_size(editor_json, native);
+        let g = gcd_u32(pref_w, pref_h);
+        let mut policy = Self {
+            resizable: true,
+            preserve_aspect_ratio: false,
+            min_width: MIN_WIDTH.min(pref_w),
+            min_height: MIN_HEIGHT.min(pref_h),
+            max_width: MAX_WIDTH.max(pref_w),
+            max_height: MAX_HEIGHT.max(pref_h),
+            aspect_width: (pref_w / g).max(1),
+            aspect_height: (pref_h / g).max(1),
+        };
+        if native || editor_json.is_empty() {
+            return policy;
+        }
+        let Ok(device) = serde_json::from_slice::<Value>(editor_json) else {
+            return policy;
+        };
+        let wv = &device["presentation"]["webView"];
+        if !wv.is_object() {
+            return policy;
+        }
+        if let Some(resizable) = wv["resizable"].as_bool() {
+            policy.resizable = resizable;
+        }
+        if let Some(preserve) = wv["preserveAspectRatio"].as_bool() {
+            policy.preserve_aspect_ratio = preserve;
+        }
+        if let Some(min_w) = wv["minWidth"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| (v.round() as u32).clamp(MIN_WIDTH, MAX_WIDTH))
+        {
+            policy.min_width = min_w.min(pref_w);
+        }
+        if let Some(min_h) = wv["minHeight"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| (v.round() as u32).clamp(MIN_HEIGHT, MAX_HEIGHT))
+        {
+            policy.min_height = min_h.min(pref_h);
+        }
+        if let Some(max_w) = wv["maxWidth"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| (v.round() as u32).clamp(MIN_WIDTH, MAX_WIDTH))
+        {
+            policy.max_width = max_w.max(pref_w);
+        }
+        if let Some(max_h) = wv["maxHeight"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| (v.round() as u32).clamp(MIN_HEIGHT, MAX_HEIGHT))
+        {
+            policy.max_height = max_h.max(pref_h);
+        }
+        policy
+    }
+
+    /// True when `size` satisfies bounds (and rounded aspect ratio when locked).
+    pub fn is_valid_size(self, size: (u32, u32)) -> bool {
+        let (w, h) = size;
+        if w < self.min_width || w > self.max_width || h < self.min_height || h > self.max_height {
+            return false;
+        }
+        if !self.preserve_aspect_ratio {
+            return true;
+        }
+        let ratio = f64::from(self.aspect_width.max(1)) / f64::from(self.aspect_height.max(1));
+        let h_from_w = (f64::from(w) / ratio).round() as u32;
+        let w_from_h = (f64::from(h) * ratio).round() as u32;
+        h == h_from_w || w == w_from_h
+    }
+
+    /// Constrain a host-proposed `(width, height)` against `current`.
+    /// Strictly idempotent under integer rounding: any already-valid rounded
+    /// pair is returned verbatim. When `preserve_aspect_ratio` is enabled,
+    /// single-edge horizontal or vertical drags drive the opposite axis cleanly.
+    pub fn constrain_size(self, current: (u32, u32), proposed: (u32, u32)) -> (u32, u32) {
+        if !self.resizable {
+            return current;
+        }
+        let (prop_w, prop_h) = proposed;
+        if !self.preserve_aspect_ratio {
+            return (
+                prop_w.clamp(self.min_width, self.max_width),
+                prop_h.clamp(self.min_height, self.max_height),
+            );
+        }
+        if self.is_valid_size(proposed) {
+            return proposed;
+        }
+        let ratio = f64::from(self.aspect_width.max(1)) / f64::from(self.aspect_height.max(1));
+        let from_width = |raw_w: u32| -> (u32, u32) {
+            let mut w = raw_w.clamp(self.min_width, self.max_width);
+            let mut h = (f64::from(w) / ratio).round() as u32;
+            if h < self.min_height {
+                h = self.min_height;
+                w = (f64::from(h) * ratio)
+                    .round()
+                    .clamp(f64::from(self.min_width), f64::from(self.max_width))
+                    as u32;
+            } else if h > self.max_height {
+                h = self.max_height;
+                w = (f64::from(h) * ratio)
+                    .round()
+                    .clamp(f64::from(self.min_width), f64::from(self.max_width))
+                    as u32;
+            }
+            (w, h)
+        };
+        let from_height = |raw_h: u32| -> (u32, u32) {
+            let mut h = raw_h.clamp(self.min_height, self.max_height);
+            let mut w = (f64::from(h) * ratio).round() as u32;
+            if w < self.min_width {
+                w = self.min_width;
+                h = (f64::from(w) / ratio)
+                    .round()
+                    .clamp(f64::from(self.min_height), f64::from(self.max_height))
+                    as u32;
+            } else if w > self.max_width {
+                w = self.max_width;
+                h = (f64::from(w) / ratio)
+                    .round()
+                    .clamp(f64::from(self.min_height), f64::from(self.max_height))
+                    as u32;
+            }
+            (w, h)
+        };
+
+        let (cur_w, cur_h) = current;
+        let dw = prop_w.abs_diff(cur_w);
+        let dh = prop_h.abs_diff(cur_h);
+        if dw == 0 && dh == 0 {
+            return from_width(cur_w);
+        }
+        if dw > 0 && dh == 0 {
+            return from_width(prop_w);
+        }
+        if dh > 0 && dw == 0 {
+            return from_height(prop_h);
+        }
+        let rel_w = dw as f64 / cur_w.max(1) as f64;
+        let rel_h = dh as f64 / cur_h.max(1) as f64;
+        if rel_w >= rel_h {
+            from_width(prop_w)
+        } else {
+            from_height(prop_h)
+        }
+    }
+}
+
+/// Resolve the resize policy for the given editor metadata and backend.
+pub fn resize_policy(editor_json: &[u8], native: bool) -> EditorResizePolicy {
+    EditorResizePolicy::from_editor_json(editor_json, native)
+}
 /// Linux companion executable, installed next to the plug-in module.
 pub const CHILD_EDITOR_BINARY: &str = "manifold-editor";
 
@@ -2658,6 +2842,39 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resize_policy_handles_side_grips_corner_drags_and_clamping() {
+        let json = br#"{"presentation":{"webView":{"width":960,"height":600,"resizable":true,"preserveAspectRatio":true,"minWidth":640,"minHeight":400,"maxWidth":1600,"maxHeight":1000}}}"#;
+        let policy = resize_policy(json, false);
+        assert!(policy.resizable);
+        assert!(policy.preserve_aspect_ratio);
+        assert_eq!((policy.aspect_width, policy.aspect_height), (8, 5));
+
+        // Width-only side-grip drag smoothly scales height instead of snapping back.
+        assert_eq!(policy.constrain_size((960, 600), (1120, 600)), (1120, 700));
+        // Height-only side-grip drag smoothly scales width instead of snapping back.
+        assert_eq!(policy.constrain_size((960, 600), (960, 750)), (1200, 750));
+        // Corner drag follows larger relative axis delta.
+        assert_eq!(policy.constrain_size((960, 600), (1280, 780)), (1280, 800));
+        // Clamps past max/min while preserving aspect ratio.
+        assert_eq!(policy.constrain_size((960, 600), (2200, 600)), (1600, 1000));
+        assert_eq!(policy.constrain_size((960, 600), (960, 200)), (640, 400));
+
+        // Strictly idempotent under 1px integer rounding (8:5 ratio: 961x600 -> 961x601 -> 961x601).
+        let first = policy.constrain_size((960, 600), (961, 600));
+        assert_eq!(first, (961, 601));
+        assert_eq!(policy.constrain_size((960, 600), first), first);
+        assert_eq!(policy.constrain_size(first, first), first);
+
+        // Fixed-size webview honors resizable: false.
+        let fixed = resize_policy(
+            br#"{"presentation":{"webView":{"width":800,"height":500,"resizable":false}}}"#,
+            false,
+        );
+        assert!(!fixed.resizable);
+        assert_eq!(fixed.constrain_size((800, 500), (1000, 700)), (800, 500));
     }
 
     #[test]
