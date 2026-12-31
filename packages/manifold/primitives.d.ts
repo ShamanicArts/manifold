@@ -23,7 +23,7 @@ export const audioSwitch: AuthorPrimitive<'audio-switch'>;
 export const audioSync: AuthorPrimitive<'audio-sync'>;
 /** Manifold DSP primitive `audio-tap`. Inputs: audio(audio). Outputs: out(audio). */
 export const audioTap: AuthorPrimitive<'audio-tap'>;
-/** Manifold DSP primitive `automation-lane`. Inputs: phase(control), trigger(control). Outputs: cv(control). Parameters: lengthBeats, minOut, maxOut, tempo, smoothMs, loopEnabled, preset. */
+/** Manifold DSP primitive `automation-lane`. Inputs: phase(control), trigger(control). Outputs: cv(control). Parameters: lengthBeats, minOut, maxOut, tempo, smoothMs, loopEnabled, preset, patternSlot. */
 export const automationLane: AuthorPrimitive<'automation-lane'>;
 /** Manifold DSP primitive `biquad`. Inputs: audio(audio). Outputs: out(audio). Parameters: mode, freqHz, q, gainDb, mix. */
 export const biquad: AuthorPrimitive<'biquad'>;

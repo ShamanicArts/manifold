@@ -57,14 +57,21 @@ pub enum TransportMode {
     Paused = 2,
 }
 
-/// Play/pause/stop state machine. Stop asks the player to reset its playhead
-/// by emitting a one-sample `reset` trigger.
+/// Play/pause/stop state machine with section-relative Beat-1 Phase Origin Reset.
+/// Stop asks the player to reset its playhead by emitting a one-sample `reset` trigger.
+pub const CMD_RESET_PHASE_ORIGIN: u32 = 1;
+pub const CMD_SET_BEATS_PER_BAR: u32 = 2;
+
 #[derive(Clone, Copy, Debug)]
 pub struct TransportState {
     state: TransportMode,
     play: Edge,
     pause: Edge,
     stop: Edge,
+    phase_origin_ppq: f64,
+    beats_per_bar: f64,
+    last_ppq: f64,
+    pending_origin_capture: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,6 +97,10 @@ impl TransportState {
             play: Edge::default(),
             pause: Edge::default(),
             stop: Edge::default(),
+            phase_origin_ppq: 0.0,
+            beats_per_bar: 4.0,
+            last_ppq: 0.0,
+            pending_origin_capture: false,
         }
     }
     pub fn state(&self) -> TransportMode {
@@ -97,6 +108,66 @@ impl TransportState {
     }
     pub fn set_state(&mut self, state: TransportMode) {
         self.state = state;
+    }
+    pub fn phase_origin_ppq(&self) -> f64 {
+        self.phase_origin_ppq
+    }
+    pub fn beats_per_bar(&self) -> f64 {
+        self.beats_per_bar
+    }
+    pub fn relative_ppq(&self) -> f64 {
+        (self.last_ppq - self.phase_origin_ppq).max(0.0)
+    }
+    pub fn bar_phase(&self) -> f32 {
+        let bpb = self.beats_per_bar.max(0.25);
+        ((self.relative_ppq() / bpb).rem_euclid(1.0)) as f32
+    }
+    /// Set Beat-1 phase origin explicitly (section-relative Launch Q, independent of host bar 1).
+    pub fn reset_phase_origin_at(&mut self, ppq: f64) -> bool {
+        if !ppq.is_finite() || ppq < 0.0 {
+            return false;
+        }
+        self.phase_origin_ppq = ppq;
+        self.pending_origin_capture = false;
+        true
+    }
+    /// Arm Beat-1 phase origin capture on the next observed transport PPQ.
+    pub fn request_phase_origin_reset(&mut self) {
+        self.pending_origin_capture = true;
+    }
+    pub fn set_beats_per_bar(&mut self, bpb: f64) -> bool {
+        if !bpb.is_finite() || !(0.25..=64.0).contains(&bpb) {
+            return false;
+        }
+        self.beats_per_bar = bpb;
+        true
+    }
+    /// Observe host transport PPQ at block start (zero locks/allocs).
+    pub fn observe_transport_ppq(&mut self, ppq: f64) {
+        if !ppq.is_finite() {
+            return;
+        }
+        self.last_ppq = ppq;
+        if self.pending_origin_capture {
+            self.phase_origin_ppq = ppq.max(0.0);
+            self.pending_origin_capture = false;
+        }
+    }
+    pub fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        match opcode {
+            CMD_RESET_PHASE_ORIGIN => {
+                if args.is_empty() {
+                    self.request_phase_origin_reset();
+                    true
+                } else if args.len() == 1 {
+                    self.reset_phase_origin_at(f64::from(args[0]))
+                } else {
+                    false
+                }
+            }
+            CMD_SET_BEATS_PER_BAR => args.len() == 1 && self.set_beats_per_bar(f64::from(args[0])),
+            _ => false,
+        }
     }
     pub fn reset(&mut self) {
         *self = Self::new();
@@ -406,7 +477,13 @@ pub fn infer_tempo(frames: f32, sample_rate: f32, target_bpm: f32) -> Option<Inf
     })
 }
 
+pub const CMD_TEMPO_DOUBLE: u32 = 1;
+pub const CMD_TEMPO_HALVE: u32 = 2;
+pub const CMD_TEMPO_SET: u32 = 3;
+
 /// Holds the last inferred tempo and bar count; a new take re-infers.
+/// Supports non-destructive `x2` / `/2` octave tempo flips (`BPM decider` pattern)
+/// that emit updated tempo requests via the control output wire.
 #[derive(Clone, Copy, Debug)]
 pub struct TempoInference {
     sample_rate: f32,
@@ -450,6 +527,38 @@ impl TempoInference {
         }
         self.tempo = tempo.clamp(MIN_TEMPO, MAX_TEMPO);
         true
+    }
+    /// Octave flip `x2` (doubles inferred tempo and bar count within legal BPM bounds).
+    pub fn double_tempo(&mut self) -> bool {
+        let next = self.tempo * 2.0;
+        if next > MAX_TEMPO {
+            return false;
+        }
+        self.tempo = next;
+        if self.bars > 0.0 {
+            self.bars *= 2.0;
+        }
+        true
+    }
+    /// Octave flip `/2` (halves inferred tempo and bar count within legal BPM bounds).
+    pub fn halve_tempo(&mut self) -> bool {
+        let next = self.tempo * 0.5;
+        if next < MIN_TEMPO {
+            return false;
+        }
+        self.tempo = next;
+        if self.bars > 0.0 {
+            self.bars *= 0.5;
+        }
+        true
+    }
+    pub fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        match opcode {
+            CMD_TEMPO_DOUBLE => args.is_empty() && self.double_tempo(),
+            CMD_TEMPO_HALVE => args.is_empty() && self.halve_tempo(),
+            CMD_TEMPO_SET => args.len() == 1 && self.restore(args[0]),
+            _ => false,
+        }
     }
     /// `take` is a finished-take length in frames, or 0 for no event.
     pub fn process_sample(&mut self, take: f32) -> TempoOutput {
@@ -959,5 +1068,53 @@ mod tests {
             }
         }
         assert_eq!(fired_at, Some(499));
+    }
+
+    #[test]
+    fn tempo_inference_octave_flips_preserve_musical_duration_and_respect_bounds() {
+        let mut node = TempoInference::new(8_000.0, 120.0);
+        let out = node.process_sample(16_000.0); // 1 bar at 120 BPM
+        assert!((out.tempo - 120.0).abs() < 1e-3);
+        assert_eq!(out.bars, 1.0);
+
+        assert!(node.apply_command(CMD_TEMPO_DOUBLE, &[]));
+        assert!((node.tempo() - 240.0).abs() < 1e-3);
+        assert!((node.last_bars() - 2.0).abs() < 1e-3);
+        // Doubling past MAX_TEMPO (300) is rejected cleanly.
+        assert!(!node.apply_command(CMD_TEMPO_DOUBLE, &[]));
+        assert!((node.tempo() - 240.0).abs() < 1e-3);
+
+        assert!(node.apply_command(CMD_TEMPO_HALVE, &[]));
+        assert!((node.tempo() - 120.0).abs() < 1e-3);
+        assert!((node.last_bars() - 1.0).abs() < 1e-3);
+
+        assert!(node.apply_command(CMD_TEMPO_HALVE, &[]));
+        assert!((node.tempo() - 60.0).abs() < 1e-3);
+        assert!((node.last_bars() - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn transport_state_beat1_phase_origin_reset_isolates_section_phase_from_host_bar1() {
+        let mut tr = TransportState::new();
+        tr.observe_transport_ppq(13.5);
+        assert!((tr.relative_ppq() - 13.5).abs() < 1e-6);
+
+        // Request live origin capture on the next observed PPQ (mid-song Beat 1 reset).
+        assert!(tr.apply_command(CMD_RESET_PHASE_ORIGIN, &[]));
+        tr.observe_transport_ppq(17.25);
+        assert!((tr.phase_origin_ppq() - 17.25).abs() < 1e-6);
+        assert!((tr.relative_ppq() - 0.0).abs() < 1e-6);
+        assert!((tr.bar_phase() - 0.0).abs() < 1e-6);
+
+        // Two beats later in 4/4 -> bar_phase == 0.5
+        tr.observe_transport_ppq(19.25);
+        assert!((tr.relative_ppq() - 2.0).abs() < 1e-6);
+        assert!((tr.bar_phase() - 0.5).abs() < 1e-6);
+
+        // Explicit origin + 3/4 time signature.
+        assert!(tr.apply_command(CMD_SET_BEATS_PER_BAR, &[3.0]));
+        assert!(tr.apply_command(CMD_RESET_PHASE_ORIGIN, &[20.0]));
+        tr.observe_transport_ppq(21.5);
+        assert!((tr.bar_phase() - 0.5).abs() < 1e-6);
     }
 }

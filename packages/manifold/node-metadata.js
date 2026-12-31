@@ -627,7 +627,7 @@ export const NODE_METADATA = {
   'automation-lane': {
     category: 'DAW & Mixing',
     description:
-      'Host-PPQ breakpoint automation lane supporting linear, exponential, S-curve, and step segments outputting smooth sample-accurate Control signals into any parameter.',
+      'Host-PPQ breakpoint automation lane supporting linear, exponential, S-curve, and step segments, quantized A/B pattern banks (patternSlot), and sample-accurate bar-deadline arrival with glide/atStart/atEnd edges.',
   },
   'loudness-meter': {
     category: 'DAW & Mixing',

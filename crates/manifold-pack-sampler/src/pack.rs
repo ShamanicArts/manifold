@@ -47,7 +47,7 @@ pub use crate::region_router::{
     REGION_SELECTOR_CAPABILITIES, RegionSelectorFactory, region_selector_factory,
 };
 use crate::sample_instrument::SampleInstrument;
-use crate::sample_region::{SampleRegion, StereoSampleUpload, ValidatedStereo};
+use crate::sample_region::{SampleReceipt, SampleRegion, StereoSampleUpload, ValidatedStereo};
 use crate::sample_slicer::SampleSlicer;
 
 pub const CMD_REPLACE_BEGIN: u32 = 1;
@@ -365,6 +365,8 @@ pub fn sample_region_factory() -> SampleRegionFactory {
 struct SampleInstrumentNode {
     instrument: SampleInstrument,
     pending_upload: Option<StereoSampleUpload>,
+    receipt: SampleReceipt,
+    receipt_version: u32,
 }
 
 impl CustomNode for SampleInstrumentNode {
@@ -418,13 +420,25 @@ impl CustomNode for SampleInstrumentNode {
                 if meta.len() != 1 {
                     return false;
                 }
-                self.instrument.load_stereo(data.to_vec(), meta[0])
+                let ok = self.instrument.load_stereo(data.to_vec(), meta[0]);
+                if ok {
+                    self.receipt_version = self.receipt_version.wrapping_add(1).max(1);
+                    self.receipt =
+                        SampleReceipt::from_stereo(self.receipt_version, slot, data, meta[0]);
+                }
+                ok
             }
             1 => {
                 if meta.len() != 1 {
                     return false;
                 }
-                self.instrument.publish_stereo(data.to_vec(), meta[0])
+                let ok = self.instrument.publish_stereo(data.to_vec(), meta[0]);
+                if ok {
+                    self.receipt_version = self.receipt_version.wrapping_add(1).max(1);
+                    self.receipt =
+                        SampleReceipt::from_stereo(self.receipt_version, slot, data, meta[0]);
+                }
+                ok
             }
             2 => {
                 if meta.len() != 1
@@ -450,10 +464,30 @@ impl CustomNode for SampleInstrumentNode {
                 if meta.len() != 1 {
                     return false;
                 }
-                self.instrument.publish_stereo_live(data.to_vec(), meta[0])
+                let ok = self.instrument.publish_stereo_live(data.to_vec(), meta[0]);
+                if ok {
+                    self.receipt_version = self.receipt_version.wrapping_add(1).max(1);
+                    self.receipt =
+                        SampleReceipt::from_stereo(self.receipt_version, slot, data, meta[0]);
+                }
+                ok
             }
             _ => false,
         }
+    }
+
+    fn export_resource(
+        &self,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        if slot == 0 && kind == resource::OPAQUE_STATE {
+            return self.receipt.export_opaque(offset, meta_out, data_out);
+        }
+        None
     }
 
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
@@ -489,7 +523,19 @@ impl CustomNode for SampleInstrumentNode {
                 let Some(validated) = upload.finish() else {
                     return false;
                 };
-                self.instrument.publish_validated(validated)
+                let next_version = self.receipt_version.wrapping_add(1).max(1);
+                let next_receipt = SampleReceipt::from_stereo(
+                    next_version,
+                    1,
+                    validated.stereo(),
+                    validated.source_rate(),
+                );
+                let ok = self.instrument.publish_validated(validated);
+                if ok {
+                    self.receipt_version = next_version;
+                    self.receipt = next_receipt;
+                }
+                ok
             }
             CMD_REPLACE_COMMIT_LIVE => {
                 if !args.is_empty()
@@ -506,7 +552,19 @@ impl CustomNode for SampleInstrumentNode {
                 let Some(validated) = upload.finish() else {
                     return false;
                 };
-                self.instrument.publish_validated_live(validated)
+                let next_version = self.receipt_version.wrapping_add(1).max(1);
+                let next_receipt = SampleReceipt::from_stereo(
+                    next_version,
+                    3,
+                    validated.stereo(),
+                    validated.source_rate(),
+                );
+                let ok = self.instrument.publish_validated_live(validated);
+                if ok {
+                    self.receipt_version = next_version;
+                    self.receipt = next_receipt;
+                }
+                ok
             }
             CMD_REPLACE_CANCEL => {
                 if !args.is_empty() {
@@ -523,7 +581,12 @@ impl CustomNode for SampleInstrumentNode {
         let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
             return false;
         };
-        self.instrument.transfer_owned_history(&mut prev.instrument)
+        let ok = self.instrument.transfer_owned_history(&mut prev.instrument);
+        if ok {
+            self.receipt = prev.receipt.clone();
+            self.receipt_version = prev.receipt_version;
+        }
+        ok
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -553,6 +616,8 @@ impl CustomNodeFactory for SampleInstrumentFactory {
         Ok(Box::new(SampleInstrumentNode {
             instrument,
             pending_upload: None,
+            receipt: SampleReceipt::default(),
+            receipt_version: 0,
         }))
     }
 }
@@ -1052,5 +1117,52 @@ mod tests {
                 p.name
             );
         }
+    }
+
+    #[test]
+    fn sample_instrument_live_publish_exports_zero_alloc_receipt_with_slot_and_peaks() {
+        let inst_factory = sample_instrument_factory();
+        let mut inst = inst_factory
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 128)
+            .unwrap();
+        // Before any upload, receipt is absent.
+        assert!(
+            inst.export_resource(0, resource::OPAQUE_STATE, 0, &mut [], &mut [])
+                .is_none()
+        );
+
+        // Publish 128 stereo frames via slot 3 (publish_stereo_live): first half L=0.25/R=0.1, second half L=0.9/R=0.6
+        let mut pcm = vec![0.0_f32; 128 * 2];
+        for frame in 0..128 {
+            if frame < 64 {
+                pcm[frame * 2] = 0.25;
+                pcm[frame * 2 + 1] = -0.1;
+            } else {
+                pcm[frame * 2] = -0.9;
+                pcm[frame * 2 + 1] = 0.6;
+            }
+        }
+        assert!(inst.receive_resource(3, resource::STEREO_PCM, &[48_000.0], &pcm));
+
+        let size = inst
+            .export_resource(0, resource::OPAQUE_STATE, 0, &mut [], &mut [])
+            .expect("receipt available");
+        assert_eq!(size, (7, 64));
+
+        let mut meta = [0.0_f32; 7];
+        let mut peaks = [0.0_f32; 64];
+        let got = inst
+            .export_resource(0, resource::OPAQUE_STATE, 0, &mut meta, &mut peaks)
+            .unwrap();
+        assert_eq!(got, (7, 64));
+        assert_eq!(meta[0], 1.0, "version=1");
+        assert_eq!(meta[1], 3.0, "slotId=3 (live publish)");
+        assert_eq!(meta[2], 128.0, "frames=128");
+        assert_eq!(meta[3], 48_000.0, "sampleRate");
+        assert!((meta[4] - 0.9).abs() < 1e-6, "peakL");
+        assert!((meta[5] - 0.6).abs() < 1e-6, "peakR");
+        assert_eq!(meta[6], 64.0, "bins");
+        assert!((peaks[0] - 0.25).abs() < 1e-6);
+        assert!((peaks[63] - 0.9).abs() < 1e-6);
     }
 }

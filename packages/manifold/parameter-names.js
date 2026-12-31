@@ -1106,6 +1106,7 @@ export const PARAMETER_NAMES = {
     4: 'smoothMs',
     5: 'loopEnabled',
     6: 'preset',
+    7: 'patternSlot',
   },
   'loudness-meter': {
     0: 'resetIntegrated',

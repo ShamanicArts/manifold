@@ -404,6 +404,10 @@ impl CustomNode for LoopLayerPackNode {
         }
     }
 
+    fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        self.node.apply_command(opcode, args)
+    }
+
     fn reset(&mut self) {
         self.node.reset_processing();
     }
@@ -604,6 +608,10 @@ struct TransportStatePackNode {
 
 impl CustomNode for TransportStatePackNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let span = ctx.transport_span();
+        if span.valid && span.start_ppq.is_finite() {
+            self.node.observe_transport_ppq(span.start_ppq);
+        }
         let frames = ctx.frames().min(self.state_buf.len());
         let play = ctx.input_control(0);
         let pause = ctx.input_control(1);
@@ -636,8 +644,18 @@ impl CustomNode for TransportStatePackNode {
         None
     }
 
+    fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        self.node.apply_command(opcode, args)
+    }
+
     fn meter(&self, band: usize) -> Option<f32> {
-        (band == 0).then(|| self.node.state() as u32 as f32)
+        match band {
+            0 => Some(self.node.state() as u32 as f32),
+            1 => Some(self.node.phase_origin_ppq() as f32),
+            2 => Some(self.node.relative_ppq() as f32),
+            3 => Some(self.node.bar_phase()),
+            _ => None,
+        }
     }
 
     fn reset(&mut self) {
@@ -986,6 +1004,10 @@ impl CustomNode for TempoInferencePackNode {
 
     fn parameter_target(&self, id: u32) -> Option<f32> {
         (id == 0).then(|| self.node.target_bpm())
+    }
+
+    fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        self.node.apply_command(opcode, args)
     }
 
     fn meter(&self, band: usize) -> Option<f32> {
