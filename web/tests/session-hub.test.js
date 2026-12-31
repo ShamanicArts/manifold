@@ -48,7 +48,7 @@ async function startMockPluginInstance({ name, cutoffValue = 1200, token = 'secr
       assert.equal(parsed.searchParams.get('token'), token);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(
-        `<!doctype html><html><head><title>${name}</title></head><body><h1>${name}</h1></body></html>`,
+        `<!doctype html><html><head><script>window.__EARLY_BOOT__=1;</script><title>${name}</title></head><body><h1>${name}</h1></body></html>`,
       );
       return;
     }
@@ -227,7 +227,12 @@ test('Stage 1 Session Hub multiplexes /api/instances, /ws/session, /i/<id>/ HTML
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes('<h1>Morphulator</h1>'));
-    assert.ok(html.includes('window.__MANIFOLD_SESSION_HUB__='));
+    const hubIdx = html.indexOf('window.__MANIFOLD_SESSION_HUB__=');
+    const earlyIdx = html.indexOf('window.__EARLY_BOOT__=1');
+    assert.ok(
+      hubIdx !== -1 && earlyIdx !== -1 && hubIdx < earlyIdx,
+      'SESSION_HUB script must execute before any <head> script',
+    );
     assert.ok(html.includes('"basePath":"/i/morph-a"'));
     assert.ok(html.includes('"wsPath":"/i/morph-a/ws"'));
     assert.ok(html.includes('"sessionWsPath":"/ws/session"'));
