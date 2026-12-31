@@ -158,6 +158,7 @@ export function parseArgs(argv) {
             'ui',
             'propose-layouts',
             'allow-silent',
+            'strict',
           ].includes(key)
         ) {
           setFlag(key, next);
@@ -175,14 +176,20 @@ export function parseArgs(argv) {
   return { positionals, flags };
 }
 
-export async function loadDeviceModule(filePath) {
+let reloadImportSeq = 0;
+
+export async function loadDeviceModule(filePath, options = {}) {
   const abs = resolve(filePath);
   if (!existsSync(abs)) throw new Error(`File not found: ${abs}`);
   if (abs.endsWith('.json')) {
     return { abs, device: null, project: JSON.parse(await readFile(abs, 'utf8')) };
   }
   ensureManifoldSelfResolve();
-  const mod = await import(pathToFileURL(abs).href);
+  const baseHref = pathToFileURL(abs).href;
+  const specifier = options.cacheBust
+    ? `${baseHref}?manifold_reload=${Date.now()}-${++reloadImportSeq}`
+    : baseHref;
+  const mod = await import(specifier);
   const candidates = [mod.default, ...Object.values(mod)];
   for (const val of candidates) {
     if (isDevice(val)) return { abs, device: val, project: null };

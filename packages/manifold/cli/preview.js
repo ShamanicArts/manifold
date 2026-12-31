@@ -1,12 +1,60 @@
 // `manifold preview`: local audition server with a generated device page.
 import { createServer } from 'node:http';
-import { existsSync } from 'node:fs';
+import { existsSync, watch } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import * as nodeModule from 'node:module';
-import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { isDevice, lowerDevice } from '../device.js';
 import { MIME, PKG_DIR } from './shared.js';
 import { loadDeviceModule } from './args.js';
 import { createPreviewNetworkBridge } from './preview-bridge.js';
+
+/**
+ * YUP-style resilient hot-reload state machine: validates a reloaded device
+ * before committing it so syntax or lowering errors keep the last working
+ * UI/audio state alive while emitting structured error diagnostics.
+ * Generation-guarded so overlapping reloads never commit out of order.
+ */
+export function createResilientReloadController({ initial = null, load, onReload, onError } = {}) {
+  let lastGood = initial;
+  let lastError = null;
+  let revision = initial ? 1 : 0;
+  let activeTicket = 0;
+
+  return {
+    getLastGood: () => lastGood,
+    getLastError: () => lastError,
+    getRevision: () => revision,
+    async reload() {
+      const ticket = ++activeTicket;
+      try {
+        const next = await load();
+        if (ticket !== activeTicket) {
+          return { ok: true, stale: true, revision, value: lastGood, error: lastError };
+        }
+        if (!next) throw new Error('Reloaded module did not export a valid Device');
+        lastGood = next;
+        lastError = null;
+        revision += 1;
+        onReload?.({ revision, value: next });
+        return { ok: true, revision, value: next, error: null };
+      } catch (err) {
+        if (ticket !== activeTicket) {
+          return { ok: false, stale: true, revision, value: lastGood, error: lastError };
+        }
+        const diagnostic = {
+          code: err?.code ?? err?.name ?? 'reload-error',
+          message: err?.message ?? String(err),
+          details: err?.details ?? null,
+          revision,
+        };
+        lastError = diagnostic;
+        onError?.(diagnostic);
+        return { ok: false, revision, value: lastGood, error: diagnostic };
+      }
+    },
+  };
+}
 
 function escapeHtml(text) {
   return String(text ?? '')
@@ -111,6 +159,21 @@ function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
   .mf-net-info a:hover { text-decoration: underline; }
   .mf-net-err { color: var(--mf-err, #f87171); font-size: 11px; }
   .mf-net-muted { color: var(--mf-text-muted, #8ea0b8); font-size: 11px; }
+  .mf-hot-err {
+    margin: 10px 16px 0;
+    padding: 10px 12px;
+    border-radius: 4px;
+    background: rgba(127, 29, 29, 0.92);
+    border: 1px solid var(--mf-err, #f87171);
+    color: #fee2e2;
+    font: 12px/1.4 ui-monospace, monospace;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .mf-hot-err[hidden] { display: none; }
+  .mf-hot-err-msg { white-space: pre-wrap; word-break: break-word; }
 </style>`;
   const uiHead = hasUiWeb
     ? `<link rel="stylesheet" href="/__manifold/ui/manifold-ui.css">
@@ -178,6 +241,10 @@ ${uiHead}
     </div>
     ${hasUiWeb ? '<div id="themeSlot" style="width: 172px;"></div><div id="toggleSlot" style="width: 112px;"></div>' : '<button class="fallback-btn" id="toggle">Start audio</button>'}
   </header>
+  <div class="mf-hot-err" id="hotErrBanner" role="alert" hidden>
+    <div><strong>Hot-reload error (keeping last working UI/audio alive):</strong> <span class="mf-hot-err-msg" id="hotErrMsg"></span></div>
+    <button type="button" class="mf-btn" id="hotErrDismiss">Dismiss</button>
+  </div>
   <main class="mf-main">
     ${hasUiWeb && hasAudioIn ? '<div id="auditionHost"></div>' : ''}
     <section class="mf-card">
@@ -190,7 +257,7 @@ ${uiHead}
 import mod from ${JSON.stringify(moduleRelUrl)};
 import { startEffect, startInstrument } from '@shamanicarts/manifold/browser';
 ${hasUiWeb ? "import { applyTheme, mountAuditionBar, mountButton, mountDeviceView, mountThemeSwitcher } from '@shamanicarts/manifold/ui';" : ''}
-const device = mod;
+let device = mod;
 const specs = ${JSON.stringify(controls)};
 const hasAudioIn = ${JSON.stringify(hasAudioIn)};
 const hasMidiIn = ${JSON.stringify(hasMidiIn)};
@@ -577,6 +644,50 @@ for (const el of [netOsc, netOscQuery, netRemoteUi, netLan]) {
 netOscPort.addEventListener('change', () => {
   if (netOsc.checked) void applyNetConfig(readPopoverConfig());
 });
+const hotErrBanner = document.getElementById('hotErrBanner');
+const hotErrMsg = document.getElementById('hotErrMsg');
+document.getElementById('hotErrDismiss')?.addEventListener('click', () => {
+  if (hotErrBanner) hotErrBanner.hidden = true;
+});
+if (typeof EventSource === 'function') {
+  const es = new EventSource('/__manifold/reload-events');
+  es.onmessage = async (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.kind === 'reload-error') {
+        if (hotErrMsg) hotErrMsg.textContent = msg.message || 'Reload failed';
+        if (hotErrBanner) hotErrBanner.hidden = false;
+      } else if (msg.kind === 'reload-ok') {
+        if (hotErrBanner) hotErrBanner.hidden = true;
+        if (player && typeof player.replaceDevice === 'function' && hasUiWeb) {
+          try {
+            const fresh = await import(${JSON.stringify(moduleRelUrl)} + '?t=' + Date.now());
+            const nextDevice = fresh?.default;
+            if (nextDevice) {
+              const prevValues = { ...(player.values ?? {}) };
+              await player.replaceDevice(nextDevice);
+              device = nextDevice;
+              view?.dispose?.();
+              controlsEl.replaceChildren();
+              view = mountDeviceView(controlsEl, device, player);
+              for (const [k, v] of Object.entries(prevValues)) {
+                if (nextDevice.controls && Object.hasOwn(nextDevice.controls, k)) {
+                  player.setControl(k, v).catch(() => {});
+                }
+              }
+              return;
+            }
+          } catch (swapErr) {
+            if (hotErrMsg) hotErrMsg.textContent = swapErr?.message || String(swapErr);
+            if (hotErrBanner) hotErrBanner.hidden = false;
+            return;
+          }
+        }
+        window.location.reload();
+      }
+    } catch {}
+  };
+}
 </script>
 </body>
 </html>`;
@@ -626,6 +737,77 @@ export async function cmdPreview(positionals, flags) {
   const uiDir = resolve(PKG_DIR, 'ui');
   const requestedPort = Number(flags.port ?? 0);
   const isolated = Boolean(flags.isolated);
+  const sseClients = new Set();
+  const broadcastReload = (payload) => {
+    const line = `data: ${JSON.stringify(payload)}\n\n`;
+    for (const client of [...sseClients]) {
+      try {
+        client.write(line);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  };
+  const reloadController = !info.isDirectory()
+    ? createResilientReloadController({
+        initial: { html: generatedHtml, name: previewDeviceName, controls: previewControls },
+        load: async () => {
+          const { device, foreignDevice } = await loadDeviceModule(target, { cacheBust: true });
+          const nextDevice = device ?? foreignDevice;
+          if (!nextDevice) throw new Error('Module did not export a Device');
+          // Validate graph lowering before committing the reload revision.
+          if (isDevice(nextDevice)) lowerDevice(nextDevice);
+          else if (typeof nextDevice.toProjectJson === 'function') {
+            JSON.parse(nextDevice.toProjectJson());
+          }
+          const nextName = nextDevice.name ?? 'Manifold Preview';
+          const nextControls = Object.entries(nextDevice.controls ?? {}).map(([key, c]) => ({
+            key,
+            path: `/${key}`,
+            label: c.label ?? key,
+            min: c.min,
+            max: c.max,
+            default: c.default,
+            unit: c.unit ?? '',
+            group: c.group ?? 'Controls',
+            discrete: Boolean(c.discrete),
+            choices: Array.isArray(c.choices) ? c.choices : undefined,
+          }));
+          const rel = '/' + relative(rootDir, target).replaceAll('\\', '/');
+          const nextHtml = previewHtmlForDevice(rel, nextDevice, existsSync(uiDir));
+          return { html: nextHtml, name: nextName, controls: nextControls };
+        },
+        onReload: ({ revision, value }) => {
+          generatedHtml = value.html;
+          previewDeviceName = value.name;
+          previewControls = value.controls;
+          broadcastReload({ kind: 'reload-ok', revision });
+        },
+        onError: (diagnostic) => {
+          console.error(`[preview] hot-reload error (last good kept): ${diagnostic.message}`);
+          broadcastReload({ kind: 'reload-error', ...diagnostic });
+        },
+      })
+    : null;
+
+  let watcher = null;
+  let reloadTimer = null;
+  if (reloadController) {
+    const targetName = basename(target);
+    try {
+      // Watch containing directory so atomic editor save-and-rename does not break watching.
+      watcher = watch(rootDir, (_eventType, filename) => {
+        if (filename && filename !== targetName) return;
+        if (reloadTimer) clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(() => {
+          reloadTimer = null;
+          void reloadController.reload();
+        }, 120);
+      });
+    } catch {
+      watcher = null;
+    }
+  }
 
   const isInsideDir = (candidate, dir) =>
     candidate === dir || candidate.startsWith(dir.endsWith(sep) ? dir : dir + sep);
@@ -654,6 +836,21 @@ export async function cmdPreview(positionals, flags) {
       if (isolated) {
         headers['Cross-Origin-Opener-Policy'] = 'same-origin';
         headers['Cross-Origin-Embedder-Policy'] = 'require-corp';
+      }
+      if (urlPath === '/__manifold/reload-events') {
+        res.writeHead(200, {
+          ...headers,
+          'Content-Type': 'text/event-stream',
+          Connection: 'keep-alive',
+        });
+        res.write(': connected\n\n');
+        const currentErr = reloadController?.getLastError?.();
+        if (currentErr) {
+          res.write(`data: ${JSON.stringify({ kind: 'reload-error', ...currentErr })}\n\n`);
+        }
+        sseClients.add(res);
+        req.on('close', () => sseClients.delete(res));
+        return;
       }
       if (generatedHtml && (urlPath === '/' || urlPath === '/index.html')) {
         res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8' });
@@ -752,6 +949,16 @@ export async function cmdPreview(positionals, flags) {
     const shutdown = () => {
       process.off('SIGINT', shutdown);
       process.off('SIGTERM', shutdown);
+      if (reloadTimer) clearTimeout(reloadTimer);
+      try {
+        watcher?.close?.();
+      } catch {}
+      for (const client of sseClients) {
+        try {
+          client.end();
+        } catch {}
+      }
+      sseClients.clear();
       networkBridge.close();
       server.close(() => resolveStop());
     };

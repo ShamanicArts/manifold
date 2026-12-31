@@ -1,7 +1,23 @@
 import { createTonewheelEngine, prepareTonewheelMap } from '../index.js';
 import type { TonewheelEngineOptions } from '../engines.js';
 import { createGraphWorkspace } from '../graph-workspace.js';
+import { createMockPluginHost } from '../test-host.js';
+import { mountDeviceView } from '../ui/project-view.js';
+import { mountCustomView } from '../ui/custom-view.js';
+import type { WebView } from '../presentation.js';
 import { BrowserGraphHost, createKitSession } from '../browser.js';
+
+// Consumer check: createMockPluginHost satisfies both mountDeviceView and mountCustomView.
+{
+  const mockDev = createEffect({ id: 'type-check-fx', name: 'Type Check FX' });
+  const mockHost = createMockPluginHost(mockDev);
+  const el = null as unknown as HTMLElement;
+  const viewDef = null as unknown as WebView;
+  void (() => {
+    mountDeviceView(el, mockDev, mockHost);
+    void mountCustomView(el, viewDef, mockHost);
+  });
+}
 import type { EventAdmission, GraphEvent, MidiTrace } from '../browser.js';
 import { defineNetwork, HostServices } from '@shamanicarts/manifold/host-services';
 import * as manifold from '../graph.js';

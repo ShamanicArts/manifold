@@ -8,6 +8,7 @@ import { cmdGuide } from './cli/guide.js';
 import { cmdHub } from './cli/hub.js';
 import { cmdInit } from './cli/init.js';
 import { cmdInspect, cmdRender } from './cli/inspect-render.js';
+import { cmdLint } from './cli/lint.js';
 import { cmdMcp } from './cli/mcp.js';
 import { cmdExport, cmdPackage } from './cli/package-export.js';
 import { cmdPreview } from './cli/preview.js';
@@ -25,6 +26,7 @@ Usage:
   manifold packs    [core | <pack-id>] [--json]
   manifold inspect  <device.js|.ts|index.html|dir> [--ui] [--ui-svg <out.svg>] [--propose-layouts]
                     [--viewport 1280x800] [--confined] [--json]
+  manifold lint     <device.js|.ts> [--strict] [--confined] [--json]
   manifold render   <device.js|.ts> [--confined] [--input chord|saw|sine|noise|impulse|silence|<in.wav>]
                     [--seconds 1.5] [--rate 48000] [--note 60,64,67 | --score cues.json] [--preset <name>]
                     [--set key=val,...] [--compare key=a:b] [--analyze pitches]
@@ -68,6 +70,8 @@ async function main() {
       return await cmdPacks(positionals, flags);
     case 'inspect':
       return await cmdInspect(positionals, flags);
+    case 'lint':
+      return await cmdLint(positionals, flags);
     case 'render':
       return await cmdRender(positionals, flags);
     case 'verify':

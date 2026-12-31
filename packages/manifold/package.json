@@ -52,6 +52,10 @@
       "types": "./headless.d.ts",
       "default": "./headless.js"
     },
+    "./test-host": {
+      "types": "./test-host.d.ts",
+      "default": "./test-host.js"
+    },
     "./host-services": {
       "types": "./host-services.d.ts",
       "default": "./host-services.js"
@@ -474,6 +478,8 @@
     "ui-perception.d.ts",
     "source-lint.js",
     "source-lint.d.ts",
+    "test-host.js",
+    "test-host.d.ts",
     "ui-propose.js",
     "ui-propose.d.ts",
     "ui"
