@@ -181,7 +181,7 @@ export function parseSmartUnitValue(raw, { unit = '', min = -Infinity, max = Inf
     value *= 1000;
   } else if (
     suffix === '%' &&
-    normUnit === '%' &&
+    (normUnit === '%' || normUnit === '') &&
     Number.isFinite(max) &&
     max <= 1.01 &&
     min >= 0

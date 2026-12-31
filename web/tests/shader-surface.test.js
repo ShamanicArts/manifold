@@ -593,3 +593,26 @@ test('WebGPU compiles WGSL, submits render pass, preserves pipeline on bad setWg
     surf.destroy();
   });
 });
+
+test('mountShaderSurface with explicit gpu:"auto" follows plugin-wide setGpuMode toggles', async () => {
+  const mock = createMockDom({ webgl2: true, webgpu: false });
+  await withMockGlobals(mock, async () => {
+    const surf = mountShaderSurface(mock.container, {
+      gpu: 'auto',
+      autoStart: false,
+    });
+    assert.equal(surf.getBackend(), 'webgl2');
+    setGpuMode('off');
+    assert.equal(surf.getBackend(), '2d');
+    setGpuMode('on');
+    assert.equal(surf.getBackend(), 'webgl2');
+    // Setting surface back to 'auto' after a local 'off' override re-subscribes to global mode.
+    surf.setGpuMode('off');
+    assert.equal(surf.getBackend(), '2d');
+    surf.setGpuMode('auto');
+    assert.equal(surf.getBackend(), 'webgl2');
+    setGpuMode('off');
+    assert.equal(surf.getBackend(), '2d');
+    surf.destroy();
+  });
+});

@@ -281,10 +281,15 @@ export async function verifyDevice(deviceOrProject, options = {}) {
     (sum, b) => sum + (b.channels ?? 0),
     0,
   );
-  const isEffect =
-    !isInstrument &&
-    (graph.nodes.some((n) => n.type === 'input.raw' || n.type === 'audio-input') ||
-      inputBusChannels > 0);
+  const inputNodeIds = new Set(
+    graph.nodes.filter((n) => n.type === 'input.raw' || n.type === 'audio-input').map((n) => n.id),
+  );
+  const hasConnectedAudioInput = (graph.connections ?? []).some((c) => {
+    const src =
+      typeof c.from === 'number' ? c.from : (c.from?.nodeId ?? c.fromNode ?? c.srcNode ?? c.source);
+    return inputNodeIds.has(src);
+  });
+  const isEffect = !isInstrument && (hasConnectedAudioInput || inputBusChannels > 0);
   const controls = extractControls(project);
   const presets = (project.presets ?? []).slice(0, maxPresets);
   checks.push({

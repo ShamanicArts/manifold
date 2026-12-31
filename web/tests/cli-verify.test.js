@@ -160,3 +160,21 @@ test('verifyDevice does not falsely flag a healthy 1200ms feedback-free delay as
     false,
   );
 });
+
+test('verifyDevice classifies zero-input free-running generators as generator rather than effect', async () => {
+  const { createDevice, audio, oscillator } = await import('../../packages/manifold/index.js');
+  const drone = createDevice({ id: 'drone-gen', name: 'Drone Gen' });
+  drone.output('audio', audio.stereo);
+  const osc = drone.add('osc', oscillator, { frequency: 220, level: 0.25 });
+  drone.control('freq', osc.parameters.frequency, {
+    default: 220,
+    min: 80,
+    max: 880,
+    label: 'Freq',
+  });
+  drone.chain(osc, drone.outputs.audio);
+
+  const report = await verifyDevice(drone, { trials: 1, seconds: 1.0 });
+  assert.equal(report.kind, 'generator');
+  assert.equal(report.ok, true, JSON.stringify(report.diagnostics));
+});

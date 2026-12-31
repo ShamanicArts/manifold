@@ -73,7 +73,11 @@ function createStubDom() {
       this.tabIndex = -1;
     }
     set className(v) {
-      this.classList._set = new Set(String(v ?? '').split(/\s+/).filter(Boolean));
+      this.classList._set = new Set(
+        String(v ?? '')
+          .split(/\s+/)
+          .filter(Boolean),
+      );
     }
     get className() {
       return [...this.classList._set].join(' ');
@@ -275,7 +279,10 @@ test('mountCompactSlider fixes inverted log Shift+wheel, supports Ctrl+wheel {pa
     const r2 = el.dispatch('wheel', { deltaY: -100, ctrlKey: true });
     assert.equal(r2.prevented, true);
     const ctrlDelta = slider.getValue() - 1000;
-    assert.ok(ctrlDelta > 0 && ctrlDelta < normalDelta * 0.2, `expected Ctrl fine delta, got ${ctrlDelta}`);
+    assert.ok(
+      ctrlDelta > 0 && ctrlDelta < normalDelta * 0.2,
+      `expected Ctrl fine delta, got ${ctrlDelta}`,
+    );
 
     // Shift+wheel must ALSO be ~10x finer on log sliders (previously inverted to 10x coarser!).
     slider.setValue(1000);
@@ -326,7 +333,10 @@ test('mountKnob and mountFader support Ctrl/Cmd+wheel {passive:false} and deboun
     assert.deepEqual(faderEl.listenerOptions.get(faderWheel[0]), { passive: false });
     const res = faderEl.dispatch('wheel', { deltaY: -100, ctrlKey: true });
     assert.equal(res.prevented, true);
-    assert.ok(Math.abs(fader.getValue() - -5.9) < 1e-6, `expected -5.9 dB, got ${fader.getValue()}`);
+    assert.ok(
+      Math.abs(fader.getValue() - -5.9) < 1e-6,
+      `expected -5.9 dB, got ${fader.getValue()}`,
+    );
     fader.destroy();
   });
 });
@@ -444,8 +454,26 @@ test('pluginRuntime receiveParameterDeltas dispatches event-driven onControl upd
     nodes: [],
     connections: [],
     controls: [
-      { id: 1, nodeId: 10, parameterId: 1, name: 'cutoff', min: 20, max: 20020, normalized: 0.049, discrete: false },
-      { id: 2, nodeId: 10, parameterId: 2, name: 'mode', min: 0, max: 3, normalized: 0, discrete: true },
+      {
+        id: 1,
+        nodeId: 10,
+        parameterId: 1,
+        name: 'cutoff',
+        min: 20,
+        max: 20020,
+        normalized: 0.049,
+        discrete: false,
+      },
+      {
+        id: 2,
+        nodeId: 10,
+        parameterId: 2,
+        name: 'mode',
+        min: 0,
+        max: 3,
+        normalized: 0,
+        discrete: true,
+      },
     ],
   });
   const events = [];
@@ -483,7 +511,16 @@ test('pluginRuntime exposes isGestureActive/hasActiveGestures and mountToggle ig
     nodes: [],
     connections: [],
     controls: [
-      { id: 1, nodeId: 10, parameterId: 1, name: 'cutoff', min: 20, max: 20020, normalized: 0.5, discrete: false },
+      {
+        id: 1,
+        nodeId: 10,
+        parameterId: 1,
+        name: 'cutoff',
+        min: 20,
+        max: 20020,
+        normalized: 0.5,
+        discrete: false,
+      },
     ],
   });
 
@@ -522,7 +559,12 @@ test('pluginRuntime persists and merges non-audio editorState across reopen snap
     },
     (msg) => sent.push(msg),
   );
-  rt.receive({ nodes: [], connections: [], controls: [], editorState: { activeTab: 'fx', zoom: 1.25 } });
+  rt.receive({
+    nodes: [],
+    connections: [],
+    controls: [],
+    editorState: { activeTab: 'fx', zoom: 1.25 },
+  });
   assert.deepEqual(rt.getEditorState(), { activeTab: 'fx', zoom: 1.25 });
 
   const merged = rt.setEditorState({ drawerOpen: true, zoom: null });
@@ -537,4 +579,10 @@ test('pluginRuntime persists and merges non-audio editorState across reopen snap
   assert.deepEqual(replaced, { activeTab: 'mod' });
   assert.throws(() => rt.setEditorState({ blob: 'x'.repeat(70000) }), /64 KiB/);
   rt.dispose();
+});
+
+test('parseSmartUnitValue converts percentage shorthand for unitless [0..1] controls', () => {
+  assert.equal(parseSmartUnitValue('50%', { min: 0, max: 1 }), 0.5);
+  assert.equal(parseSmartUnitValue('25%', { unit: '', min: 0, max: 1 }), 0.25);
+  assert.equal(parseSmartUnitValue('50%', { unit: '%', min: 0, max: 100 }), 50);
 });

@@ -361,7 +361,12 @@ export function mountShaderSurface(element, spec = {}) {
   const doc = element.ownerDocument ?? globalThis.document;
   const win = doc?.defaultView ?? globalThis.window ?? globalThis;
   const requestedBackend = spec.backend ?? 'auto';
-  let localGpuOverride = spec.gpu !== undefined ? normalizeGpuMode(spec.gpu) : null;
+  const normalizeSurfaceOverride = (mode) => {
+    if (mode === null || mode === undefined) return null;
+    const norm = normalizeGpuMode(mode);
+    return norm === 'auto' ? null : norm;
+  };
+  let localGpuOverride = normalizeSurfaceOverride(spec.gpu);
   let maxFps = Math.max(1, Math.min(120, Number(spec.maxFps ?? 60) || 60));
   const pauseWhenHidden = spec.pauseWhenHidden !== false;
   const dprSetting = spec.dpr ?? 'auto';
@@ -589,6 +594,7 @@ export function mountShaderSurface(element, spec = {}) {
       if (disposed || myCanvasEpoch !== canvasEpoch) return;
       contextLost = false;
       initBackend();
+      renderNow();
     };
     nextCanvas.addEventListener?.('webglcontextlost', onLost, false);
     nextCanvas.addEventListener?.('webglcontextrestored', onRestored, false);
@@ -929,7 +935,7 @@ export function mountShaderSurface(element, spec = {}) {
       getBackend: () => activeBackend,
       getGpuMode: () => effectiveGpuMode(),
       setGpuMode(mode) {
-        localGpuOverride = mode === null || mode === undefined ? null : normalizeGpuMode(mode);
+        localGpuOverride = normalizeSurfaceOverride(mode);
         initBackend();
         renderNow();
         return activeBackend;
