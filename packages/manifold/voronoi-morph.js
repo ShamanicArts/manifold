@@ -524,3 +524,11 @@ export function createVoronoiField(initialSites = []) {
 
   return field;
 }
+
+export {
+  MAX_MOOD_IMPULSES,
+  MAX_ORBIT_WAYPOINTS,
+  MORPH_ORBIT_KIND,
+  MORPH_PHYSICS_MODE,
+  createMorphPhysics,
+} from './morph-physics.js';

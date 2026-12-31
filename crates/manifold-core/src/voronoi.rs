@@ -7,6 +7,11 @@
 
 use manifold_node::QualityTier;
 
+pub use crate::morph_physics::{
+    MAX_MOOD_IMPULSES, MAX_ORBIT_WAYPOINTS, MorphOrbitConfig, MorphOrbitKind, MorphPhysics,
+    MorphPhysicsConfig, MorphPhysicsMode, MorphPhysicsStep,
+};
+
 /// Maximum number of sites supported in a 2D Voronoi morph field.
 pub const MAX_VORONOI_SITES: usize = 16;
 /// Padded domain lower bound so boundary sites in `[0, 1]^2` have symmetric cells.

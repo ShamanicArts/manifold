@@ -107,3 +107,22 @@ export function solveVoronoiWeights(
 
 /** Create a stateful precomputed 2D Voronoi field supporting live site edits. */
 export function createVoronoiField(initialSites?: readonly VoronoiSite[]): VoronoiField;
+
+export {
+  MAX_MOOD_IMPULSES,
+  MAX_ORBIT_WAYPOINTS,
+  MORPH_ORBIT_KIND,
+  MORPH_PHYSICS_MODE,
+  createMorphPhysics,
+} from './morph-physics.js';
+export type {
+  MoodImpulseSpec,
+  MorphOrbitKindName,
+  MorphOrbitOptions,
+  MorphPhysicsEngine,
+  MorphPhysicsModeName,
+  MorphPhysicsOptions,
+  MorphPhysicsState,
+  MorphPhysicsStepResult,
+  MorphPhysicsTransport,
+} from './morph-physics.js';
