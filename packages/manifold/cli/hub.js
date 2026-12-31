@@ -14,6 +14,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { connect as netConnect } from 'node:net';
 import { hostname } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startMdnsResponder } from './mdns.js';
 import { resolveOscQueryRequest } from './preview-osc.js';
 import {
@@ -28,6 +29,7 @@ import { listSessionInstances, resolveSessionRegistryPath } from './session-regi
 const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const DEFAULT_HUB_PORT = 4780;
 const MAX_SESSION_CLIENTS = 64;
+const MANIFOLD_PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const MIME_BY_EXT = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -363,10 +365,10 @@ function tunnelWsToInstance(req, clientSocket, head, instance, rawQuery) {
   });
 }
 
-async function serveDeckFile(res, deckDir, relPath) {
+async function serveDeckFile(res, deckDir, relPath, { spaFallback = true } = {}) {
   const root = resolve(deckDir);
   const cleanRel = normalize(relPath.replace(/^\/+/, '')).replace(/^(\.\.(\/|\\|$))+/, '');
-  let target = resolve(root, cleanRel || 'index.html');
+  let target = resolve(root, cleanRel || (spaFallback ? 'index.html' : ''));
   if (target !== root && !target.startsWith(root + sep)) {
     sendJson(res, 403, { ok: false, error: 'Forbidden' });
     return;
@@ -376,7 +378,7 @@ async function serveDeckFile(res, deckDir, relPath) {
   }
   if (!existsSync(target)) {
     // SPA fallback to index.html for client-side routes without file extensions.
-    if (!extname(target) && existsSync(join(root, 'index.html'))) {
+    if (spaFallback && !extname(target) && existsSync(join(root, 'index.html'))) {
       target = join(root, 'index.html');
     } else {
       sendJson(res, 404, { ok: false, error: 'Not found' });
@@ -509,6 +511,24 @@ export async function startSessionHub({
           urls: getReachableUrls(),
           instances: currentInstances,
         });
+        return;
+      }
+
+      // Serve canonical `@shamanicarts/manifold` runtime/UI assets at `/__manifold/*`
+      // for `--deck-dir` apps and proxied browser plugins (path-jailed to package root).
+      if (pathname.startsWith('/__manifold/')) {
+        let rawSub;
+        try {
+          rawSub = decodeURIComponent(pathname.slice('/__manifold/'.length));
+        } catch {
+          sendJson(res, 400, { ok: false, error: 'Bad path encoding' });
+          return;
+        }
+        if (rawSub.includes('..') || rawSub.includes('\0')) {
+          sendJson(res, 403, { ok: false, error: 'Forbidden' });
+          return;
+        }
+        await serveDeckFile(res, MANIFOLD_PKG_ROOT, rawSub, { spaFallback: false });
         return;
       }
 

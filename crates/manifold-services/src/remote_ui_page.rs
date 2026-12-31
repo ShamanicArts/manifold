@@ -942,7 +942,11 @@ header.topbar {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const host = location.hostname || "127.0.0.1";
     const tokenQuery = AUTH_TOKEN ? `?token=${encodeURIComponent(AUTH_TOKEN)}` : "";
-    const ws = new WebSocket(`${proto}//${host}:${WS_PORT}/${tokenQuery}`);
+    const hubWs = window.__MANIFOLD_SESSION_HUB__ && window.__MANIFOLD_SESSION_HUB__.wsPath;
+    const wsUrl = hubWs
+      ? `${proto}//${location.host}${hubWs}${tokenQuery}`
+      : `${proto}//${host}:${WS_PORT}/${tokenQuery}`;
+    const ws = new WebSocket(wsUrl);
     state.ws = ws;
     ws.addEventListener("open", () => {
       state.reconnectMs = 400;
@@ -1095,8 +1099,12 @@ const FULL_UI_BRIDGE_TEMPLATE: &str = r##"<script>
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const host = location.hostname || "127.0.0.1";
     const tokenQuery = AUTH_TOKEN ? `?token=${encodeURIComponent(AUTH_TOKEN)}&mode=full` : "?mode=full";
+    const hubWs = window.__MANIFOLD_SESSION_HUB__ && window.__MANIFOLD_SESSION_HUB__.wsPath;
+    const wsUrl = hubWs
+      ? `${proto}//${location.host}${hubWs}${tokenQuery}`
+      : `${proto}//${host}:${WS_PORT}/${tokenQuery}`;
     setStatus("wait", "Connecting…");
-    ws = new WebSocket(`${proto}//${host}:${WS_PORT}/${tokenQuery}`);
+    ws = new WebSocket(wsUrl);
     ws.addEventListener("open", () => {
       reconnectMs = 400;
       setStatus("live", "Live");

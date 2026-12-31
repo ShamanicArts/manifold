@@ -256,8 +256,13 @@ function renderFullUiRemoteBridgeScript(compactUrl = '/__manifold/remote?mode=co
   return `<script>
 (() => {
   const COMPACT_URL = ${safeCompact};
+  const HUB_WS = window.__MANIFOLD_SESSION_HUB__ && window.__MANIFOLD_SESSION_HUB__.wsPath;
+  const RESOLVED_WS_PATH =
+    typeof HUB_WS === 'string' && HUB_WS
+      ? HUB_WS + (HUB_WS.includes('?') ? '&role=remote' : '?role=remote')
+      : '/__manifold/ws?role=remote';
   window.__MANIFOLD_REMOTE_CLIENT__ = {
-    wsPath: '/__manifold/ws?role=remote',
+    wsPath: RESOLVED_WS_PATH,
     compactUrl: COMPACT_URL,
     mode: 'full',
   };
@@ -762,7 +767,12 @@ function renderRemoteTouchHtml(deviceName) {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     connPill.className = 'pill';
     connText.textContent = 'Connecting…';
-    ws = new WebSocket(proto + '//' + location.host + '/__manifold/ws?role=remote');
+    const hubWs = window.__MANIFOLD_SESSION_HUB__ && window.__MANIFOLD_SESSION_HUB__.wsPath;
+    const wsPath =
+      typeof hubWs === 'string' && hubWs
+        ? hubWs + (hubWs.includes('?') ? '&role=remote' : '?role=remote')
+        : '/__manifold/ws?role=remote';
+    ws = new WebSocket(proto + '//' + location.host + wsPath);
     ws.onopen = () => {
       reconnectMs = 400;
       syncConnPill();

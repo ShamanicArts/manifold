@@ -2449,7 +2449,16 @@ export class BrowserDeviceHost {
       const loc = globalThis.location;
       if (!loc || !loc.host) return;
       const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsPath = typeof cfg.wsPath === 'string' ? cfg.wsPath : '/__manifold/ws?role=remote';
+      const hubWs = globalThis.__MANIFOLD_SESSION_HUB__?.wsPath;
+      let wsPath;
+      if (typeof hubWs === 'string' && hubWs.trim()) {
+        const cleanHub = hubWs.trim();
+        wsPath = /(?:^|[?&])role=/.test(cleanHub)
+          ? cleanHub
+          : `${cleanHub}${cleanHub.includes('?') ? '&' : '?'}role=remote`;
+      } else {
+        wsPath = typeof cfg.wsPath === 'string' ? cfg.wsPath : '/__manifold/ws?role=remote';
+      }
       wsUrl = `${proto}//${loc.host}${wsPath}`;
     }
     this.#networkBridgeActive = true;

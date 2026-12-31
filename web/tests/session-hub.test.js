@@ -263,6 +263,19 @@ test('Stage 1 Session Hub multiplexes /api/instances, /ws/session, /i/<id>/ HTML
     const deckPathRes = await fetch(`${base}/deck`);
     assert.ok((await deckPathRes.text()).includes('DECK_UI_OK'));
 
+    // 6b. /__manifold/* serves canonical package assets path-jailed to packages/manifold
+    const pkgJsRes = await fetch(`${base}/__manifold/remote-utils.js`);
+    assert.equal(pkgJsRes.status, 200);
+    assert.match(pkgJsRes.headers.get('content-type') || '', /javascript/);
+    assert.ok((await pkgJsRes.text()).includes('encodeQrMatrix'));
+
+    const pkgCssRes = await fetch(`${base}/__manifold/ui/manifold-ui.css`);
+    assert.equal(pkgCssRes.status, 200);
+    assert.match(pkgCssRes.headers.get('content-type') || '', /text\/css/);
+
+    const escapeRes = await fetch(`${base}/__manifold/..%2f..%2fpackage.json`);
+    assert.ok(escapeRes.status === 403 || escapeRes.status === 404);
+
     // 7. Deregistering instB updates registry and WS /ws/session
     deregisterSessionInstance('morph-b', registryPath);
     const leaveMsg = await sessionWs.nextMessage();
