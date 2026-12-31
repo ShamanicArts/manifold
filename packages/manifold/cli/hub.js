@@ -96,6 +96,18 @@ export function decorateSessionInstances(rawInstances, prevSlugById = new Map())
   return { instances: decorated, slugById: nextSlugById };
 }
 
+function injectSessionHubScriptFirst(html, script) {
+  const headOpen = /<head\b[^>]*>/i;
+  if (headOpen.test(html)) {
+    return html.replace(headOpen, (m) => `${m}${script}`);
+  }
+  const htmlOpen = /<html\b[^>]*>/i;
+  if (htmlOpen.test(html)) {
+    return html.replace(htmlOpen, (m) => `${m}${script}`);
+  }
+  return injectHtmlBridge(html, script);
+}
+
 function renderSessionHubScript(instanceId) {
   const encodedId = encodeURIComponent(instanceId);
   const payload = {
@@ -273,7 +285,10 @@ function proxyHttpToInstance(req, res, instance, restPath, rawQuery) {
       upstreamRes.on('data', (chunk) => chunks.push(chunk));
       upstreamRes.on('end', () => {
         const rawHtml = Buffer.concat(chunks).toString('utf8');
-        const injected = injectHtmlBridge(rawHtml, renderSessionHubScript(instance.instanceId));
+        const injected = injectSessionHubScriptFirst(
+          rawHtml,
+          renderSessionHubScript(instance.instanceId),
+        );
         const body = Buffer.from(injected, 'utf8');
         delete outHeaders['content-length'];
         delete outHeaders['transfer-encoding'];
