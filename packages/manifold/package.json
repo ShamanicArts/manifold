@@ -140,6 +140,10 @@
       "types": "./voronoi-morph.d.ts",
       "default": "./voronoi-morph.js"
     },
+    "./pattern": {
+      "types": "./pattern.d.ts",
+      "default": "./pattern.js"
+    },
     "./ydsp": {
       "types": "./ydsp.d.ts",
       "default": "./ydsp.js"
@@ -351,6 +355,11 @@
     "patch-morph.d.ts",
     "voronoi-morph.js",
     "voronoi-morph.d.ts",
+    "morph-physics.js",
+    "morph-physics.d.ts",
+    "pattern.js",
+    "pattern.d.ts",
+    "pattern-parser.js",
     "ydsp.js",
     "ydsp.d.ts",
     "wasm-module-imports.js",

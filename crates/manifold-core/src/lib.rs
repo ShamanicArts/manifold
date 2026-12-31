@@ -48,6 +48,7 @@ pub mod midi_switch;
 pub mod midi_transpose;
 pub mod midi_velocity_mapper;
 pub mod morph;
+pub mod morph_physics;
 pub mod noise;
 pub mod oscillator;
 pub use manifold_node::oversample;
