@@ -29,3 +29,24 @@ plans for that stream can inherit the running graph.
 - Retired graphs are destroyed on the next compilation or at teardown.
   Dispose of plans and handles off the audio thread. Backend processing,
   metadata access, reset and state transfer must all be real-time safe.
+
+## Standalone WebAssembly pack (`manifold-ydsp.wasm`)
+
+`./scripts/build-ydsp-wasm.sh` compiles `wasm/manifold_ydsp_wasm.cpp` against
+`kunitoki/yup` using `wasi-sdk` (`-msimd128`, `-fwasm-exceptions`) into an
+opt-in `manifold-node-v1` Wasm pack that executes compiled `.ydsp` kernels via
+direct Wasm `call_indirect` into `__indirect_function_table` with zero JS calls
+on the audio thread and zero Emscripten runtime glue.
+
+## Attribution & Licensing
+
+- The `manifold-ydsp` adapter itself is licensed under the MIT License
+  ([`../../LICENSE`](../../LICENSE)).
+- No YUP source is vendored in this repository; native (`--features native-jit`)
+  and Wasm (`scripts/build-ydsp-wasm.sh`) builds fetch or link
+  [YUP (`kunitoki/yup`)](https://github.com/kunitoki/yup) under the **ISC
+  License** (`Copyright (c) 2024-2026 kunitoki@gmail.com`) alongside its
+  permissive transitive dependencies (`xsimd` BSD-3-Clause, `AsmJit` Zlib,
+  `zlib` Zlib, `SLEEF` BSL-1.0). Full copyright and license notices are
+  preserved in [`../../THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)
+  and bundled with all prebuilt release artifacts.
