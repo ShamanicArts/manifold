@@ -639,6 +639,14 @@ export const WIDGET_CATALOG = Object.freeze([
     "category": "graphics",
     "surfaceMethod": "canvas",
     "description": "Portable imperative 2D draw-command surface (egui::Painter native + HTML5 Canvas2D browser)"
+  },
+  {
+    "id": "shader-surface",
+    "mount": "mountShaderSurface",
+    "kind": "browser-canvas",
+    "category": "graphics",
+    "surfaceMethod": null,
+    "description": "GPU-accelerated visualization surface with automatic WebGPU -> WebGL2 -> Canvas2D fallback, plugin-wide GPU toggle, AudioTap/theme uniforms, FPS cap, visibility pause, and raw GPU escape hatch"
   }
 ]);
 export const THEME_SPEC = Object.freeze({

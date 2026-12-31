@@ -768,6 +768,13 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         category: "graphics",
         description: "Portable imperative 2D draw-command surface (egui::Painter native + HTML5 Canvas2D browser)",
     },
+    WidgetCatalogEntry {
+        id: "shader-surface",
+        mount: "mountShaderSurface",
+        kind: "browser-canvas",
+        category: "graphics",
+        description: "GPU-accelerated visualization surface with automatic WebGPU -> WebGL2 -> Canvas2D fallback, plugin-wide GPU toggle, AudioTap/theme uniforms, FPS cap, visibility pause, and raw GPU escape hatch",
+    },
 ];
 
 pub fn canonical_palette_name(name: &str) -> &str {

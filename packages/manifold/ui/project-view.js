@@ -12,6 +12,7 @@ import { mountWavetableView, mountGranularView } from './synth-widgets.js';
 import { mountTimeline } from './daw-widgets.js';
 import { mountEuclidean } from './generative-widgets.js';
 import { mountManifoldCanvas } from './manifold-canvas.js';
+import { setGpuMode } from './shader-surface.js';
 import { mountValueCell, mountStepSelector, mountReadoutField } from './value-controls.js';
 import { mountScrollRegion } from './layout-primitives.js';
 import {
@@ -2323,7 +2324,7 @@ export function mountDeviceView(
   element,
   device,
   player,
-  { onError = (error) => console.error(error), theme: explicitTheme } = {},
+  { onError = (error) => console.error(error), theme: explicitTheme, gpu } = {},
 ) {
   if (
     !player ||
@@ -2332,6 +2333,7 @@ export function mountDeviceView(
     !player.values
   )
     throw new TypeError('mountDeviceView expects a player from startInstrument or startEffect');
+  if (gpu !== undefined) setGpuMode(gpu);
   const { project, view, paint, theme } = lowerDevice(device);
   const hasAncestorTheme =
     Boolean(element?.closest?.('[data-mf-theme]')) ||

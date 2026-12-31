@@ -161,7 +161,8 @@
     { "id": "spine-section", "mount": "mountSpineSection", "kind": "shell", "category": "layout", "surfaceMethod": null, "description": "Collapsible module section with rotated palette-scoped left spine and power toggle" },
     { "id": "tab-rail", "mount": "mountTabRail", "kind": "shell", "category": "layout", "surfaceMethod": null, "description": "Horizontal or vertical tab rail with live mini-canvas activity indicators" },
     { "id": "scroll-region", "mount": "mountScrollRegion", "kind": "container", "category": "layout", "surfaceMethod": "scrollRegion", "description": "Overflow scroll container with dynamic start and end edge fade masks" },
-    { "id": "canvas", "mount": "mountManifoldCanvas", "kind": "leaf", "category": "graphics", "surfaceMethod": "canvas", "description": "Portable imperative 2D draw-command surface (egui::Painter native + HTML5 Canvas2D browser)" }
+    { "id": "canvas", "mount": "mountManifoldCanvas", "kind": "leaf", "category": "graphics", "surfaceMethod": "canvas", "description": "Portable imperative 2D draw-command surface (egui::Painter native + HTML5 Canvas2D browser)" },
+    { "id": "shader-surface", "mount": "mountShaderSurface", "kind": "browser-canvas", "category": "graphics", "surfaceMethod": null, "description": "GPU-accelerated visualization surface with automatic WebGPU -> WebGL2 -> Canvas2D fallback, plugin-wide GPU toggle, AudioTap/theme uniforms, FPS cap, visibility pause, and raw GPU escape hatch" }
   ],
   "themes": {
     "manifold-slate": {

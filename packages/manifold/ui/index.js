@@ -142,6 +142,14 @@ export {
   mountManifoldCanvas,
   resolveCanvasColor,
 } from './manifold-canvas.js';
+export {
+  getGpuMode,
+  setGpuMode,
+  onGpuModeChange,
+  detectGpuCapabilities,
+  SHADER_PRESETS,
+  mountShaderSurface,
+} from './shader-surface.js';
 export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
 export {
   WIDGET_CATALOG,

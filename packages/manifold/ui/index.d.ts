@@ -452,6 +452,24 @@ export type {
   ManifoldCanvasSpec,
   ManifoldCanvasHandle,
 } from './manifold-canvas.js';
+export {
+  getGpuMode,
+  setGpuMode,
+  onGpuModeChange,
+  detectGpuCapabilities,
+  SHADER_PRESETS,
+  mountShaderSurface,
+} from './shader-surface.js';
+export type {
+  GpuMode,
+  ShaderBackend,
+  GpuCapabilities,
+  ShaderAudioFrame,
+  ShaderThemeUniforms,
+  ShaderFrameContext,
+  ShaderSurfaceSpec,
+  ShaderSurfaceHandle,
+} from './shader-surface.js';
 export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
 export interface WidgetCatalogEntry {
   readonly id: string;
