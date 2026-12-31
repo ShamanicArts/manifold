@@ -148,7 +148,8 @@ impl NativeView {
             }
         };
         let webview=builder.with_url(url)
-          .with_initialization_script("window.addEventListener('error',e=>window.ipc.postMessage(JSON.stringify({kind:'editor-error',message:e.message})));window.addEventListener('unhandledrejection',e=>window.ipc.postMessage(JSON.stringify({kind:'editor-error',message:String(e.reason)})));")
+          .with_background_color((14, 16, 21, 255))
+          .with_initialization_script("window.addEventListener('error',e=>{const m={kind:'editor-error',source:'window.error',message:e.message||String(e.error||'error'),filename:e.filename||'',lineno:e.lineno||0,colno:e.colno||0,stack:e.error&&e.error.stack?String(e.error.stack):''};window.__manifoldLastEditorError=m;window.ipc.postMessage(JSON.stringify(m));});window.addEventListener('unhandledrejection',e=>{const r=e.reason;const m={kind:'editor-error',source:'unhandledrejection',message:r&&r.message?String(r.message):String(r),stack:r&&r.stack?String(r.stack):''};window.__manifoldLastEditorError=m;window.ipc.postMessage(JSON.stringify(m));});")
           .with_custom_protocol("manifold".into(),move |_,request| {
             let rel=request.uri().path().trim_start_matches('/');
             let file=root.as_ref().and_then(|dir| dir.join(rel).canonicalize().ok().filter(|file|file.starts_with(dir)&&file.is_file()));
@@ -162,7 +163,11 @@ impl NativeView {
             if request.body().len()>1024*1024 {return;}
             if let Ok(message)=serde_json::from_str::<serde_json::Value>(request.body()) {
               if message["kind"]=="agent-result" {if let Some(pending) = &pending { AgentBridge::reply(pending,&message); }return;}
-              if message["kind"]=="editor-error" {eprintln!("Manifold editor script: {}",message["message"]);return;}
+              if message["kind"]=="editor-error" {
+                let loc = message["filename"].as_str().filter(|s| !s.is_empty()).map(|f| format!(" ({f}:{}:{})", message["lineno"].as_u64().unwrap_or(0), message["colno"].as_u64().unwrap_or(0))).unwrap_or_default();
+                eprintln!("Manifold editor script{loc}: {}", message["message"]);
+                return;
+              }
             }
             let _=sender.try_send(request.body().clone());
           })

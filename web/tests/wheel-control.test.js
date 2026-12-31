@@ -466,3 +466,47 @@ test('pluginRuntime receiveParameterDeltas dispatches event-driven onControl upd
   unsub();
   rt.dispose();
 });
+
+test('pluginRuntime exposes isGestureActive/hasActiveGestures and mountToggle ignores mouse right-click', async () => {
+  const { pluginRuntime } = await import('../src/plugin-runtime.js');
+  const { mountToggle } = await import('../../packages/manifold/ui/index.js');
+
+  const sent = [];
+  const rt = pluginRuntime(
+    {
+      name: 'GestureTest',
+      endpoints: [{ nodeId: 10, id: 1, path: '/cutoff', name: 'cutoff' }],
+      initialParameters: [{ nodeId: 10, id: 1, value: 1000 }],
+    },
+    (msg) => sent.push(msg),
+  );
+  rt.receive({
+    nodes: [],
+    connections: [],
+    controls: [
+      { id: 1, nodeId: 10, parameterId: 1, name: 'cutoff', min: 20, max: 20020, normalized: 0.5, discrete: false },
+    ],
+  });
+
+  assert.equal(rt.hasActiveGestures(), false);
+  assert.equal(rt.isGestureActive('/cutoff'), false);
+  assert.equal(rt.beginGesture('/cutoff'), true);
+  assert.equal(rt.hasActiveGestures(), true);
+  assert.equal(rt.isGestureActive('/cutoff'), true);
+  assert.equal(rt.endGesture('/cutoff'), true);
+  assert.equal(rt.hasActiveGestures(), false);
+  assert.equal(rt.isGestureActive('/cutoff'), false);
+  rt.dispose();
+
+  withStubDom((doc) => {
+    const el = doc.createElement('div');
+    let toggled = 0;
+    const toggle = mountToggle(el, { label: 'Bypass', value: false, onChange: () => toggled++ });
+    el.dispatch('pointerdown', { pointerType: 'mouse', button: 2 });
+    assert.equal(el.classList.contains('is-pressed'), false, 'right-click must not press toggle');
+    el.dispatch('pointerdown', { pointerType: 'mouse', button: 0 });
+    assert.equal(el.classList.contains('is-pressed'), true, 'left-click should press toggle');
+    assert.equal(toggled, 0);
+    toggle.destroy();
+  });
+});

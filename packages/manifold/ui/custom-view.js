@@ -67,8 +67,12 @@ export async function mountCustomView(
     if (!hostBeginGesture || typeof path !== 'string' || !path || openGestures.has(path)) {
       return false;
     }
+    const result = hostBeginGesture(path);
+    if (result === false) {
+      return false;
+    }
     openGestures.add(path);
-    return hostBeginGesture(path);
+    return result === undefined ? true : result;
   };
   const endGesture = (path) => {
     if (!hostEndGesture || typeof path !== 'string' || !path || !openGestures.has(path)) {
@@ -76,6 +80,19 @@ export async function mountCustomView(
     }
     openGestures.delete(path);
     return hostEndGesture(path);
+  };
+  const isGestureActive = (path) => {
+    if (typeof path !== 'string' || !path) return false;
+    if (openGestures.has(path)) return true;
+    return typeof runtime.isGestureActive === 'function'
+      ? Boolean(runtime.isGestureActive(path))
+      : false;
+  };
+  const hasActiveGestures = () => {
+    if (openGestures.size > 0) return true;
+    return typeof runtime.hasActiveGestures === 'function'
+      ? Boolean(runtime.hasActiveGestures())
+      : false;
   };
   const flushOpenGestures = () => {
     if (openGestures.size === 0) return;
@@ -163,6 +180,8 @@ export async function mountCustomView(
     setBatch: controls.setBatch,
     beginGesture,
     endGesture,
+    isGestureActive,
+    hasActiveGestures,
     network,
     configureNetwork,
     quality,

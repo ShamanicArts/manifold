@@ -6,9 +6,19 @@ import { pluginRuntime } from './plugin-runtime.js';
 import { editorModules } from '../editor-modules.js';
 
 const send = (command) => window.ipc.postMessage(JSON.stringify({ version: 1, ...command }));
+const reportEditorError = (reason, source = 'editor') => {
+  const message = reason instanceof Error ? reason.message : String(reason);
+  const stack = reason instanceof Error ? String(reason.stack ?? '') : '';
+  window.__manifoldLastEditorError = { source, message, stack };
+  try {
+    send({ kind: 'editor-error', source, message, stack });
+  } catch {}
+};
 const error = (reason) => {
-  document.getElementById('error').textContent = String(reason);
+  const el = document.getElementById('error');
+  if (el) el.textContent = String(reason);
   console.error(reason);
+  reportEditorError(reason, 'plugin-editor');
 };
 let runtime,
   face,

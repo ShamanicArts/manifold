@@ -240,6 +240,16 @@ export function pluginRuntime(device, send) {
     return true;
   }
 
+  function isGestureActive(path) {
+    if (typeof path !== 'string' || !path) return false;
+    const c = byPath.get(path);
+    return Boolean(c && openGestures.has(c.id));
+  }
+
+  function hasActiveGestures() {
+    return openGestures.size > 0;
+  }
+
   function flushOpenGestures() {
     if (openGestures.size === 0) return;
     for (const id of openGestures) {
@@ -812,6 +822,8 @@ export function pluginRuntime(device, send) {
     request,
     beginGesture,
     endGesture,
+    isGestureActive,
+    hasActiveGestures,
     snapshot: () => state,
     analysis: () => latestAnalysis,
     nodeMeters: () => latestNodeMeters,

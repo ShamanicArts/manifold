@@ -163,7 +163,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let creator_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let client_ready = creator_ready.clone();
     let webview = WebViewBuilder::new()
-        .with_initialization_script("window.addEventListener('error', e => window.ipc.postMessage(JSON.stringify({kind:'editor-error',message:e.message}))); window.addEventListener('unhandledrejection', e => window.ipc.postMessage(JSON.stringify({kind:'editor-error',message:String(e.reason)}))); ")
+        .with_background_color((14, 16, 21, 255))
+        .with_initialization_script("window.addEventListener('error', e => { const m = { kind:'editor-error', source:'window.error', message:e.message||String(e.error||'error'), filename:e.filename||'', lineno:e.lineno||0, colno:e.colno||0, stack:e.error&&e.error.stack?String(e.error.stack):'' }; window.__manifoldLastEditorError = m; window.ipc.postMessage(JSON.stringify(m)); }); window.addEventListener('unhandledrejection', e => { const r = e.reason; const m = { kind:'editor-error', source:'unhandledrejection', message:r&&r.message?String(r.message):String(r), stack:r&&r.stack?String(r.stack):'' }; window.__manifoldLastEditorError = m; window.ipc.postMessage(JSON.stringify(m)); });")
         .with_url("manifold://editor/index.html?editor=1")
         .with_custom_protocol("manifold".into(), move |_, request| {
             let (status, body, content_type) = match asset(root.as_deref(), request.uri().path()) {
@@ -182,7 +183,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("Manifold editor page ready");
                 }
                 if message["kind"] == "editor-error" {
-                    eprintln!("Manifold editor script: {}", message["message"]);
+                    let loc = message["filename"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(|f| {
+                            format!(
+                                " ({f}:{}:{})",
+                                message["lineno"].as_u64().unwrap_or(0),
+                                message["colno"].as_u64().unwrap_or(0)
+                            )
+                        })
+                        .unwrap_or_default();
+                    eprintln!("Manifold editor script{loc}: {}", message["message"]);
                     return;
                 }
                 if message["kind"] == "creator-client-ready" {

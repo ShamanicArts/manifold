@@ -496,7 +496,8 @@ export function mountToggle(element, spec = {}) {
     toggleNow();
     blurAfterPointerActivation(element, e);
   });
-  on(element, 'pointerdown', () => {
+  on(element, 'pointerdown', (e) => {
+    if (e?.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     pressed = true;
     paint();
   });
@@ -1305,7 +1306,8 @@ export function mountButton(element, spec = {}) {
     onClick();
     blurAfterPointerActivation(element, e);
   });
-  on(element, 'pointerdown', () => {
+  on(element, 'pointerdown', (e) => {
+    if (e?.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     pressed = true;
     paint();
   });

@@ -22,6 +22,8 @@ export interface CustomViewAPI {
   setBatch(edits: { path: string; value: number }[]): Promise<unknown>;
   beginGesture(path: string): boolean | void;
   endGesture(path: string): boolean | void;
+  isGestureActive(path: string): boolean;
+  hasActiveGestures(): boolean;
   network(): Record<string, unknown> | null;
   configureNetwork(config: Record<string, unknown>): Promise<unknown>;
   quality(): Record<string, unknown> | null;
@@ -70,6 +72,8 @@ export function mountCustomView(
       readMeter?: (nodeIdOrPath: number | string, slot?: number) => number | null;
       beginGesture?: (path: string) => boolean | void;
       endGesture?: (path: string) => boolean | void;
+      isGestureActive?: (path: string) => boolean;
+      hasActiveGestures?: () => boolean;
       network?: () => Record<string, unknown> | null;
       configureNetwork?: (config: Record<string, unknown>) => Promise<unknown>;
       quality?: () => Record<string, unknown> | null;
