@@ -13,6 +13,7 @@ import { cmdExport, cmdPackage } from './cli/package-export.js';
 import { cmdPreview } from './cli/preview.js';
 import { PKG_META } from './cli/shared.js';
 import { cmdUpgrade } from './cli/upgrade.js';
+import { cmdVerify } from './cli/verify.js';
 
 const PKG_VERSION = PKG_META.version;
 
@@ -28,6 +29,8 @@ Usage:
                     [--seconds 1.5] [--rate 48000] [--note 60,64,67 | --score cues.json] [--preset <name>]
                     [--set key=val,...] [--compare key=a:b] [--analyze pitches]
                     [--module <node.wasm>] [--out out.wav] [--json]
+  manifold verify   <device.js|.ts> [--seed 1337] [--trials 8] [--replay v1:<seed>:<trial>]
+                    [--budget-pct 80] [--rate 48000] [--seconds 1.6] [--allow-silent] [--json]
   manifold preview  <device.js | dir> [--port 0] [--isolated]
   manifold hub      [--port 4780] [--bind 0.0.0.0] [--deck-dir <path>] [--no-mdns] [--json]
   manifold package  <device.js> [--out <dir>] [--id <reverse.dns>] [--name <Name>]
@@ -67,6 +70,8 @@ async function main() {
       return await cmdInspect(positionals, flags);
     case 'render':
       return await cmdRender(positionals, flags);
+    case 'verify':
+      return await cmdVerify(positionals, flags);
     case 'preview':
       return await cmdPreview(positionals, flags);
     case 'hub':

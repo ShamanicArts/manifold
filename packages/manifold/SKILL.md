@@ -115,6 +115,10 @@ manifold render instrument.js --score cues.json --seconds 3 --out phrase.wav
 manifold render custom-fx.js --module ./my_node.wasm --input sine --compare fold=1:7
 manifold render generated.ts --confined --input chord --json
 
+# Single-command verification gate (preset sweep, runaway-tail detector, seeded audio/MIDI/control fuzzer + --replay, RT CPU budget, cold state round-trip)
+manifold verify instrument.js --seed 1337 --trials 8 --json
+manifold verify instrument.js --replay v1:1337:2 --json
+
 # 5. Audition live in a browser (auto free port, application/wasm MIME):
 #    Passing a bare .js serves an auto-generated slider UI; passing a directory serves its index.html + node_modules/.
 manifold preview effect.js

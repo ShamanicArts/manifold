@@ -157,6 +157,7 @@ export function parseArgs(argv) {
             'compile',
             'ui',
             'propose-layouts',
+            'allow-silent',
           ].includes(key)
         ) {
           setFlag(key, next);
