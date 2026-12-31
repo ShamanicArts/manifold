@@ -58,6 +58,10 @@ window.manifoldQualityStatus = (quality) => {
   if (disposed) return;
   runtime?.receiveQualityStatus?.(quality);
 };
+window.manifoldParameterDeltas = (changes) => {
+  if (disposed) return;
+  runtime?.receiveParameterDeltas?.(changes);
+};
 window.addEventListener(
   'pagehide',
   () => {

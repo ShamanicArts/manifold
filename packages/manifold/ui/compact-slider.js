@@ -13,6 +13,7 @@ import {
 } from './theme.js';
 import { focusWithoutRing } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
+import { createWheelController } from './wheel-control.js';
 import { applyControlPalette, ensureDomControlStyles } from './dom-primitives.js';
 import {
   drawHorizontalSliderModulation,
@@ -520,16 +521,27 @@ export function mountCompactSlider(element, spec = {}) {
     else return;
     event.preventDefault();
   });
-  on(
-    element,
-    'wheel',
-    (event) => {
-      event.preventDefault?.();
-      const dir = event.deltaY < 0 ? 1 : -1;
-      stepBy(dir, { shiftKey: event.shiftKey, altKey: event.altKey });
+  const detachWheel = createWheelController(element, {
+    mode: spec.wheel ?? 'always',
+    discrete: step >= 1,
+    onGestureStart: () => onGestureStart?.(value),
+    onGestureEnd: () => onGestureEnd?.(value),
+    onStep: (steps, scale) => {
+      if (logarithmic) {
+        setValue(fromUnit(clamp(toUnit(value) + steps * 0.01 * scale, 0, 1)), true);
+        return;
+      }
+      if (step >= 1) {
+        const next = round((value + Math.sign(steps) * step) / step) * step;
+        setValue(clamp(next, min, max), true);
+        return;
+      }
+      const baseInc = step || (max - min) / 100;
+      const next = value + steps * baseInc * scale;
+      const snapped = step > 0 && scale === 1 ? round(next / step) * step : next;
+      setValue(clamp(snapped, min, max), true);
     },
-    { passive: false },
-  );
+  });
   element.setAttribute('aria-valuemin', String(min));
   element.setAttribute('aria-valuemax', String(max));
   element.setAttribute('aria-valuenow', String(value));
@@ -589,6 +601,7 @@ export function mountCompactSlider(element, spec = {}) {
           target.removeEventListener(type, fn, options);
         }
         listeners.length = 0;
+        detachWheel();
         unsubTheme();
         fillEl.remove?.();
         edgeEl.remove?.();

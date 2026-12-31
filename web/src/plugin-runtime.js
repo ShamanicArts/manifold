@@ -148,6 +148,7 @@ function normalizeNetworkStatus(raw) {
 
 export function pluginRuntime(device, send) {
   const listeners = new Set();
+  const controlListeners = new Set();
   const openGestures = new Set();
   const endpoints = device.endpoints ?? [];
   const view =
@@ -156,6 +157,8 @@ export function pluginRuntime(device, send) {
   const key = (node, id) => node + ':' + id;
   let state;
   let byPath = new Map();
+  let byKey = new Map();
+  const lastPhysicalByPath = new Map();
   let latestAnalysis = null;
   let latestModulation = device.modulation ?? { sources: [], routes: [] };
   let latestModTelemetry = null;
@@ -314,16 +317,29 @@ export function pluginRuntime(device, send) {
     );
     const values = new Map((device.initialParameters ?? []).map((p) => [key(p.nodeId, p.id), p]));
     byPath = new Map();
+    byKey = new Map();
+    const changedEvents = [];
     for (const ep of endpoints) {
       const k = key(ep.nodeId, ep.id);
       const c = controls.get(k);
       if (!c) continue;
       byPath.set(ep.path, c);
+      byKey.set(k, { path: ep.path, control: c });
       const physical = c.min + c.normalized * (c.max - c.min);
+      const resolved = c.discrete ? Math.round(physical) : physical;
+      if (lastPhysicalByPath.get(ep.path) !== resolved) {
+        lastPhysicalByPath.set(ep.path, resolved);
+        changedEvents.push({
+          name: ep.name ?? ep.path,
+          path: ep.path,
+          value: resolved,
+          normalized: c.normalized,
+        });
+      }
       values.set(k, {
         nodeId: ep.nodeId,
         id: ep.id,
-        value: c.discrete ? Math.round(physical) : physical,
+        value: resolved,
       });
     }
     if (document.analysis !== undefined) latestAnalysis = document.analysis;
@@ -371,6 +387,11 @@ export function pluginRuntime(device, send) {
       },
     };
     for (const listener of listeners) listener(state);
+    if (controlListeners.size > 0) {
+      for (const change of changedEvents) {
+        for (const listener of controlListeners) listener(change);
+      }
+    }
   }
 
   async function request(command) {
@@ -746,11 +767,48 @@ export function pluginRuntime(device, send) {
     resolvePendingQuality(latestQuality);
   }
 
+  function receiveParameterDeltas(changes) {
+    if (!Array.isArray(changes) || changes.length === 0 || !state) return;
+    const params = state.graph?.signal?.initialParameters;
+    let anyChanged = false;
+    const emitted = [];
+    for (const entry of changes) {
+      if (!Array.isArray(entry) || entry.length < 3) continue;
+      const nodeId = Number(entry[0]);
+      const paramId = Number(entry[1]);
+      const normalized = Number(entry[2]);
+      if (!Number.isFinite(normalized)) continue;
+      const found = byKey.get(key(nodeId, paramId));
+      if (!found) continue;
+      const { path, control } = found;
+      control.normalized = normalized;
+      const physical = control.min + normalized * (control.max - control.min);
+      const resolved = control.discrete ? Math.round(physical) : physical;
+      if (lastPhysicalByPath.get(path) === resolved) continue;
+      lastPhysicalByPath.set(path, resolved);
+      anyChanged = true;
+      if (Array.isArray(params)) {
+        const slot = params.find((p) => p.nodeId === nodeId && p.id === paramId);
+        if (slot) slot.value = resolved;
+        else params.push({ nodeId, id: paramId, value: resolved });
+      }
+      emitted.push({ name: control.name ?? path, path, value: resolved, normalized });
+    }
+    if (!anyChanged) return;
+    if (controlListeners.size > 0) {
+      for (const change of emitted) {
+        for (const listener of controlListeners) listener(change);
+      }
+    }
+    for (const listener of listeners) listener(state);
+  }
+
   return {
     receive,
     receiveResourceResult,
     receiveNetworkStatus,
     receiveQualityStatus,
+    receiveParameterDeltas,
     request,
     beginGesture,
     endGesture,
@@ -786,6 +844,11 @@ export function pluginRuntime(device, send) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    onControl(listener) {
+      if (typeof listener !== 'function') return () => {};
+      controlListeners.add(listener);
+      return () => controlListeners.delete(listener);
+    },
     dispose() {
       flushOpenGestures();
       resolvePendingNetwork(state?.network ?? latestNetwork);
@@ -794,6 +857,7 @@ export function pluginRuntime(device, send) {
         unloadTarget.removeEventListener('beforeunload', onUnload);
       }
       listeners.clear();
+      controlListeners.clear();
     },
   };
 }

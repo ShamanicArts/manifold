@@ -7,6 +7,7 @@ import type { CompactSliderSpec } from './compact-slider.js';
 import type { ContextMenuSpec } from './context-menu.js';
 import type { KnobRing2Spec, KnobSizeToken, KnobVariant } from './control-styles.js';
 import type { DropdownOption, DropdownSpec, DropdownHandle } from './dropdown.js';
+import type { WheelMode } from './wheel-control.js';
 import type {
   ModulationColourOption,
   ModulationInput,
@@ -64,6 +65,7 @@ export interface SegmentedSpec {
   readonly selected?: number;
   readonly selectedBg?: string;
   readonly selectedTextColour?: string;
+  readonly wheel?: WheelMode;
   readonly onChange?: (value: string | number, index: number) => void;
 }
 
@@ -115,6 +117,7 @@ export interface NumberBoxSpec {
   readonly max?: number;
   readonly step?: number;
   readonly unit?: string;
+  readonly wheel?: WheelMode;
   readonly format?: (value: number) => string;
   readonly onChange?: (value: number) => void;
   readonly contextMenu?:
@@ -176,6 +179,7 @@ export interface KnobSpec {
   readonly max?: number;
   readonly step?: number;
   readonly scale?: 'linear' | 'log';
+  readonly wheel?: WheelMode;
   readonly value?: number;
   readonly unit?: string;
   readonly palette?: string;

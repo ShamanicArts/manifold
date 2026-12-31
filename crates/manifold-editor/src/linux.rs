@@ -349,6 +349,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = webview
                         .evaluate_script(&format!("window.manifoldQualityStatus?.({quality});"));
                 }
+                Some("parameters-delta") => {
+                    let changes = &command["changes"];
+                    let _ = webview
+                        .evaluate_script(&format!("window.manifoldParameterDeltas?.({changes});"));
+                }
                 Some("show") => {
                     let _ = webview.set_visible(true);
                 }

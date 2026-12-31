@@ -15,6 +15,7 @@ import {
   focusWithoutRing,
 } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
+import { createWheelController, parseSmartUnitValue } from './wheel-control.js';
 import { createIcon, drawIcon } from './icons.js';
 import {
   drawKnobModulation,
@@ -682,6 +683,21 @@ export function mountSegmented(element, spec = {}) {
     }
   });
 
+  const detachSegmentedWheel = createWheelController(element, {
+    mode: spec.wheel ?? 'always',
+    discrete: true,
+    isDisabled: () => options.length === 0,
+    onStep: (steps) => {
+      const delta = steps < 0 ? 1 : -1;
+      for (let i = selected + delta; i >= 0 && i < options.length; i += delta) {
+        if (!options[i].disabled) {
+          selectIndex(i, true);
+          return;
+        }
+      }
+    },
+  });
+
   buildItems();
   paint();
   return finishMount(
@@ -702,6 +718,7 @@ export function mountSegmented(element, spec = {}) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
+        detachSegmentedWheel();
         clear();
         element.replaceChildren();
       },
@@ -904,10 +921,10 @@ export function mountNumberBox(element, spec = {}) {
     toggleClass(element, 'is-dragging', dragging);
   }
 
-  function setValue(next, emit = false) {
+  function setValue(next, emit = false, { unsnapped = false } = {}) {
     const n = Number(next);
     if (!Number.isFinite(n)) return;
-    const snapped = step > 0 ? Math.round((n - min) / step) * step + min : n;
+    const snapped = !unsnapped && step > 0 ? Math.round((n - min) / step) * step + min : n;
     const clamped = clamp(Number(snapped.toFixed(6)), min, max);
     if (clamped === value) return;
     value = clamped;
@@ -918,6 +935,12 @@ export function mountNumberBox(element, spec = {}) {
   }
 
   function parseEditorValue(raw) {
+    const smart = parseSmartUnitValue(raw, {
+      unit: String(unit || spec.suffix || '').trim(),
+      min,
+      max,
+    });
+    if (smart !== null) return smart;
     const text = String(raw ?? '')
       .trim()
       .replace(',', '.');
@@ -1051,10 +1074,14 @@ export function mountNumberBox(element, spec = {}) {
   };
   on(element, 'dblclick', handleDblClick);
   on(display, 'dblclick', handleDblClick);
-  on(element, 'wheel', (e) => {
-    if (inputEl) return;
-    e.preventDefault();
-    setValue(value + (e.deltaY < 0 ? step : -step) * (e.shiftKey ? 10 : 1), true);
+  const detachNbWheel = createWheelController(element, {
+    mode: spec.wheel ?? 'always',
+    discrete: step >= 1,
+    isDisabled: () => Boolean(inputEl),
+    onStep: (steps, scale) => {
+      const inc = step >= 1 ? Math.sign(steps) * step : steps * step * scale;
+      setValue(value + inc, true, { unsnapped: scale < 1 && step < 1 });
+    },
   });
   on(element, 'keydown', (e) => {
     if (inputEl && e.target === inputEl) return;
@@ -1095,6 +1122,7 @@ export function mountNumberBox(element, spec = {}) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
+        detachNbWheel();
         clear();
         if (inputEl) {
           inputEl.remove?.();
@@ -1700,7 +1728,7 @@ export function mountKnob(element, spec = {}) {
     }
   }
 
-  function setValue(next, emit = false, deltaOverride = null) {
+  function setValue(next, emit = false, deltaOverride = null, { unsnapped = false } = {}) {
     const n = Number(next);
     if (!Number.isFinite(n)) return;
     let resolved = n;
@@ -1709,7 +1737,8 @@ export function mountKnob(element, spec = {}) {
       const offset = (((resolved - min) % span) + span) % span;
       resolved = min + offset;
     }
-    const snapped = step > 0 ? Math.round((resolved - min) / step) * step + min : resolved;
+    const snapped =
+      !unsnapped && step > 0 ? Math.round((resolved - min) / step) * step + min : resolved;
     const clamped =
       mode === 'encoder' && wrap && max > min
         ? snapped >= max
@@ -1815,6 +1844,29 @@ export function mountKnob(element, spec = {}) {
     }
   });
 
+  const detachKnobWheel = createWheelController(element, {
+    mode: spec.wheel ?? 'always',
+    discrete: step >= 1 && !logarithmic,
+    isDisabled: () => disabled,
+    onGestureStart: () => onGestureStart?.(value),
+    onGestureEnd: () => onGestureEnd?.(value),
+    onStep: (steps, scale) => {
+      if (logarithmic) {
+        const rawNext = toNorm(value) + steps * 0.01 * scale;
+        setValue(fromNorm(mode === 'encoder' && wrap ? wrapNorm(rawNext) : rawNext), true);
+        return;
+      }
+      if (step >= 1) {
+        const inc = Math.sign(steps) * step;
+        setValue(value + inc, true, inc);
+        return;
+      }
+      const baseInc = step || (max - min) / 50;
+      const inc = steps * baseInc * scale;
+      setValue(value + inc, true, inc, { unsnapped: scale < 1 && step < 1 });
+    },
+  });
+
   paint();
   const unsubTheme = onThemeChange(() => paint());
   let detachCtx = null;
@@ -1868,6 +1920,7 @@ export function mountKnob(element, spec = {}) {
       },
       destroy() {
         disposed = true;
+        detachKnobWheel();
         detachCtx?.();
         detachCtx = null;
         unsubTheme();

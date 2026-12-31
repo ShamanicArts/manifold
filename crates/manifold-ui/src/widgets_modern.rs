@@ -311,6 +311,14 @@ pub fn draw_step_selector_themed(
 
     let mut step_dir = 0_i32;
     if !disabled {
+        if response.hovered() {
+            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll_y > 0.5 {
+                step_dir -= 1;
+            } else if scroll_y < -0.5 {
+                step_dir += 1;
+            }
+        }
         if response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
         {

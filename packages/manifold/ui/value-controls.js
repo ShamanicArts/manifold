@@ -16,6 +16,7 @@ import {
 } from './modulation-visuals.js';
 import { finishMount, onThemeChange } from './theme.js';
 import { enableTouchSurface } from './touch-drag.js';
+import { createWheelController, parseSmartUnitValue } from './wheel-control.js';
 import { formatControlValue } from './widgets.js';
 
 const STYLE_ID = 'mf-value-controls-style';
@@ -808,19 +809,12 @@ function createNumericScale(opts = {}) {
       const custom = Number(parseFn(text));
       return Number.isFinite(custom) ? custom : Number.NaN;
     }
-    const lower = text.toLowerCase();
+    const smart = parseSmartUnitValue(text, { unit, min: -Infinity, max: Infinity });
+    if (smart !== null) return smart;
     const match = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(text);
     if (!match) return Number.NaN;
-    let n = Number.parseFloat(match[0]);
-    if (!Number.isFinite(n)) return Number.NaN;
-    const rest = lower.slice(match[0].length).trim();
-    const normUnit = String(unit).trim().toLowerCase();
-    if ((rest === 'k' || rest === 'khz') && (normUnit === 'hz' || rest === 'khz')) {
-      n *= 1000;
-    } else if (rest === 'ms' && normUnit === 's') {
-      n /= 1000;
-    }
-    return n;
+    const n = Number.parseFloat(match[0]);
+    return Number.isFinite(n) ? n : Number.NaN;
   };
 
   const stepValue = (current, dir, { shiftKey = false, altKey = false } = {}) => {
@@ -1542,6 +1536,34 @@ function bindNumericSurface({
     }
   });
 
+  const detachWheel = createWheelController(surfaceEl, {
+    mode: opts.wheel ?? 'always',
+    discrete: scale.step >= 1 && !scale.logarithmic,
+    isDisabled: () => getDisabled() || editing,
+    onGestureStart: () => gesture.begin(value),
+    onGestureEnd: () => gesture.end({ cancelled: false }),
+    onStep: (steps, precisionScale) => {
+      let next = null;
+      if (scale.logarithmic) {
+        next = scale.snapAndClamp(
+          scale.fromNorm(clamp(scale.toNorm(value) + steps * 0.01 * precisionScale, 0, 1)),
+        );
+      } else if (scale.step >= 1) {
+        next = scale.snapAndClamp(value + Math.sign(steps) * scale.step);
+      } else if (scale.step > 0) {
+        const raw = value + steps * scale.step * precisionScale;
+        next = precisionScale < 1 ? clamp(raw, scale.min, scale.max) : scale.snapAndClamp(raw);
+      } else {
+        next = scale.snapAndClamp(value + steps * (scale.max - scale.min) * 0.01 * precisionScale);
+      }
+      if (next !== null && next !== value) {
+        value = next;
+        syncDom();
+        gesture.change(value);
+      }
+    },
+  });
+
   syncDom();
 
   return {
@@ -1550,6 +1572,7 @@ function bindNumericSurface({
     openEditor,
     closeEditor,
     cancelDrag: cancelDragIfActive,
+    disposeWheel: detachWheel,
     syncDom,
   };
 }
@@ -1682,6 +1705,7 @@ export function mountValueCell(el, opts = {}) {
     destroy() {
       if (disposed) return;
       disposed = true;
+      surface.disposeWheel?.();
       surface.cancelDrag();
       surface.closeEditor(false);
       for (const [target, type, fn, options] of listeners) {
@@ -2183,6 +2207,15 @@ export function mountStepSelector(el, opts = {}) {
   on(trigger, 'keydown', handleKeyDown);
   on(menu, 'keydown', handleKeyDown);
 
+  const detachStepWheel = createWheelController(trigger, {
+    mode: opts.wheel ?? 'always',
+    discrete: true,
+    isDisabled: () => disposed || disabled || isOpen,
+    onStep: (steps) => {
+      stepBy(steps < 0 ? 1 : -1);
+    },
+  });
+
   const onOutsidePointerDown = (e) => {
     if (!isOpen) return;
     if (el.contains?.(e.target) || menu.contains?.(e.target)) return;
@@ -2236,6 +2269,7 @@ export function mountStepSelector(el, opts = {}) {
     destroy() {
       if (disposed) return;
       disposed = true;
+      detachStepWheel();
       close(false);
       for (const [target, type, fn, options] of listeners) {
         target?.removeEventListener?.(type, fn, options);
@@ -2463,6 +2497,8 @@ export function mountReadoutField(el, opts = {}) {
     destroy() {
       if (disposed) return;
       disposed = true;
+      primarySurface.disposeWheel?.();
+      secondarySurface?.disposeWheel?.();
       primarySurface.cancelDrag();
       primarySurface.closeEditor(false);
       secondarySurface?.cancelDrag();

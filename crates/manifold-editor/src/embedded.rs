@@ -245,6 +245,7 @@ impl NativeView {
                 Some("resource-result")=>view.webview.evaluate_script(&format!("window.manifoldResourceResult?.({message});")).is_ok(),
                 Some("network-status")=>{let status=&message["network"];view.webview.evaluate_script(&format!("window.manifoldNetworkStatus?.({status});")).is_ok()},
                 Some("quality-status")=>{let quality=&message["quality"];view.webview.evaluate_script(&format!("window.manifoldQualityStatus?.({quality});")).is_ok()},
+                Some("parameters-delta")=>{let changes=&message["changes"];view.webview.evaluate_script(&format!("window.manifoldParameterDeltas?.({changes});")).is_ok()},
                 Some("show")=>view.webview.set_visible(true).is_ok(),
                 Some("hide")=>view.webview.set_visible(false).is_ok(),
                 Some("resize")=>{

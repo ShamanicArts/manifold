@@ -5,6 +5,7 @@ import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
 import { attachContextMenu } from './context-menu.js';
 import { focusWithoutRing } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
+import { createWheelController } from './wheel-control.js';
 import {
   modRangeEqual,
   modStateEqual,
@@ -487,18 +488,24 @@ export function mountFader(element, spec = {}) {
     if (disabled) return;
     setValue(defaultValue, true);
   });
-  on(element, 'wheel', (e) => {
-    if (disabled) return;
-    e.preventDefault();
-    const dir = e.deltaY < 0 ? 1 : -1;
-    if (isLog) {
-      const stepNorm = e.shiftKey ? 0.005 : 0.025;
-      setValue(fromNorm(toNorm(value) + dir * stepNorm), true);
-      return;
-    }
-    const baseStep = stepSize > 0 ? stepSize : isLinear ? (maxDb - minDb) / 40 : 1.0;
-    const step = stepSize > 0 ? stepSize : e.shiftKey ? baseStep * 0.2 : baseStep;
-    setValue(value + dir * step, true);
+  const detachFaderWheel = createWheelController(element, {
+    mode: spec.wheel ?? 'always',
+    discrete: stepSize >= 1 && !isLog,
+    isDisabled: () => disabled,
+    onGestureStart: () => onGestureStart?.(value),
+    onGestureEnd: () => onGestureEnd?.(value),
+    onStep: (steps, scale) => {
+      if (isLog) {
+        setValue(fromNorm(toNorm(value) + steps * 0.025 * scale), true);
+        return;
+      }
+      if (stepSize >= 1) {
+        setValue(value + Math.sign(steps) * stepSize, true);
+        return;
+      }
+      const baseStep = stepSize > 0 ? stepSize : isLinear ? (maxDb - minDb) / 40 : 1.0;
+      setValue(value + steps * baseStep * scale, true);
+    },
   });
   on(element, 'keydown', (e) => {
     if (disabled) return;
@@ -528,6 +535,7 @@ export function mountFader(element, spec = {}) {
 
   paint();
   const cleanup = () => {
+    detachFaderWheel();
     for (const [target, type, fn, options] of listeners) {
       target.removeEventListener(type, fn, options);
     }

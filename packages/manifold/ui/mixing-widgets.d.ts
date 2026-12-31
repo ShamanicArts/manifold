@@ -4,6 +4,7 @@
  */
 
 import type { ContextMenuSpec } from './context-menu.js';
+import type { WheelMode } from './wheel-control.js';
 import type {
   ModulationColourOption,
   ModulationInput,
@@ -21,6 +22,7 @@ export interface FaderSpec {
   readonly minDb?: number;
   readonly maxDb?: number;
   readonly scale?: 'linear' | 'log' | 'db';
+  readonly wheel?: WheelMode;
   readonly step?: number;
   readonly format?: (value: number) => string;
   readonly variant?: 'console' | 'default' | 'rail';

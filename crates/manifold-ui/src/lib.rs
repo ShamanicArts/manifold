@@ -2436,6 +2436,33 @@ impl ProjectView {
                             .width(ui.available_width())
                             .selected_text(selected)
                             .show_ui(ui, |ui| choices(ui, &mut value));
+                        if combo.inner.is_none()
+                            && combo.response.hovered()
+                            && !component.choices.is_empty()
+                        {
+                            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                            let delta = if scroll_y < -0.5 {
+                                1_isize
+                            } else if scroll_y > 0.5 {
+                                -1_isize
+                            } else {
+                                0_isize
+                            };
+                            if delta != 0 {
+                                let cur = (0..component.choices.len())
+                                    .find(|&idx| (choice_value(idx) - value).abs() < 1e-6)
+                                    .unwrap_or(0);
+                                let mut next = cur as isize + delta;
+                                while next >= 0 && (next as usize) < component.choices.len() {
+                                    let idx = next as usize;
+                                    if !component.disabled_choices.contains(&idx) {
+                                        value = choice_value(idx);
+                                        break;
+                                    }
+                                    next += delta;
+                                }
+                            }
+                        }
                         let combo_label = if component.label.is_empty() {
                             component.path.trim_start_matches('/')
                         } else {

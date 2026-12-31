@@ -10,6 +10,7 @@ import {
   svgEl,
 } from './dom-primitives.js';
 import { enableTouchSurface } from './touch-drag.js';
+import { createWheelController } from './wheel-control.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
@@ -431,6 +432,15 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
   };
   doc?.addEventListener?.('keydown', onDocumentKeyDown);
 
+  const detachWheel = createWheelController(element, {
+    mode: spec.wheel ?? 'always',
+    discrete: true,
+    isDisabled: () => disposed || opened || !options.length,
+    onStep: (steps) => {
+      closedStep(steps < 0 ? 1 : -1);
+    },
+  });
+
   let disposed = false;
   paint();
 
@@ -477,6 +487,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
       destroy() {
         if (disposed) return;
         disposed = true;
+        detachWheel();
         close();
         listbox.destroy();
         unsubTheme();

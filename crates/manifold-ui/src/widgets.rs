@@ -197,6 +197,36 @@ pub fn apply_slider_accessibility(
     } else {
         linear_step
     };
+    if response.hovered() {
+        let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll_y.abs() > 0.01 {
+            let precision = ui.input(|i| {
+                if i.modifiers.alt {
+                    0.02
+                } else if i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift {
+                    0.1
+                } else {
+                    1.0
+                }
+            });
+            let ticks = (f64::from(scroll_y) / 40.0).clamp(-2.0, 2.0);
+            if parameter.discrete {
+                *value += if scroll_y > 0.0 { 1.0 } else { -1.0 };
+                *value = value.round();
+            } else if is_log {
+                let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
+                *value = norm_to_value(
+                    t + ticks * 0.01 * precision,
+                    parameter.min,
+                    parameter.max,
+                    &component.scale,
+                );
+            } else {
+                *value += ticks * linear_step * precision;
+            }
+            *value = value.clamp(parameter.min, parameter.max);
+        }
+    }
     if response.has_focus() {
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(

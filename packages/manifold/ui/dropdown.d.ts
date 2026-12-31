@@ -3,6 +3,8 @@
  * @module
  */
 
+import type { WheelMode } from './wheel-control.js';
+
 /** Type definition for Manifold UI dropdown option. */
 export type DropdownOption<T = string | number> =
   | string
@@ -18,6 +20,7 @@ export interface DropdownSpec<T = string | number> {
   readonly selected?: number;
   readonly radius?: number;
   readonly maxVisibleRows?: number;
+  readonly wheel?: WheelMode;
   readonly colour?: string;
   readonly bg?: string;
   readonly border?: string;

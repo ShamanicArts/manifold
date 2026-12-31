@@ -2012,6 +2012,15 @@ impl EditorLink {
         self.command(&json!({"kind": "quality-status", "quality": quality}).to_string())
     }
 
+    /// Push incremental event-driven parameter value changes `(node_id, param_id, normalized)`
+    /// without resending the full presentation document.
+    pub fn send_parameter_deltas(&self, changes: &[(u32, u32, f32)]) -> bool {
+        if changes.is_empty() || !self.is_ready() {
+            return true;
+        }
+        self.command(&json!({"kind": "parameters-delta", "changes": changes}).to_string())
+    }
+
     /// Send the immutable, compiled-in editor definition once per attach.
     pub fn send_state(&self, mut document: Value, editor: &[u8]) -> bool {
         let initial = !editor.is_empty()

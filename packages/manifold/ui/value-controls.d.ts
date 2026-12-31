@@ -6,6 +6,7 @@
 
 import type { ModulationSession } from './mod-session.js';
 import type { ModulationColourOption, ModulationInput } from './modulation-visuals.js';
+import type { WheelMode } from './wheel-control.js';
 
 /** Gesture end metadata emitted at the close of a pointer, keyboard, or inline-edit gesture. */
 export interface ParameterGestureEndInfo {
@@ -46,6 +47,7 @@ export interface NumericControlBaseSpec {
   readonly editable?: boolean;
   readonly dblClickMode?: 'edit' | 'reset';
   readonly dragSensitivity?: number;
+  readonly wheel?: WheelMode;
   readonly disabled?: boolean;
   readonly surface?: string;
   readonly palette?: string;
@@ -136,6 +138,7 @@ export interface StepSelectorSpec {
   readonly ariaLabel?: string;
   readonly disabled?: boolean;
   readonly wrap?: boolean;
+  readonly wheel?: WheelMode;
   readonly surface?: string;
   readonly palette?: string;
   readonly colour?: string;

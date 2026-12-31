@@ -8,6 +8,7 @@ import type {
   ModulationInput,
   StereoModulationInput,
 } from './modulation-visuals.js';
+import type { WheelMode } from './wheel-control.js';
 
 export type { ModulationColourOption, ModulationInput, StereoModulationInput };
 
@@ -24,6 +25,7 @@ export interface SliderSpec {
   fitLabel?: boolean;
   fontSize?: number;
   scale?: 'linear' | 'log' | 'exp';
+  wheel?: WheelMode;
   palette?: string;
   preserveBg?: boolean;
   modDepth?: ModulationInput;

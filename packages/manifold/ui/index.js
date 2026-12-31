@@ -102,6 +102,15 @@ export {
 } from './chord-pads.js';
 export { buildAuditionBuffer, mountAuditionBar } from './audition-bar.js';
 export { enableTouchSurface, bindContinuousDrag } from './touch-drag.js';
+export {
+  WHEEL_GESTURE_IDLE_MS,
+  WHEEL_NOTCH_PX,
+  WHEEL_DISCRETE_DETENT_PX,
+  wheelPrecisionScale,
+  normalizeWheelPixels,
+  createWheelController,
+  parseSmartUnitValue,
+} from './wheel-control.js';
 export { ICON_PATHS, listIcons, iconSvg, createIcon, drawIcon } from './icons.js';
 export {
   createAnnouncer,
