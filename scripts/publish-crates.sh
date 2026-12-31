@@ -48,7 +48,7 @@ VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"
 WAVES=(
   "manifold-node manifold-services manifold-ui manifold-editor"
   "manifold-core manifold-native-gui manifold-pack-compose manifold-pack-daw manifold-pack-fx manifold-pack-looper manifold-pack-sampler manifold-pack-spatial manifold-pack-synth"
-  "manifold-stream manifold-host-clap manifold-io manifold-faust manifold-pack-spectral manifold-pack-tape"
+  "manifold-stream manifold-host-clap manifold-io manifold-faust manifold-ydsp manifold-pack-spectral manifold-pack-tape"
   "manifold-pack-main manifold-blood"
   "manifold-native"
   "manifold-project-js"

@@ -1,0 +1,24 @@
+[package]
+name = "manifold-ydsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-MIT opt-in adapter bridging YUP YDSP (yup_dsp_jit) live JIT recompilation into Manifold CustomNode / manifold-node-v1."
+repository = "https://github.com/ShamanicArts/manifold"
+readme = "README.md"
+keywords = ["audio", "dsp", "ydsp", "jit", "manifold"]
+categories = ["multimedia::audio"]
+build = "build.rs"
+
+[features]
+default = []
+# Links against an external ISC-licensed kunitoki/yup checkout (YDSP_SOURCE_DIR)
+# via CMake to provide in-process native x86-64/AArch64 AsmJit + SLEEF live JIT.
+native-jit = []
+
+[dependencies]
+crossbeam-queue = "0.3"
+manifold-node = { version = "0.2.69", path = "../manifold-node" }
+
+[dev-dependencies]
+manifold-core = { version = "0.2.69", path = "../manifold-core", default-features = false }
