@@ -167,7 +167,6 @@ function buildFuzzTrial(seed, trial, controls, isInstrument, seconds) {
     automation.sort((a, b) => a.time - b.time);
   }
   let notes;
-  let input = 'chord';
   if (isInstrument) {
     const noteCount = 4 + Math.floor(rng() * 7);
     notes = [];
@@ -181,10 +180,9 @@ function buildFuzzTrial(seed, trial, controls, isInstrument, seconds) {
         duration,
       });
     }
-  } else {
-    const kinds = ['chord', 'impulse', 'noise', 'saw'];
-    input = kinds[trial % kinds.length];
   }
+  const kinds = ['chord', 'impulse', 'noise', 'saw'];
+  const input = kinds[trial % kinds.length];
   return { controlValues, automation, notes, input };
 }
 
@@ -276,7 +274,7 @@ export async function verifyDevice(deviceOrProject, options = {}) {
   // 1. Lower & validate graph contract (supports native Device, confined project, and foreign devices).
   const { renderTarget, project } = resolveVerifyInput(deviceOrProject);
   const graph = project.signal;
-  const isInstrument = graph.nodes.some((n) => n.type === 'midi-input');
+  const hasMidiInput = graph.nodes.some((n) => n.type === 'midi-input');
   const inputBusChannels = (project.io?.inputs ?? []).reduce(
     (sum, b) => sum + (b.channels ?? 0),
     0,
@@ -289,7 +287,15 @@ export async function verifyDevice(deviceOrProject, options = {}) {
       typeof c.from === 'number' ? c.from : (c.from?.nodeId ?? c.fromNode ?? c.srcNode ?? c.source);
     return inputNodeIds.has(src);
   });
-  const isEffect = !isInstrument && (hasConnectedAudioInput || inputBusChannels > 0);
+  const hasAudioInput = hasConnectedAudioInput || inputBusChannels > 0;
+  const deviceKind =
+    hasMidiInput && hasAudioInput
+      ? 'midi-effect'
+      : hasMidiInput
+        ? 'instrument'
+        : hasAudioInput
+          ? 'effect'
+          : 'generator';
   const controls = extractControls(project);
   const presets = (project.presets ?? []).slice(0, maxPresets);
   checks.push({
@@ -300,7 +306,7 @@ export async function verifyDevice(deviceOrProject, options = {}) {
       connections: graph.connections.length,
       controls: controls.length,
       presets: presets.length,
-      kind: isInstrument ? 'instrument' : isEffect ? 'effect' : 'generator',
+      kind: deviceKind,
     },
   });
 
@@ -402,13 +408,14 @@ export async function verifyDevice(deviceOrProject, options = {}) {
       modules,
       ...(presetName !== undefined ? { preset: presetName } : {}),
     };
-    if (isInstrument) {
+    if (hasMidiInput) {
       renderOpts.notes = [
         { note: 60, velocity: 100, start: 0.02, duration: exciteSec },
         { note: 64, velocity: 92, start: 0.02, duration: exciteSec },
         { note: 67, velocity: 96, start: 0.02, duration: exciteSec },
       ];
-    } else if (isEffect) {
+    }
+    if (hasAudioInput) {
       renderOpts.input = buildExciteTailInput(frames, exciteFrames, sampleRate, 'chord');
     }
     return renderDevice(renderTarget, renderOpts);
@@ -487,15 +494,16 @@ export async function verifyDevice(deviceOrProject, options = {}) {
       );
     }
 
-    // Multi-window runaway tail check with automatic horizon extension for long feedback-free delays.
+    // Multi-window runaway tail check with automatic extended confirmation render
+    // so long feedback-free delays and slow-bloom cathedral reverbs aren't falsely flagged.
     let tail = { status: 'skipped', firstDb: -Infinity, lastDb: -Infinity };
-    if (isInstrument || isEffect) {
+    if (hasMidiInput || hasAudioInput) {
       tail = inspectTailDecay(outputs, sampleRate, exciteSec);
-      if (tail.needsExtend) {
+      if ((tail.needsExtend || tail.status === 'runaway') && seconds < 4.5) {
         try {
           const extendedRes = await renderForPreset(
             target.preset,
-            Math.min(6.0, Math.max(seconds * 2.5, 4.0)),
+            Math.min(6.0, Math.max(seconds * 3.2, 5.5)),
           );
           tail = inspectTailDecay(extendedRes.outputs, sampleRate, exciteSec);
         } catch {
@@ -550,14 +558,15 @@ export async function verifyDevice(deviceOrProject, options = {}) {
   for (const trial of trialIndices) {
     const token = formatReplayToken(seed, trial);
     const replayCommand = formatReplayCommand(entryLabel, token, sampleRate, modules);
-    const spec = buildFuzzTrial(seed, trial, controls, isInstrument, fuzzSec);
+    const spec = buildFuzzTrial(seed, trial, controls, hasMidiInput, fuzzSec);
     try {
       const res = await renderDevice(renderTarget, {
         sampleRate,
         seconds: fuzzSec,
         controls: spec.controlValues,
         automation: spec.automation,
-        ...(isInstrument ? { notes: spec.notes } : isEffect ? { input: spec.input } : {}),
+        ...(hasMidiInput ? { notes: spec.notes } : {}),
+        ...(hasAudioInput ? { input: spec.input } : {}),
         modules,
       });
       const { stats } = res;
@@ -621,7 +630,7 @@ export async function verifyDevice(deviceOrProject, options = {}) {
     const activeRes = await renderDevice(renderTarget, {
       sampleRate,
       seconds: 0.4,
-      ...(isInstrument
+      ...(hasMidiInput
         ? {
             notes: [
               { note: 60, velocity: 100, start: 0.01, duration: 0.35 },
@@ -629,9 +638,8 @@ export async function verifyDevice(deviceOrProject, options = {}) {
               { note: 67, velocity: 95, start: 0.01, duration: 0.35 },
             ],
           }
-        : isEffect
-          ? { input: 'chord' }
-          : {}),
+        : {}),
+      ...(hasAudioInput ? { input: 'chord' } : {}),
       modules,
     });
     idleCpuPct = idleRes.perf?.cpuPctOfRealtime ?? 0;
@@ -663,7 +671,7 @@ export async function verifyDevice(deviceOrProject, options = {}) {
     ok,
     schemaVersion: 1,
     device: project.name ?? project.id ?? 'device',
-    kind: isInstrument ? 'instrument' : isEffect ? 'effect' : 'generator',
+    kind: deviceKind,
     seed,
     trials: trialIndices.length,
     sampleRate,
@@ -706,7 +714,7 @@ export async function cmdVerify(positionals, flags) {
         '  --confined          Load the device inside the PsychoScript sandbox\n' +
         '  --module <wasm>     Load custom manifold-node-v1 Wasm module (repeatable)',
     );
-    return positionals[0] ? 0 : 2;
+    return flags.help ? 0 : 2;
   }
 
   const entry = positionals[0];

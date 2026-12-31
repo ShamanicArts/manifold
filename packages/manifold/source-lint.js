@@ -162,9 +162,11 @@ function checkParamObject(objExpr, primInfo, issues, contextLabel) {
 
     const numVal = readNumericLiteral(prop.value);
     if (numVal !== null && Array.isArray(pSpec.choices) && pSpec.choices.length > 0) {
-      // Pure numeric choices like octaves ['1', '2', '3', '4'] are genuinely numeric — skip.
+      // Pure numeric choices like octaves ['1', '2', '3', '4'] or explicit choiceValues (e.g. phaser stages [6, 12]) are canonical numeric values — skip.
       const allNumericLabels = pSpec.choices.every((c) => /^-?\d+(\.\d+)?$/.test(String(c)));
-      if (allNumericLabels) continue;
+      const matchesChoiceValue =
+        Array.isArray(pSpec.choiceValues) && pSpec.choiceValues.includes(numVal);
+      if (allNumericLabels || matchesChoiceValue) continue;
       const label = resolveChoiceLabel(pSpec, numVal);
       const { line, column } = locOf(prop);
       const preview = formatChoicesPreview(pSpec.choices);
@@ -370,7 +372,9 @@ export function inspectDeviceSource(source, options = {}) {
               const numVal = readNumericLiteral(prop.value);
               if (numVal !== null && Array.isArray(pSpec.choices) && pSpec.choices.length > 0) {
                 const allNumeric = pSpec.choices.every((c) => /^-?\d+(\.\d+)?$/.test(String(c)));
-                if (!allNumeric) {
+                const matchesChoiceValue =
+                  Array.isArray(pSpec.choiceValues) && pSpec.choiceValues.includes(numVal);
+                if (!allNumeric && !matchesChoiceValue) {
                   const label = resolveChoiceLabel(pSpec, numVal);
                   const { line, column } = locOf(prop);
                   issues.push({
@@ -547,22 +551,36 @@ export function inspectDeviceSource(source, options = {}) {
   // 3. Optional compiled graph & view checks
   const project = options.project;
   if (project?.signal?.nodes) {
-    const nodeCount = project.signal.nodes.length;
-    if (nodeCount > maxNodes) {
+    const nodes = project.signal.nodes;
+    const nodeCount = nodes.length;
+    const maxPolyVoices = nodes.reduce((best, n) => {
+      if (n?.type !== 'voice-allocator') return best;
+      const v = Number(n.voices ?? n.config?.voices ?? n.a ?? 0);
+      return Number.isFinite(v) ? Math.max(best, v) : best;
+    }, 0);
+    const effectiveBudget =
+      maxPolyVoices >= 4 ? Math.max(maxNodes, maxPolyVoices * 64 + 96) : maxNodes;
+    if (nodeCount > effectiveBudget) {
       issues.push({
         code: 'graph-node-budget',
-        severity: nodeCount > maxNodes * 2 ? 'error' : 'warn',
+        severity: 'warn',
         line: 1,
         column: 1,
-        message: `Compiled graph has ${nodeCount} nodes (recommended live browser budget <= ${maxNodes})`,
+        message: `Compiled graph has ${nodeCount} nodes (recommended budget <= ${effectiveBudget})`,
         suggestion:
-          'Trim voice/key range or sub-graph stops (e.g. createTonewheelEngine({ lowNote: 48, highNote: 72, stops: ... })) to keep AudioWorklet CPU safe.',
+          maxPolyVoices >= 4
+            ? 'Ensure idleSleep and v.level() voice sleeping are wired and run `manifold verify` to measure real RT CPU.'
+            : 'Trim redundant sub-graph chains and run `manifold verify` to confirm AudioWorklet RT CPU stays within budget.',
       });
     }
   }
 
+  const hasCustomWebView = Boolean(
+    project?.presentation?.webView ||
+      (Array.isArray(options.view) && options.view.some((c) => c?.type === 'webView')),
+  );
   const view = options.view;
-  if (Array.isArray(view) && view.length) {
+  if (!hasCustomWebView && Array.isArray(view) && view.length) {
     const hasContainerGroups = view.some((c) => c?.type === 'group' || c?.type === 'tabs');
     if (hasContainerGroups) {
       const orphaned = view

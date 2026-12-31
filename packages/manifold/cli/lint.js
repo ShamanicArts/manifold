@@ -268,7 +268,7 @@ export async function cmdLint(positionals, flags) {
         '  --strict     Exit 1 on warnings as well as errors\n' +
         '  --confined   Load the device inside the PsychoScript sandbox',
     );
-    return positionals[0] ? 0 : 2;
+    return flags.help ? 0 : 2;
   }
 
   const entry = resolve(positionals[0]);
