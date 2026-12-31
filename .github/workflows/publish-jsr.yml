@@ -275,6 +275,7 @@ jobs:
           cp target/release/libmanifold_clap.so shell-stage/manifold.clap
           cp target/release/libmanifold_vst3.so shell-stage/manifold.vst3.so
           cp target/release/manifold-editor shell-stage/manifold-editor
+          cp LICENSE THIRD_PARTY_NOTICES.md shell-stage/
           cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
           tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
 
@@ -289,6 +290,7 @@ jobs:
           mkdir -p shell-stage/assets
           cp target/release/libmanifold_clap.dylib shell-stage/manifold.clap.dylib
           cp target/release/libmanifold_vst3.dylib shell-stage/manifold.vst3.dylib
+          cp LICENSE THIRD_PARTY_NOTICES.md shell-stage/
           cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
           tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
 
@@ -304,6 +306,7 @@ jobs:
           mkdir -p shell-stage/assets
           cp target/release/manifold_clap.dll shell-stage/manifold.clap.dll
           cp target/release/manifold_vst3.dll shell-stage/manifold.vst3.dll
+          cp LICENSE THIRD_PARTY_NOTICES.md shell-stage/
           cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
           tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
 
@@ -326,5 +329,5 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           gh release upload "${GITHUB_REF_NAME}" "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" --clobber
           if [ -f manifold-ydsp.wasm ]; then
-            gh release upload "${GITHUB_REF_NAME}" manifold-ydsp.wasm --clobber
+            gh release upload "${GITHUB_REF_NAME}" manifold-ydsp.wasm THIRD_PARTY_NOTICES.md --clobber
           fi

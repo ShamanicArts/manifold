@@ -12,11 +12,24 @@ fn run(command: &mut Command) {
     assert!(status.success(), "{command:?} failed with {status}");
 }
 
+/// Strip Windows extended-length `\\?\` UNC prefix from `canonicalize()` so
+/// CMake and MSBuild `.vcxproj` include paths resolve cleanly on MSVC runners.
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path
+    }
+}
+
 fn resolve_yup_source(out_dir: &std::path::Path) -> PathBuf {
     if let Some(raw) = env::var_os("YDSP_SOURCE_DIR") {
-        let path = PathBuf::from(raw)
-            .canonicalize()
-            .expect("YDSP_SOURCE_DIR path does not exist");
+        let path = strip_verbatim_prefix(
+            PathBuf::from(raw)
+                .canonicalize()
+                .expect("YDSP_SOURCE_DIR path does not exist"),
+        );
         assert!(
             path.join("modules/yup_dsp_jit/yup_dsp_jit.h").is_file(),
             "YDSP_SOURCE_DIR={} is missing modules/yup_dsp_jit/yup_dsp_jit.h",
@@ -73,11 +86,13 @@ fn main() {
 
     let build = out_dir.join("ydsp-build");
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let cmake_source = source.to_string_lossy().replace('\\', "/");
     let mut configure = Command::new("cmake");
     configure
         .args(["-S", "cpp", "-B"])
         .arg(&build)
-        .arg(format!("-DYDSP_SOURCE_DIR={}", source.display()))
+        .arg(format!("-DYDSP_SOURCE_DIR={cmake_source}"))
+        .arg("-DCMAKE_CXX_SCAN_FOR_MODULES=OFF")
         .arg("-DCMAKE_BUILD_TYPE=Release");
     if target_os != "windows"
         && !build.join("CMakeCache.txt").exists()
