@@ -31,7 +31,7 @@ pub struct MdnsServiceSpec {
     pub service_type: String,
     /// Human-readable instance name, e.g. `"Manifold Session Hub"`.
     pub instance_name: String,
-    /// Hostname label without `.local.`, e.g. `"wubulon"`.
+    /// Hostname label without `.local.`, e.g. `"studio-host"`.
     pub host_label: String,
     /// Advertised IPv4 address.
     pub ipv4: Ipv4Addr,

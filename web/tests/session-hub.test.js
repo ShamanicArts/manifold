@@ -305,7 +305,7 @@ test('pure-JS RFC 6762 mDNS encoder advertises _oscjson._tcp & _manifold._tcp an
       {
         serviceType: '_oscjson._tcp',
         instanceName: 'Manifold Session Hub',
-        hostLabel: 'wubulon',
+        hostLabel: 'studio-host',
         ipv4: '192.168.1.42',
         port: 4780,
         txt: ['path=/'],
@@ -313,7 +313,7 @@ test('pure-JS RFC 6762 mDNS encoder advertises _oscjson._tcp & _manifold._tcp an
       {
         serviceType: '_manifold._tcp',
         instanceName: 'Manifold Session Hub',
-        hostLabel: 'wubulon',
+        hostLabel: 'studio-host',
         ipv4: '192.168.1.42',
         port: 4780,
         txt: ['version=1'],
