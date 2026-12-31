@@ -6,7 +6,7 @@ use std::ffi::{CStr, c_char, c_void};
 #[cfg(target_os = "linux")]
 use std::io::BufReader;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossbeam_queue::ArrayQueue;
@@ -16,9 +16,9 @@ use manifold_plugin_host::editor::{
     EditorPreference, EditorRequest, EditorSession, GestureKind, MAX_HEIGHT, MAX_WIDTH, MIN_HEIGHT,
     MIN_WIDTH, creator_parameter_updates, preferred_size,
 };
-use vst3::{Class, ComWrapper, Steinberg::Vst::*, Steinberg::*};
 #[cfg(target_os = "linux")]
-use vst3::{ComPtr, ComRef};
+use vst3::ComRef;
+use vst3::{Class, ComPtr, ComWrapper, Steinberg::Vst::*, Steinberg::*};
 
 use crate::graph_controller::GraphShared;
 use manifold_native::parameters::HOST_SLOT_BASE;
@@ -52,6 +52,9 @@ struct State {
     pending_route: Mutex<Option<u64>>,
     creator: CreatorEdits,
     creator_tick: AtomicU64,
+    plug_view: AtomicUsize,
+    attached: AtomicBool,
+    scale_milli: AtomicU32,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     inbox: Mutex<manifold_plugin_host::editor::EditorInbox>,
 }
@@ -68,9 +71,54 @@ impl State {
             pending_route: Mutex::new(None),
             creator: CreatorEdits::new(),
             creator_tick: AtomicU64::new(0),
+            plug_view: AtomicUsize::new(0),
+            attached: AtomicBool::new(false),
+            scale_milli: AtomicU32::new(1000),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             inbox: Mutex::new(Default::default()),
         })
+    }
+
+    fn supports_host_context_menu(&self) -> bool {
+        let handler = self
+            .shared
+            .handler
+            .lock()
+            .ok()
+            .and_then(|handler| handler.clone());
+        handler
+            .and_then(|h| h.cast::<IComponentHandler3>())
+            .is_some()
+    }
+
+    fn popup_host_context_menu(&self, id: u32, x: i32, y: i32) -> bool {
+        if !self.attached.load(Ordering::Acquire) {
+            return false;
+        }
+        let plug_view = self.plug_view.load(Ordering::Acquire) as *mut IPlugView;
+        if plug_view.is_null() {
+            return false;
+        }
+        let handler = self
+            .shared
+            .handler
+            .lock()
+            .ok()
+            .and_then(|handler| handler.clone());
+        let Some(handler) = handler else {
+            return false;
+        };
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        let (px, py) = {
+            let factor = f64::from(self.scale_milli.load(Ordering::Acquire).max(500)) / 1000.0;
+            (
+                (f64::from(x) * factor).round() as i32,
+                (f64::from(y) * factor).round() as i32,
+            )
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        let (px, py) = (x, y);
+        popup_vst3_context_menu(&handler, plug_view, id, px, py)
     }
 
     /// Route one decoded editor request into the tick's queues. `retry`
@@ -123,7 +171,15 @@ impl State {
         } else {
             self.shared.snapshot()
         };
-        document.is_some_and(|document| self.link.send_state(document, crate::product::editor()))
+        document.is_some_and(|mut document| {
+            if let Some(obj) = document.as_object_mut() {
+                obj.insert(
+                    "hostContextMenu".to_owned(),
+                    serde_json::Value::Bool(self.supports_host_context_menu()),
+                );
+            }
+            self.link.send_state(document, crate::product::editor())
+        })
     }
 
     fn tick(&self) {
@@ -320,6 +376,10 @@ impl State {
                     }
                     Err(reason) => Some((format!("Quality mode unchanged: {reason}."), None)),
                 },
+                EditorRequest::ParameterContextMenu { id, x, y } => {
+                    self.popup_host_context_menu(id, x, y);
+                    None
+                }
                 EditorRequest::Ready
                 | EditorRequest::Gesture { .. }
                 | EditorRequest::MidiNote { .. }
@@ -508,6 +568,7 @@ impl View {
 }
 impl Drop for View {
     fn drop(&mut self) {
+        self.state.plug_view.store(0, Ordering::Release);
         self.stop_timer();
         self.state.stop();
     }
@@ -527,8 +588,9 @@ impl IPlugViewContentScaleSupportTrait for View {
         if backend(self.state.shared.has_creator()) != EditorBackend::Native {
             return kResultFalse;
         }
-        self.scale_milli
-            .store((factor * 1000.0).round() as u32, Ordering::Release);
+        let milli = (factor * 1000.0).round() as u32;
+        self.scale_milli.store(milli, Ordering::Release);
+        self.state.scale_milli.store(milli, Ordering::Release);
         if self.state.link.is_open() {
             self.state.link.set_scale(factor);
         }
@@ -614,6 +676,7 @@ impl IPlugViewTrait for View {
             (session, creator)
         };
         if self.state.link.install(session, creator) {
+            self.state.attached.store(true, Ordering::Release);
             let scale = self.scale_milli.load(Ordering::Acquire) as f32 / 1000.0;
             if (scale - 1.0).abs() > 1e-3 {
                 self.state.link.set_scale(scale);
@@ -625,6 +688,7 @@ impl IPlugViewTrait for View {
     }
 
     unsafe fn removed(&self) -> tresult {
+        self.state.attached.store(false, Ordering::Release);
         self.state.stop();
         kResultOk
     }
@@ -761,6 +825,27 @@ impl IPlugViewTrait for View {
     }
 }
 
+fn popup_vst3_context_menu(
+    handler: &ComPtr<IComponentHandler>,
+    plug_view: *mut IPlugView,
+    id: u32,
+    x: i32,
+    y: i32,
+) -> bool {
+    if plug_view.is_null() {
+        return false;
+    }
+    let Some(handler3) = handler.cast::<IComponentHandler3>() else {
+        return false;
+    };
+    let param_id: ParamID = id;
+    let raw_menu = unsafe { handler3.createContextMenu(plug_view, &param_id) };
+    let Some(menu) = (unsafe { ComPtr::from_raw(raw_menu) }) else {
+        return false;
+    };
+    unsafe { menu.popup(x, y) == kResultOk }
+}
+
 pub(crate) fn create_view(name: *const c_char, shared: Arc<GraphShared>) -> *mut IPlugView {
     if name.is_null()
         || unsafe { CStr::from_ptr(name) }.to_bytes() != b"editor"
@@ -768,10 +853,14 @@ pub(crate) fn create_view(name: *const c_char, shared: Arc<GraphShared>) -> *mut
     {
         return null_mut();
     }
-    ComWrapper::new(View::new(shared))
+    let view = View::new(shared);
+    let state = view.state.clone();
+    let ptr = ComWrapper::new(view)
         .to_com_ptr::<IPlugView>()
         .unwrap()
-        .into_raw()
+        .into_raw();
+    state.plug_view.store(ptr as usize, Ordering::Release);
+    ptr
 }
 
 /// Native egui for the standard face, WebView for authored web faces,
@@ -869,5 +958,171 @@ mod tests {
             (9, Some('\0'), 1)
         );
         assert_eq!(translate_vst3_key(b'\t' as u16, 0, 0), (1, Some('\t'), 0));
+    }
+
+    struct MockContextMenu {
+        popped: Arc<Mutex<Option<(i32, i32)>>>,
+        dropped: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl Drop for MockContextMenu {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::Release);
+        }
+    }
+    impl Class for MockContextMenu {
+        type Interfaces = (IContextMenu,);
+    }
+    impl IContextMenuTrait for MockContextMenu {
+        unsafe fn getItemCount(&self) -> int32 {
+            0
+        }
+        unsafe fn getItem(
+            &self,
+            _index: int32,
+            _item: *mut IContextMenu_::Item,
+            _target: *mut *mut IContextMenuTarget,
+        ) -> tresult {
+            kResultFalse
+        }
+        unsafe fn addItem(
+            &self,
+            _item: *const IContextMenu_::Item,
+            _target: *mut IContextMenuTarget,
+        ) -> tresult {
+            kResultOk
+        }
+        unsafe fn removeItem(
+            &self,
+            _item: *const IContextMenu_::Item,
+            _target: *mut IContextMenuTarget,
+        ) -> tresult {
+            kResultOk
+        }
+        unsafe fn popup(&self, x: UCoord, y: UCoord) -> tresult {
+            *self.popped.lock().unwrap() = Some((x, y));
+            kResultOk
+        }
+    }
+
+    struct MockHandlerWithMenu {
+        seen_param: Arc<Mutex<Option<(usize, u32)>>>,
+        popped: Arc<Mutex<Option<(i32, i32)>>>,
+        menu_dropped: Arc<std::sync::atomic::AtomicBool>,
+        return_null: bool,
+    }
+    impl Class for MockHandlerWithMenu {
+        type Interfaces = (IComponentHandler, IComponentHandler3);
+    }
+    impl IComponentHandlerTrait for MockHandlerWithMenu {
+        unsafe fn beginEdit(&self, _id: ParamID) -> tresult {
+            kResultOk
+        }
+        unsafe fn performEdit(&self, _id: ParamID, _value: ParamValue) -> tresult {
+            kResultOk
+        }
+        unsafe fn endEdit(&self, _id: ParamID) -> tresult {
+            kResultOk
+        }
+        unsafe fn restartComponent(&self, _flags: int32) -> tresult {
+            kResultOk
+        }
+    }
+    impl IComponentHandler3Trait for MockHandlerWithMenu {
+        unsafe fn createContextMenu(
+            &self,
+            plug_view: *mut IPlugView,
+            param_id: *const ParamID,
+        ) -> *mut IContextMenu {
+            let pid = unsafe { *param_id };
+            *self.seen_param.lock().unwrap() = Some((plug_view as usize, pid));
+            if self.return_null {
+                return null_mut();
+            }
+            ComWrapper::new(MockContextMenu {
+                popped: self.popped.clone(),
+                dropped: self.menu_dropped.clone(),
+            })
+            .to_com_ptr::<IContextMenu>()
+            .unwrap()
+            .into_raw()
+        }
+    }
+
+    struct MockBasicHandler;
+    impl Class for MockBasicHandler {
+        type Interfaces = (IComponentHandler,);
+    }
+    impl IComponentHandlerTrait for MockBasicHandler {
+        unsafe fn beginEdit(&self, _id: ParamID) -> tresult {
+            kResultOk
+        }
+        unsafe fn performEdit(&self, _id: ParamID, _value: ParamValue) -> tresult {
+            kResultOk
+        }
+        unsafe fn endEdit(&self, _id: ParamID) -> tresult {
+            kResultOk
+        }
+        unsafe fn restartComponent(&self, _flags: int32) -> tresult {
+            kResultOk
+        }
+    }
+
+    #[test]
+    fn vst3_context_menu_invokes_handler3_popup_and_releases_menu() {
+        let seen_param = Arc::new(Mutex::new(None));
+        let popped = Arc::new(Mutex::new(None));
+        let menu_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handler = ComWrapper::new(MockHandlerWithMenu {
+            seen_param: seen_param.clone(),
+            popped: popped.clone(),
+            menu_dropped: menu_dropped.clone(),
+            return_null: false,
+        })
+        .to_com_ptr::<IComponentHandler>()
+        .unwrap();
+        let fake_view = 0x1234usize as *mut IPlugView;
+        assert!(popup_vst3_context_menu(
+            &handler,
+            fake_view,
+            HOST_SLOT_BASE + 5,
+            210,
+            95
+        ));
+        assert_eq!(
+            *seen_param.lock().unwrap(),
+            Some((0x1234, HOST_SLOT_BASE + 5))
+        );
+        assert_eq!(*popped.lock().unwrap(), Some((210, 95)));
+        assert!(
+            menu_dropped.load(Ordering::Acquire),
+            "IContextMenu COM ref must be released after popup"
+        );
+
+        let null_handler = ComWrapper::new(MockHandlerWithMenu {
+            seen_param: Arc::new(Mutex::new(None)),
+            popped: Arc::new(Mutex::new(None)),
+            menu_dropped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            return_null: true,
+        })
+        .to_com_ptr::<IComponentHandler>()
+        .unwrap();
+        assert!(!popup_vst3_context_menu(
+            &null_handler,
+            fake_view,
+            HOST_SLOT_BASE,
+            10,
+            20
+        ));
+
+        let basic_handler = ComWrapper::new(MockBasicHandler)
+            .to_com_ptr::<IComponentHandler>()
+            .unwrap();
+        assert!(!popup_vst3_context_menu(
+            &basic_handler,
+            fake_view,
+            HOST_SLOT_BASE,
+            10,
+            20
+        ));
     }
 }

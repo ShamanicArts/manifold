@@ -29,6 +29,8 @@ export interface CustomViewAPI {
     patch: Record<string, unknown>,
     options?: { readonly replace?: boolean },
   ): Record<string, unknown>;
+  /** Ask the native DAW host to open its parameter context menu (VST3 IComponentHandler3 / CLAP context-menu) at editor coordinates. Returns `false` when unavailable. */
+  openHostParameterMenu(path: string, coords?: { x?: number; y?: number }): boolean;
   network(): Record<string, unknown> | null;
   configureNetwork(config: Record<string, unknown>): Promise<unknown>;
   quality(): Record<string, unknown> | null;
@@ -84,6 +86,7 @@ export function mountCustomView(
         patch: Record<string, unknown>,
         options?: { readonly replace?: boolean },
       ) => Record<string, unknown>;
+      openHostParameterMenu?: (path: string, coords?: { x?: number; y?: number }) => boolean;
       network?: () => Record<string, unknown> | null;
       configureNetwork?: (config: Record<string, unknown>) => Promise<unknown>;
       quality?: () => Record<string, unknown> | null;
@@ -106,6 +109,7 @@ export function mountCustomView(
     analysis?: () => AudioAnalysis | null;
     beginGesture?: (path: string) => boolean | void;
     endGesture?: (path: string) => boolean | void;
+    openHostParameterMenu?: (path: string, coords?: { x?: number; y?: number }) => boolean;
     network?: () => Record<string, unknown> | null;
     configureNetwork?: (config: Record<string, unknown>) => Promise<unknown>;
     quality?: () => Record<string, unknown> | null;

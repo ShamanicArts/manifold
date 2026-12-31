@@ -172,6 +172,7 @@ export function pluginRuntime(device, send) {
       ? { ...device.editorState }
       : {};
   let supportsResourceAck = Boolean(device.resourceAck);
+  let supportsHostContextMenu = Boolean(device.hostContextMenu);
   let nextResourceRequestId = 1;
   const pendingResourceUploads = new Map();
   let latestNodeMeters = {};
@@ -328,6 +329,9 @@ export function pluginRuntime(device, send) {
   }
 
   function receive(document) {
+    if (typeof document.hostContextMenu === 'boolean') {
+      supportsHostContextMenu = document.hostContextMenu;
+    }
     const controls = new Map(
       (document.controls ?? []).map((c) => [key(c.nodeId, c.parameterId), c]),
     );
@@ -704,6 +708,10 @@ export function pluginRuntime(device, send) {
       return;
     }
 
+    if (command.operation === 'parameter.contextMenu') {
+      return openHostParameterMenu(command.path, { x: command.x, y: command.y });
+    }
+
     if (command.operation !== 'parameter.set' && command.operation !== 'parameter.batch')
       throw new Error('Unsupported native editor operation: ' + command.operation);
     const edits = command.operation === 'parameter.batch' ? command.edits : [command];
@@ -863,6 +871,16 @@ export function pluginRuntime(device, send) {
     return cloneEditorStateObj(latestEditorState);
   }
 
+  function openHostParameterMenu(path, coords = {}) {
+    if (!supportsHostContextMenu) return false;
+    if (typeof path !== 'string' || !path) return false;
+    const c = byPath.get(path) ?? byPath.get(path.startsWith('/') ? path.slice(1) : '/' + path);
+    if (!c || !Number.isInteger(c.id)) return false;
+    const x = Number.isFinite(coords?.x) ? Math.round(coords.x) : 0;
+    const y = Number.isFinite(coords?.y) ? Math.round(coords.y) : 0;
+    send({ kind: 'parameter-context-menu', id: c.id, x, y });
+    return true;
+  }
   return {
     receive,
     receiveResourceResult,
@@ -876,6 +894,7 @@ export function pluginRuntime(device, send) {
     hasActiveGestures,
     getEditorState,
     setEditorState,
+    openHostParameterMenu,
     snapshot: () => state,
     analysis: () => latestAnalysis,
     nodeMeters: () => latestNodeMeters,

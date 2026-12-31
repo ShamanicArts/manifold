@@ -251,3 +251,63 @@ test('pluginRuntime exposes nodeMeters(), readMeter(nodeIdOrPath, slot), snapsho
   assert.deepEqual(runtime.snapshot().nodeMeters, { 12: [-6.25] });
   mounted.dispose();
 });
+
+test('pluginRuntime.openHostParameterMenu and CustomViewAPI forward parameter-context-menu IPC', async () => {
+  const HOST_SLOT_ID = 0x0100_0004;
+  const sent = [];
+  const runtime = pluginRuntime(
+    {
+      name: 'Menu Synth',
+      endpoints: [{ path: '/gain', nodeId: 4, id: 0 }],
+      initialParameters: [{ nodeId: 4, id: 0, value: 0.5 }],
+    },
+    (msg) => sent.push(msg),
+  );
+  // Host has not advertised context-menu support yet -> returns false cleanly so fallback menu can open.
+  runtime.receive({
+    nodes: [{ id: 4, type: 'gain' }],
+    connections: [],
+    hostContextMenu: false,
+    controls: [{ id: HOST_SLOT_ID, nodeId: 4, parameterId: 0, min: 0, max: 2, normalized: 0.25 }],
+  });
+  assert.equal(runtime.openHostParameterMenu('/gain', { x: 10, y: 10 }), false);
+  assert.equal(sent.length, 0);
+
+  // Host advertises context-menu support -> forwards real HOST_SLOT_BASE parameter ID.
+  runtime.receive({
+    nodes: [{ id: 4, type: 'gain' }],
+    connections: [],
+    hostContextMenu: true,
+    controls: [{ id: HOST_SLOT_ID, nodeId: 4, parameterId: 0, min: 0, max: 2, normalized: 0.25 }],
+  });
+
+  assert.equal(runtime.openHostParameterMenu('/gain', { x: 142.6, y: 88.2 }), true);
+  assert.equal(runtime.openHostParameterMenu('gain', { x: 12, y: 34 }), true);
+  assert.equal(runtime.openHostParameterMenu('/unknown', { x: 10, y: 10 }), false);
+  assert.deepEqual(sent, [
+    { kind: 'parameter-context-menu', id: HOST_SLOT_ID, x: 143, y: 88 },
+    { kind: 'parameter-context-menu', id: HOST_SLOT_ID, x: 12, y: 34 },
+  ]);
+
+  sent.length = 0;
+  const el = { style: {}, replaceChildren() {} };
+  const mounted = await mountCustomView(
+    el,
+    {
+      version: 1,
+      role: 'instrument',
+      source: `export default function view() {
+        return {
+          mount(el, api) {
+            el.pop = (p, coords) => api.openHostParameterMenu(p, coords);
+            return { update() {}, dispose() {} };
+          }
+        };
+      }`,
+    },
+    runtime,
+  );
+  assert.equal(el.pop('/gain', { x: 50, y: 60 }), true);
+  assert.deepEqual(sent, [{ kind: 'parameter-context-menu', id: HOST_SLOT_ID, x: 50, y: 60 }]);
+  mounted.dispose();
+});

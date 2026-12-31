@@ -7,6 +7,10 @@ use std::io::BufReader;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use clap_sys::ext::context_menu::{
+    CLAP_CONTEXT_MENU_TARGET_KIND_PARAM, CLAP_EXT_CONTEXT_MENU, CLAP_EXT_CONTEXT_MENU_COMPAT,
+    clap_context_menu_target, clap_host_context_menu,
+};
 use clap_sys::ext::gui::{clap_plugin_gui, clap_window};
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_host_params};
 use clap_sys::host::clap_host;
@@ -111,7 +115,13 @@ impl GuiState {
         } else {
             instance.presentation()
         };
-        if let Some(document) = document {
+        if let Some(mut document) = document {
+            if let Some(obj) = document.as_object_mut() {
+                obj.insert(
+                    "hostContextMenu".to_owned(),
+                    serde_json::Value::Bool(host_supports_context_menu(instance.host)),
+                );
+            }
             instance.push_remote_presentation(document.clone());
             self.link.send_state(document, crate::product::editor());
         }
@@ -243,6 +253,20 @@ impl GuiState {
                     let _ = self.link.quality_status(&instance.quality_status_json());
                     self.refresh.store(true, Ordering::Release);
                 }
+                EditorRequest::ParameterContextMenu { id, x, y } => {
+                    #[cfg(any(target_os = "linux", target_os = "windows"))]
+                    let (px, py) = {
+                        let factor =
+                            f64::from(self.scale_milli.load(Ordering::Acquire).max(500)) / 1000.0;
+                        (
+                            (f64::from(x) * factor).round() as i32,
+                            (f64::from(y) * factor).round() as i32,
+                        )
+                    };
+                    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+                    let (px, py) = (x, y);
+                    popup_host_context_menu(instance.host, id, px, py);
+                }
                 _ => {}
             }
         }
@@ -328,6 +352,51 @@ pub(super) fn request_flush(host: *const clap_host) {
             }
         }
     }
+}
+
+fn query_host_context_menu(host: *const clap_host) -> Option<&'static clap_host_context_menu> {
+    if host.is_null() {
+        return None;
+    }
+    let get = unsafe { (*host).get_extension }?;
+    let mut extension = unsafe { get(host, CLAP_EXT_CONTEXT_MENU.as_ptr()) };
+    if extension.is_null() {
+        extension = unsafe { get(host, CLAP_EXT_CONTEXT_MENU_COMPAT.as_ptr()) };
+    }
+    if extension.is_null() {
+        return None;
+    }
+    Some(unsafe { &*(extension as *const clap_host_context_menu) })
+}
+
+fn host_supports_context_menu(host: *const clap_host) -> bool {
+    let Some(menu) = query_host_context_menu(host) else {
+        return false;
+    };
+    if menu.popup.is_none() {
+        return false;
+    }
+    menu.can_popup
+        .is_none_or(|can_popup| unsafe { can_popup(host) })
+}
+
+fn popup_host_context_menu(host: *const clap_host, id: u32, x: i32, y: i32) -> bool {
+    let Some(menu) = query_host_context_menu(host) else {
+        return false;
+    };
+    if let Some(can_popup) = menu.can_popup
+        && !unsafe { can_popup(host) }
+    {
+        return false;
+    }
+    let Some(popup) = menu.popup else {
+        return false;
+    };
+    let target = clap_context_menu_target {
+        kind: CLAP_CONTEXT_MENU_TARGET_KIND_PARAM,
+        id,
+    };
+    unsafe { popup(host, &target, 0, x, y) }
 }
 #[cfg(target_os = "linux")]
 fn bundle() -> Option<EditorBundle> {
@@ -511,7 +580,8 @@ pub(crate) fn handle(instance: &Instance, request: EditorRequest) {
         | EditorRequest::ResourceUpload { .. }
         | EditorRequest::NetworkConfigure(_)
         | EditorRequest::NetworkStatus
-        | EditorRequest::QualitySetMode(_)) => gui.submit(instance.host, action),
+        | EditorRequest::QualitySetMode(_)
+        | EditorRequest::ParameterContextMenu { .. }) => gui.submit(instance.host, action),
     }
 }
 
@@ -828,5 +898,95 @@ mod assignment_tests {
         let moved = reassigned(&instance, HOST_SLOT_BASE + 1, 17).unwrap();
         fixture::assert_mixer_assignments(&moved, 17, 0);
         assert!(instance.restore(moved));
+    }
+
+    #[test]
+    fn clap_host_context_menu_popup_forwards_param_target_and_falls_back_gracefully() {
+        use std::ffi::c_void;
+        use std::sync::Mutex;
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct PopupCall {
+            kind: u32,
+            id: u32,
+            screen: i32,
+            x: i32,
+            y: i32,
+        }
+
+        static LAST_CALL: Mutex<Option<PopupCall>> = Mutex::new(None);
+        static CAN_POPUP: AtomicBool = AtomicBool::new(true);
+
+        unsafe extern "C" fn mock_can_popup(_host: *const clap_host) -> bool {
+            CAN_POPUP.load(Ordering::Acquire)
+        }
+        unsafe extern "C" fn mock_popup(
+            _host: *const clap_host,
+            target: *const clap_context_menu_target,
+            screen_index: i32,
+            x: i32,
+            y: i32,
+        ) -> bool {
+            let t = unsafe { *target };
+            *LAST_CALL.lock().unwrap() = Some(PopupCall {
+                kind: t.kind,
+                id: t.id,
+                screen: screen_index,
+                x,
+                y,
+            });
+            true
+        }
+        static MENU_EXT: clap_host_context_menu = clap_host_context_menu {
+            populate: None,
+            perform: None,
+            can_popup: Some(mock_can_popup),
+            popup: Some(mock_popup),
+        };
+        unsafe extern "C" fn mock_get_ext(
+            _host: *const clap_host,
+            ext_id: *const c_char,
+        ) -> *const c_void {
+            if !ext_id.is_null() && unsafe { CStr::from_ptr(ext_id) } == CLAP_EXT_CONTEXT_MENU {
+                &MENU_EXT as *const clap_host_context_menu as *const c_void
+            } else {
+                std::ptr::null()
+            }
+        }
+        let host = clap_host {
+            clap_version: clap_sys::version::CLAP_VERSION,
+            host_data: std::ptr::null_mut(),
+            name: c"TestHost".as_ptr(),
+            vendor: c"Test".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"1.0".as_ptr(),
+            get_extension: Some(mock_get_ext),
+            request_restart: None,
+            request_process: None,
+            request_callback: None,
+        };
+
+        CAN_POPUP.store(true, Ordering::Release);
+        *LAST_CALL.lock().unwrap() = None;
+        assert!(popup_host_context_menu(&host, HOST_SLOT_BASE + 3, 180, 72));
+        assert_eq!(
+            *LAST_CALL.lock().unwrap(),
+            Some(PopupCall {
+                kind: CLAP_CONTEXT_MENU_TARGET_KIND_PARAM,
+                id: HOST_SLOT_BASE + 3,
+                screen: 0,
+                x: 180,
+                y: 72,
+            })
+        );
+
+        CAN_POPUP.store(false, Ordering::Release);
+        assert!(!popup_host_context_menu(&host, HOST_SLOT_BASE + 3, 180, 72));
+        assert!(!popup_host_context_menu(
+            std::ptr::null(),
+            HOST_SLOT_BASE,
+            0,
+            0
+        ));
     }
 }

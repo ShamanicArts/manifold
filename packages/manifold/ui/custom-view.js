@@ -27,6 +27,7 @@ export async function mountCustomView(
     analysis = () => null,
     beginGesture: optBeginGesture,
     endGesture: optEndGesture,
+    openHostParameterMenu: optOpenHostParameterMenu,
     network: optNetwork,
     configureNetwork: optConfigureNetwork,
     quality: optQuality,
@@ -97,6 +98,15 @@ export async function mountCustomView(
   const flushOpenGestures = () => {
     if (openGestures.size === 0) return;
     for (const path of [...openGestures]) endGesture(path);
+  };
+  const openHostParameterMenu = (path, coords = {}) => {
+    if (typeof optOpenHostParameterMenu === 'function') {
+      return Boolean(optOpenHostParameterMenu(path, coords));
+    }
+    if (typeof runtime.openHostParameterMenu === 'function') {
+      return Boolean(runtime.openHostParameterMenu(path, coords));
+    }
+    return false;
   };
   const network = () => {
     if (typeof optNetwork === 'function') return optNetwork();
@@ -207,6 +217,7 @@ export async function mountCustomView(
     hasActiveGestures,
     getEditorState,
     setEditorState,
+    openHostParameterMenu,
     network,
     configureNetwork,
     quality,

@@ -756,6 +756,14 @@ pub enum EditorRequest {
         state: Value,
         merge: bool,
     },
+    /// Ask the DAW host to open its native context menu for a host-visible
+    /// parameter (VST3 `IComponentHandler3::createContextMenu` / CLAP
+    /// `CLAP_EXT_CONTEXT_MENU::popup`) at editor-local coordinates `(x, y)`.
+    ParameterContextMenu {
+        id: u32,
+        x: i32,
+        y: i32,
+    },
 }
 
 /// Maximum serialized byte size for persisted non-audio `editorState`.
@@ -1290,6 +1298,21 @@ impl EditorInbox {
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
                 Some(EditorRequest::EditorStateSet { state, merge })
+            }
+            "parameter-context-menu" => {
+                let id = message["id"]
+                    .as_u64()
+                    .and_then(|id| u32::try_from(id).ok())
+                    .filter(|id| *id >= HOST_SLOT_BASE)?;
+                let x = message["x"]
+                    .as_f64()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.round().clamp(-32_768.0, 32_768.0) as i32)?;
+                let y = message["y"]
+                    .as_f64()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.round().clamp(-32_768.0, 32_768.0) as i32)?;
+                Some(EditorRequest::ParameterContextMenu { id, x, y })
             }
             _ => None,
         }
@@ -2503,6 +2526,26 @@ mod tests {
         assert!(
             inbox
                 .decode(&json!({"kind":"gesture-begin","id":id,"version":2}).to_string())
+                .is_none()
+        );
+        assert_eq!(
+            inbox.decode(&line(
+                json!({"kind":"parameter-context-menu","id":id,"x":142.6,"y":88.2})
+            )),
+            Some(EditorRequest::ParameterContextMenu { id, x: 143, y: 88 })
+        );
+        assert!(
+            inbox
+                .decode(&line(
+                    json!({"kind":"parameter-context-menu","id":3,"x":10,"y":20})
+                ))
+                .is_none()
+        );
+        assert!(
+            inbox
+                .decode(&line(
+                    json!({"kind":"parameter-context-menu","id":id,"x":"bad","y":20})
+                ))
                 .is_none()
         );
     }
