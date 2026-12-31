@@ -683,6 +683,28 @@ impl CustomNode for AutomationLaneNode {
     fn parameter_target(&self, id: u32) -> Option<f32> {
         self.0.target_parameter(id)
     }
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+        let valid_slot = matches!(
+            (slot, meta),
+            (0, [1.0, ..]) | (1, [2.0, 0.0, ..]) | (2, [2.0, 1.0, ..])
+        );
+        valid_slot && kind == resource::OPAQUE_STATE && self.0.receive_patterns(meta, data)
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        match band {
+            0 => self
+                .0
+                .has_pattern_bank()
+                .then(|| self.0.active_pattern_slot() as f32),
+            1 => self
+                .0
+                .has_pattern_bank()
+                .then(|| f32::from(self.0.pattern_swap_pending())),
+            2 => Some(f32::from(self.0.deadline_active())),
+            3 => Some(self.0.deadline_progress()),
+            _ => None,
+        }
+    }
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
         self.0.apply_command(opcode, args)
     }
@@ -759,6 +781,16 @@ pub fn automation_lane_factory() -> AutomationLaneFactory {
             ),
             param(PARAM_LOOP, "loopEnabled", "Loop", 0.0, 1.0, 1.0, "", true),
             param(PARAM_PRESET, "preset", "Curve", 0.0, 5.0, 3.0, "", true),
+            param(
+                PARAM_PATTERN_SLOT,
+                "patternSlot",
+                "Launch",
+                0.0,
+                1.0,
+                0.0,
+                "",
+                true,
+            ),
         ],
     })
 }

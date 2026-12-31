@@ -15,6 +15,9 @@ pub const CAPTURE_COARSE_FACTOR: usize = 16;
 pub const CAPTURE_COARSE_BLOCK: usize = CAPTURE_PEAK_BLOCK * CAPTURE_COARSE_FACTOR;
 pub const SEAM_CROSSFADE_FRAMES: usize = 4410;
 pub const SEEK_CROSSFADE_FRAMES: u32 = 64;
+/// Mandatory overlap crossfade length for record↔loop mode switches, commit swaps, and undo swaps.
+pub const MODE_CROSSFADE_FRAMES: usize = 256;
+pub const CMD_LOOP_UNDO: u32 = 1;
 
 /// Rolling interleaved-stereo capture ring with a 2-level prepared peak pyramid
 /// (64-frame fine blocks + 1024-frame coarse blocks) so a presentation can ask
@@ -172,6 +175,10 @@ pub struct LoopBuffer {
     active: usize,
     length: usize,
     bars: f32,
+    undo_slot: usize,
+    undo_length: usize,
+    undo_bars: f32,
+    undo_available: bool,
     commit: Option<Commit>,
     loading: Option<Loading>,
     /// Bumped on every swap or clear, so a host copying the loop can tell
@@ -195,6 +202,10 @@ impl LoopBuffer {
             active: 0,
             length: 0,
             bars: 0.0,
+            undo_slot: 1,
+            undo_length: 0,
+            undo_bars: 0.0,
+            undo_available: false,
             commit: None,
             loading: None,
             generation: 0,
@@ -205,6 +216,12 @@ impl LoopBuffer {
     }
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+    pub fn active_slot(&self) -> usize {
+        self.active
+    }
+    pub fn can_undo(&self) -> bool {
+        self.undo_available && !self.busy()
     }
     pub fn length(&self) -> usize {
         self.length
@@ -224,15 +241,43 @@ impl LoopBuffer {
     pub fn sample(&self, frame: usize, channel: usize) -> f32 {
         self.loops[self.active][frame * 2 + channel]
     }
+    /// Read a sample from a specific internal bank slot (used for overlap crossfades).
+    pub fn sample_slot(&self, slot: usize, frame: usize, channel: usize) -> f32 {
+        self.loops[slot & 1][frame * 2 + channel]
+    }
     pub fn active_pcm(&self) -> &[f32] {
         &self.loops[self.active][..self.length * 2]
     }
     pub fn clear(&mut self) {
         self.commit = None;
         self.loading = None;
+        if self.length > 0 {
+            self.undo_slot = self.active;
+            self.undo_length = self.length;
+            self.undo_bars = self.bars;
+            self.undo_available = true;
+        }
         self.length = 0;
         self.bars = 0.0;
         self.generation += 1;
+    }
+    /// 1-level O(1) non-destructive Undo/Redo swap across the pre-allocated double buffer.
+    /// Returns `Some((previous_active_slot, previous_length))` on success for overlap crossfading.
+    pub fn undo(&mut self) -> Option<(usize, usize)> {
+        if self.busy() || !self.undo_available {
+            return None;
+        }
+        let prev_slot = self.active;
+        let prev_length = self.length;
+        let prev_bars = self.bars;
+        self.active = self.undo_slot;
+        self.length = self.undo_length;
+        self.bars = self.undo_bars;
+        self.undo_slot = prev_slot;
+        self.undo_length = prev_length;
+        self.undo_bars = prev_bars;
+        self.generation += 1;
+        Some((prev_slot, prev_length))
     }
     /// Schedule a commit of the most recent `frames` frames of `ring`. With
     /// overdub the existing loop is summed in; the longer length wins unless
@@ -321,6 +366,10 @@ impl LoopBuffer {
         }
         job.copied = end;
         if end == job.target {
+            self.undo_slot = self.active;
+            self.undo_length = self.length;
+            self.undo_bars = self.bars;
+            self.undo_available = true;
             self.active = next;
             self.length = job.target;
             self.generation += 1;
@@ -377,6 +426,10 @@ impl LoopBuffer {
         if job.copied != job.frames {
             return None;
         }
+        self.undo_slot = self.active;
+        self.undo_length = self.length;
+        self.undo_bars = self.bars;
+        self.undo_available = true;
         self.active = 1 - self.active;
         self.length = job.frames;
         self.bars = job.bars;
@@ -516,7 +569,8 @@ impl Playhead {
 }
 
 /// One looping layer: capture ring, loop buffer and playhead with the
-/// per-layer transport flags Main's bundle exposed.
+/// per-layer transport flags Main's bundle exposed, plus 1-level undo and
+/// mandatory overlap crossfades across record↔loop and buffer swap boundaries.
 pub struct LoopLayer {
     pub capture: CaptureRing,
     pub buffer: LoopBuffer,
@@ -524,6 +578,14 @@ pub struct LoopLayer {
     pub playing: bool,
     pub muted: bool,
     pub volume: f32,
+    xfade_remaining: usize,
+    xfade_total: usize,
+    xfade_use_slot: bool,
+    xfade_from_slot: usize,
+    xfade_from_length: usize,
+    xfade_from_pos: f64,
+    xfade_from_sample: [f32; 2],
+    last_out: [f32; 2],
 }
 
 impl LoopLayer {
@@ -535,6 +597,14 @@ impl LoopLayer {
             playing: false,
             muted: false,
             volume: 1.0,
+            xfade_remaining: 0,
+            xfade_total: 0,
+            xfade_use_slot: false,
+            xfade_from_slot: 0,
+            xfade_from_length: 0,
+            xfade_from_pos: 0.0,
+            xfade_from_sample: [0.0; 2],
+            last_out: [0.0; 2],
         }
     }
     pub fn capacity(&self) -> usize {
@@ -542,6 +612,9 @@ impl LoopLayer {
     }
     pub fn length(&self) -> usize {
         self.buffer.length()
+    }
+    pub fn can_undo(&self) -> bool {
+        self.buffer.can_undo()
     }
     /// Normalized playhead position, 0 when empty.
     pub fn position(&self) -> f64 {
@@ -558,6 +631,33 @@ impl LoopLayer {
     pub fn capture_peak(&self, start_ago: usize, end_ago: usize) -> f32 {
         self.capture.peak(start_ago, end_ago)
     }
+    fn start_slot_crossfade(&mut self, from_slot: usize, from_length: usize, from_pos: f64) {
+        let fade = MODE_CROSSFADE_FRAMES
+            .min(from_length)
+            .min(self.buffer.length());
+        if fade >= MODE_CROSSFADE_FRAMES {
+            self.xfade_remaining = fade;
+            self.xfade_total = fade;
+            self.xfade_use_slot = true;
+            self.xfade_from_slot = from_slot;
+            self.xfade_from_length = from_length;
+            self.xfade_from_pos = from_pos.rem_euclid(from_length as f64);
+        }
+    }
+    fn start_sample_crossfade(&mut self, from: [f32; 2]) {
+        if self.buffer.length() >= MODE_CROSSFADE_FRAMES {
+            self.xfade_remaining = MODE_CROSSFADE_FRAMES;
+            self.xfade_total = MODE_CROSSFADE_FRAMES;
+            self.xfade_use_slot = false;
+            self.xfade_from_sample = from;
+        }
+    }
+    /// Trigger an overlap crossfade on an explicit record↔loop / overdub mode switch.
+    pub fn trigger_mode_crossfade(&mut self) {
+        if self.playing && self.buffer.length() >= MODE_CROSSFADE_FRAMES {
+            self.start_sample_crossfade(self.last_out);
+        }
+    }
     /// Forget the loop and layer controls; the capture ring keeps rolling.
     pub fn clear(&mut self) {
         self.buffer.clear();
@@ -565,6 +665,29 @@ impl LoopLayer {
         self.playing = false;
         self.muted = false;
         self.volume = 1.0;
+        self.xfade_remaining = 0;
+        self.last_out = [0.0; 2];
+    }
+    /// 1-level non-destructive Undo/Redo with overlap crossfade.
+    pub fn undo(&mut self) -> bool {
+        let old_pos = self.playhead.position;
+        let was_playing = self.playing;
+        let Some((old_slot, old_length)) = self.buffer.undo() else {
+            return false;
+        };
+        let new_length = self.buffer.length();
+        self.playhead.fit(new_length);
+        self.playing = new_length > 0;
+        if was_playing && old_length > 0 && new_length > 0 && old_slot != self.buffer.active_slot()
+        {
+            self.start_slot_crossfade(old_slot, old_length, old_pos);
+        } else if new_length > 0 {
+            self.start_sample_crossfade(self.last_out);
+        } else {
+            self.xfade_remaining = 0;
+            self.last_out = [0.0; 2];
+        }
+        true
     }
     pub fn begin_commit(
         &mut self,
@@ -576,11 +699,25 @@ impl LoopLayer {
         self.buffer
             .begin_commit(&self.capture, frames, bars, overdub, length_wins)
     }
-    /// Advance a pending commit; a completed commit starts playback.
+    /// Advance a pending commit; a completed commit starts playback with a
+    /// mandatory overlap crossfade across the record→loop / overdub boundary.
     pub fn copy_commit(&mut self) {
+        let old_slot = self.buffer.active_slot();
+        let old_length = self.buffer.length();
+        let old_pos = self.playhead.position;
+        let was_playing = self.playing;
         if self.buffer.copy_commit(&self.capture) == CopyStep::Swapped {
             self.playhead.fit(self.buffer.length());
             self.playing = true;
+            if was_playing && old_length > 0 && old_slot != self.buffer.active_slot() {
+                self.start_slot_crossfade(old_slot, old_length, old_pos);
+            } else if !was_playing && self.capture.captured() > 0 {
+                let phys = self.capture.physical(0);
+                let tail = [self.capture.sample(phys, 0), self.capture.sample(phys, 1)];
+                if tail[0].abs().max(tail[1].abs()) > 1.0e-4 {
+                    self.start_sample_crossfade(tail);
+                }
+            }
         }
     }
     pub fn begin_load(&mut self, frames: usize, bars: f32, position: f64, playing: bool) -> bool {
@@ -595,18 +732,23 @@ impl LoopLayer {
         };
         self.playhead.position = position;
         self.playhead.seek_remaining = 0;
+        self.xfade_remaining = 0;
         self.playing = playing;
         true
     }
     pub fn seek(&mut self, normalized: f32) {
+        self.xfade_remaining = 0;
         self.playhead.seek(normalized, self.buffer.length());
     }
     pub fn stop(&mut self) {
         self.playing = false;
         self.playhead.reset();
+        self.xfade_remaining = 0;
+        self.last_out = [0.0; 2];
     }
     pub fn pause(&mut self) {
         self.playing = false;
+        self.xfade_remaining = 0;
     }
     pub fn play(&mut self) {
         self.playing = self.buffer.length() > 0;
@@ -614,10 +756,31 @@ impl LoopLayer {
     /// Gate output (pre-volume, muted to silence) and post-volume output.
     pub fn sample(&mut self) -> ([f32; 2], [f32; 2]) {
         if !self.playing || self.buffer.length() == 0 {
+            self.last_out = [0.0; 2];
             return ([0.0; 2], [0.0; 2]);
         }
-        let read = self.playhead.read(&self.buffer);
+        let mut read = self.playhead.read(&self.buffer);
+        if self.xfade_remaining > 0 && self.xfade_total > 0 {
+            let t = 1.0 - (self.xfade_remaining as f32 / self.xfade_total as f32);
+            let old = if self.xfade_use_slot && self.xfade_from_length > 0 {
+                let idx = self.xfade_from_pos.floor() as usize % self.xfade_from_length;
+                let s = [
+                    self.buffer.sample_slot(self.xfade_from_slot, idx, 0),
+                    self.buffer.sample_slot(self.xfade_from_slot, idx, 1),
+                ];
+                let inc = self.playhead.increment() as f64;
+                self.xfade_from_pos =
+                    (self.xfade_from_pos + inc).rem_euclid(self.xfade_from_length as f64);
+                s
+            } else {
+                self.xfade_from_sample
+            };
+            read[0] = old[0] * (1.0 - t) + read[0] * t;
+            read[1] = old[1] * (1.0 - t) + read[1] * t;
+            self.xfade_remaining -= 1;
+        }
         let out = if self.muted { [0.0; 2] } else { read };
+        self.last_out = out;
         (out, [out[0] * self.volume, out[1] * self.volume])
     }
 }
@@ -703,7 +866,13 @@ impl LoopLayerNode {
         }
         match id {
             0 => self.tempo = value.clamp(20.0, 300.0),
-            1 => self.overdub = value >= 0.5,
+            1 => {
+                let next = value >= 0.5;
+                if next != self.overdub {
+                    self.overdub = next;
+                    self.layer.trigger_mode_crossfade();
+                }
+            }
             2 => self.length_wins = value >= 0.5,
             3 => self.layer.volume = value.clamp(0.0, 2.0),
             4 => self.layer.playhead.speed = value.clamp(0.0, 4.0),
@@ -730,8 +899,8 @@ impl LoopLayerNode {
             _ => return None,
         })
     }
-    /// Presentation meters: position, bars, playing, length in frames and
-    /// pending commit progress.
+    /// Presentation meters: position, bars, playing, length in frames,
+    /// pending commit progress, and 1-level undo availability.
     pub fn meter(&self, band: usize) -> Option<f32> {
         Some(match band {
             0 => self.layer.position() as f32,
@@ -739,8 +908,15 @@ impl LoopLayerNode {
             2 => f32::from(self.layer.playing && self.layer.length() > 0),
             3 => self.layer.length() as f32,
             4 => self.layer.buffer.pending(),
+            5 => f32::from(self.layer.can_undo()),
             _ => return None,
         })
+    }
+    pub fn undo(&mut self) -> bool {
+        self.layer.undo()
+    }
+    pub fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        opcode == CMD_LOOP_UNDO && args.is_empty() && self.undo()
     }
     /// Restart playback from the loop head without erasing the loop or the
     /// capture history, for host processing resets.
@@ -1251,5 +1427,86 @@ mod tests {
                 -expected
             );
         }
+    }
+
+    #[test]
+    fn undo_swaps_takes_and_recovers_from_accidental_clear_with_overlap_crossfade() {
+        let mut layer = LoopLayer::new(4_000);
+        assert!(!layer.can_undo());
+
+        // Take 1: 1_000 frames of +0.4
+        fill(&mut layer, 0.4, 1_000);
+        assert!(layer.begin_commit(1_000, 1.0, false, false));
+        settle(&mut layer);
+        assert!(layer.can_undo());
+        assert_eq!(layer.length(), 1_000);
+        for _ in 0..MODE_CROSSFADE_FRAMES + 4 {
+            layer.sample();
+        }
+        assert!((layer.sample().1[0] - 0.4).abs() < 1e-5);
+
+        // Take 2 (overdub +0.3 -> 0.7): overlap crossfade should bound sample-to-sample jump!
+        fill(&mut layer, 0.3, 1_000);
+        assert!(layer.begin_commit(1_000, 1.0, true, false));
+        settle(&mut layer);
+        let mut prev = 0.4_f32;
+        let mut max_step = 0.0_f32;
+        for _ in 0..MODE_CROSSFADE_FRAMES + 8 {
+            let cur = layer.sample().1[0];
+            max_step = max_step.max((cur - prev).abs());
+            prev = cur;
+        }
+        assert!(
+            max_step < 0.02,
+            "overdub swap must crossfade without a click (max_step={max_step})"
+        );
+        assert!((prev - 0.7).abs() < 1e-5);
+
+        // Undo reverts to Take 1 (+0.4) with smooth crossfade; second Undo redoes Take 2 (+0.7).
+        assert!(layer.undo());
+        let mut prev_u = 0.7_f32;
+        let mut max_undo_step = 0.0_f32;
+        for _ in 0..MODE_CROSSFADE_FRAMES + 8 {
+            let cur = layer.sample().1[0];
+            max_undo_step = max_undo_step.max((cur - prev_u).abs());
+            prev_u = cur;
+        }
+        assert!(
+            max_undo_step < 0.02,
+            "undo swap must crossfade cleanly (max_undo_step={max_undo_step})"
+        );
+        assert!((prev_u - 0.4).abs() < 1e-5);
+
+        // Accidental Clear can also be undone cleanly!
+        layer.clear();
+        assert_eq!(layer.length(), 0);
+        assert!(layer.can_undo());
+        assert!(layer.undo());
+        assert_eq!(layer.length(), 1_000);
+        assert!(layer.playing);
+    }
+
+    #[test]
+    fn record_to_loop_commit_crossfades_discontinuous_boundary_without_click() {
+        let mut layer = LoopLayer::new(4_000);
+        // Capture starts at -0.8 (loop head) and ends at +0.8 (live audio right before commit).
+        for i in 0..1_000 {
+            let v = if i < 500 { -0.8 } else { 0.8 };
+            layer.write_capture(v, v);
+        }
+        assert!(layer.begin_commit(1_000, 1.0, false, false));
+        settle(&mut layer);
+        let mut prev = 0.8_f32;
+        let mut max_step = 0.0_f32;
+        for _ in 0..MODE_CROSSFADE_FRAMES + 4 {
+            let cur = layer.sample().1[0];
+            max_step = max_step.max((cur - prev).abs());
+            prev = cur;
+        }
+        assert!(
+            max_step < 0.02,
+            "record->loop transition must crossfade from trailing capture (max_step={max_step})"
+        );
+        assert!((prev - (-0.8)).abs() < 1e-5);
     }
 }

@@ -994,6 +994,7 @@ export const ADDITIONAL_NODES = {
         label: 'Curve',
         choices: ['Custom', 'Rise', 'Fall', 'FilterPump', 'SidechainDuck', 'Staircase'],
       },
+      { id: 7, label: 'Launch', choices: ['A', 'B'] },
     ],
   },
   'loudness-meter': {

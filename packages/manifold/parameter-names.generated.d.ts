@@ -265,8 +265,8 @@ export interface NamedParameters {
   'clip-player': 'play' | 'loopMode' | 'quantize' | 'loopStart' | 'loopEnd' | 'speed' | 'clipBpm' | 'gainDb' | 'fadeMs' | 'regionStartBeat' | 'regionLengthBeats';
   /** play [int 0..1, def 1], lengthBeats [0.5..1024, def 4], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], velScale [0..2, def 1], gateScale [0.1..2, def 1], preset [int 0..4, def 1], patternSlot [int 0..1, def 0] */
   'midi-clip': 'play' | 'lengthBeats' | 'tempo' | 'swing' | 'transpose' | 'velScale' | 'gateScale' | 'preset' | 'patternSlot';
-  /** lengthBeats [0.5..1024, def 4], minOut [-20000..20000, def 0], maxOut [-20000..20000, def 1], tempo [40..240, def 120], smoothMs [0..100, def 4], loopEnabled [int 0..1, def 1], preset [int 0..5, def 3] */
-  'automation-lane': 'lengthBeats' | 'minOut' | 'maxOut' | 'tempo' | 'smoothMs' | 'loopEnabled' | 'preset';
+  /** lengthBeats [0.5..1024, def 4], minOut [-20000..20000, def 0], maxOut [-20000..20000, def 1], tempo [40..240, def 120], smoothMs [0..100, def 4], loopEnabled [int 0..1, def 1], preset [int 0..5, def 3], patternSlot [int 0..1, def 0] */
+  'automation-lane': 'lengthBeats' | 'minOut' | 'maxOut' | 'tempo' | 'smoothMs' | 'loopEnabled' | 'preset' | 'patternSlot';
   /** resetIntegrated [int 0..1, def 0], targetLufs [-24..-6, def -14] */
   'loudness-meter': 'resetIntegrated' | 'targetLufs';
   /** position [0..3, def 0], dim [int 0..1, def 0], mono [int 0..1, def 0], soloSide [int 0..1, def 0], gainDb [-24..12, def 0], mute [int 0..1, def 0] */

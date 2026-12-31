@@ -5,6 +5,115 @@ use std::sync::Arc;
 
 pub const MAX_SAMPLE_SECONDS: usize = 30;
 pub const MAX_SAMPLE_FRAMES: usize = 48_000 * MAX_SAMPLE_SECONDS;
+pub const SAMPLE_RECEIPT_BINS: usize = 64;
+pub const SAMPLE_RECEIPT_META_LEN: usize = 7;
+
+/// Precomputed off-audio capture/publish receipt exported via
+/// `export_resource(slot = 0, kind = resource::OPAQUE_STATE)` with zero audio-thread allocation.
+#[derive(Clone, Debug)]
+pub struct SampleReceipt {
+    pub version: u32,
+    pub last_slot: u32,
+    pub frames: u32,
+    pub source_rate: f32,
+    pub peak_l: f32,
+    pub peak_r: f32,
+    pub bins: usize,
+    pub peaks: [f32; SAMPLE_RECEIPT_BINS],
+}
+
+impl Default for SampleReceipt {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            last_slot: 0,
+            frames: 0,
+            source_rate: 0.0,
+            peak_l: 0.0,
+            peak_r: 0.0,
+            bins: 0,
+            peaks: [0.0; SAMPLE_RECEIPT_BINS],
+        }
+    }
+}
+
+impl SampleReceipt {
+    pub fn from_stereo(version: u32, slot: u32, stereo: &[f32], source_rate: f32) -> Self {
+        let frames = stereo.len() / 2;
+        if frames == 0 {
+            return Self {
+                version,
+                last_slot: slot,
+                frames: 0,
+                source_rate,
+                peak_l: 0.0,
+                peak_r: 0.0,
+                bins: 0,
+                peaks: [0.0; SAMPLE_RECEIPT_BINS],
+            };
+        }
+        let bins = frames.min(SAMPLE_RECEIPT_BINS);
+        let mut peaks = [0.0_f32; SAMPLE_RECEIPT_BINS];
+        let mut peak_l = 0.0_f32;
+        let mut peak_r = 0.0_f32;
+        for (frame, pair) in stereo.as_chunks::<2>().0.iter().enumerate() {
+            let l = pair[0].abs();
+            let r = pair[1].abs();
+            if l > peak_l {
+                peak_l = l;
+            }
+            if r > peak_r {
+                peak_r = r;
+            }
+            let bin = (frame * bins) / frames;
+            let m = l.max(r);
+            if m > peaks[bin] {
+                peaks[bin] = m;
+            }
+        }
+        Self {
+            version,
+            last_slot: slot,
+            frames: frames as u32,
+            source_rate,
+            peak_l,
+            peak_r,
+            bins,
+            peaks,
+        }
+    }
+
+    pub fn export_opaque(
+        &self,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        if self.version == 0 {
+            return None;
+        }
+        if meta_out.is_empty() && data_out.is_empty() {
+            return Some((SAMPLE_RECEIPT_META_LEN, self.bins));
+        }
+        let meta = [
+            self.version as f32,
+            self.last_slot as f32,
+            self.frames as f32,
+            self.source_rate,
+            self.peak_l,
+            self.peak_r,
+            self.bins as f32,
+        ];
+        let meta_len = meta_out.len().min(meta.len());
+        meta_out[..meta_len].copy_from_slice(&meta[..meta_len]);
+        let start = (offset as usize).min(self.bins);
+        let count = (self.bins - start).min(data_out.len());
+        if count > 0 {
+            data_out[..count].copy_from_slice(&self.peaks[start..start + count]);
+        }
+        Some((meta_len, count))
+    }
+}
 
 /// 4-point cubic Hermite (Catmull-Rom) interpolation between `y1` and `y2`.
 /// Exact at integer positions (`t == 0.0` returns `y1`), and identical to
@@ -55,6 +164,14 @@ impl ValidatedStereo {
             stereo: Arc::new(self.stereo),
             source_rate: self.source_rate,
         }
+    }
+
+    pub fn stereo(&self) -> &[f32] {
+        &self.stereo
+    }
+
+    pub fn source_rate(&self) -> f32 {
+        self.source_rate
     }
 }
 
