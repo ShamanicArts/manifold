@@ -198,33 +198,30 @@ pub fn apply_slider_accessibility(
         linear_step
     };
     if response.hovered() {
-        let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll_y.abs() > 0.01 {
-            let precision = ui.input(|i| {
-                if i.modifiers.alt {
-                    0.02
-                } else if i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift {
-                    0.1
-                } else {
-                    1.0
-                }
-            });
-            let ticks = (f64::from(scroll_y) / 40.0).clamp(-2.0, 2.0);
-            if parameter.discrete {
-                *value += if scroll_y > 0.0 { 1.0 } else { -1.0 };
-                *value = value.round();
-            } else if is_log {
-                let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
-                *value = norm_to_value(
-                    t + ticks * 0.01 * precision,
-                    parameter.min,
-                    parameter.max,
-                    &component.scale,
-                );
-            } else {
-                *value += ticks * linear_step * precision;
+        if parameter.discrete {
+            let steps = read_wheel_discrete_detent(ui, response.id);
+            if steps != 0 {
+                *value = (*value + f64::from(steps))
+                    .round()
+                    .clamp(parameter.min, parameter.max);
             }
-            *value = value.clamp(parameter.min, parameter.max);
+        } else {
+            let (raw_px, precision) = read_raw_wheel(ui);
+            if raw_px.abs() > 0.01 {
+                let ticks = (f64::from(raw_px) / 40.0).clamp(-2.0, 2.0);
+                if is_log {
+                    let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
+                    *value = norm_to_value(
+                        t + ticks * 0.01 * precision,
+                        parameter.min,
+                        parameter.max,
+                        &component.scale,
+                    );
+                } else {
+                    *value += ticks * linear_step * precision;
+                }
+                *value = value.clamp(parameter.min, parameter.max);
+            }
         }
     }
     if response.has_focus() {
@@ -403,6 +400,68 @@ pub fn effective_scale(min: f64, max: f64, explicit_scale: &str) -> &str {
     } else {
         "linear"
     }
+}
+
+/// Extract raw vertical wheel delta (in logical pixels, positive = wheel up)
+/// and precision multiplier directly from `Event::MouseWheel` so Ctrl/Cmd+wheel
+/// is never lost to egui's zoom handling and discrete steps never multiply per repaint.
+pub(crate) fn read_raw_wheel(ui: &egui::Ui) -> (f32, f64) {
+    ui.input(|i| {
+        let mut raw_px = 0.0_f32;
+        let mut mods = i.modifiers;
+        for ev in &i.events {
+            if let egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                ..
+            } = ev
+            {
+                let px = match unit {
+                    egui::MouseWheelUnit::Point => delta.y,
+                    egui::MouseWheelUnit::Line => delta.y * 40.0,
+                    egui::MouseWheelUnit::Page => delta.y * 120.0,
+                };
+                raw_px += px;
+                mods = *modifiers;
+            }
+        }
+        let precision = if mods.alt {
+            0.02
+        } else if mods.ctrl || mods.command || mods.shift {
+            0.1
+        } else {
+            1.0
+        };
+        (raw_px, precision)
+    })
+}
+
+/// Accumulate raw wheel pixels per control ID and emit whole detent steps
+/// (+1 for wheel up, -1 for wheel down), immune to repaint-rate multiplication.
+pub(crate) fn read_wheel_discrete_detent(ui: &egui::Ui, id: egui::Id) -> i32 {
+    let (raw_px, _) = read_raw_wheel(ui);
+    if raw_px.abs() < 1e-4 {
+        return 0;
+    }
+    const DETENT_PX: f32 = 40.0;
+    let key = id.with("mf_wheel_accum");
+    let mut acc = ui.data(|d| d.get_temp::<f32>(key).unwrap_or(0.0));
+    if acc != 0.0 && acc.signum() != raw_px.signum() {
+        acc = 0.0;
+    }
+    acc += raw_px;
+    let mut steps = 0_i32;
+    while acc >= DETENT_PX {
+        acc -= DETENT_PX;
+        steps += 1;
+    }
+    while acc <= -DETENT_PX {
+        acc += DETENT_PX;
+        steps -= 1;
+    }
+    ui.data_mut(|d| d.insert_temp(key, acc));
+    steps
 }
 
 /// Map physical parameter value to normalized `0..=1`, honoring `scale == "log"`.

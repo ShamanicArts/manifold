@@ -312,11 +312,10 @@ pub fn draw_step_selector_themed(
     let mut step_dir = 0_i32;
     if !disabled {
         if response.hovered() {
-            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll_y > 0.5 {
-                step_dir -= 1;
-            } else if scroll_y < -0.5 {
-                step_dir += 1;
+            // Wheel down (-detent) advances to next choice (+1); wheel up (+detent) selects previous (-1).
+            let detent = crate::widgets::read_wheel_discrete_detent(ui, response.id);
+            if detent != 0 {
+                step_dir -= detent.signum();
             }
         }
         if response.clicked()

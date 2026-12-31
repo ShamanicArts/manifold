@@ -2440,14 +2440,11 @@ impl ProjectView {
                             && combo.response.hovered()
                             && !component.choices.is_empty()
                         {
-                            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-                            let delta = if scroll_y < -0.5 {
-                                1_isize
-                            } else if scroll_y > 0.5 {
-                                -1_isize
-                            } else {
-                                0_isize
-                            };
+                            let detent = crate::widgets::read_wheel_discrete_detent(
+                                ui,
+                                combo.response.id,
+                            );
+                            let delta = -detent.signum() as isize;
                             if delta != 0 {
                                 let cur = (0..component.choices.len())
                                     .find(|&idx| (choice_value(idx) - value).abs() < 1e-6)

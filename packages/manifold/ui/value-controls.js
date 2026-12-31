@@ -809,7 +809,7 @@ function createNumericScale(opts = {}) {
       const custom = Number(parseFn(text));
       return Number.isFinite(custom) ? custom : Number.NaN;
     }
-    const smart = parseSmartUnitValue(text, { unit, min: -Infinity, max: Infinity });
+    const smart = parseSmartUnitValue(text, { unit, min, max });
     if (smart !== null) return smart;
     const match = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(text);
     if (!match) return Number.NaN;
