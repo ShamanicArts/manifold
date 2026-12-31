@@ -20,6 +20,51 @@ use manifold_node::events::EventKind;
 /// resource kinds (`0..=255`).
 pub const RESOURCE_YDSP_SOURCE: u32 = 0x5944; // "YD"
 
+/// Resource kind ID used with `CustomNode::export_resource` to read UTF-8 JSON
+/// compile status, parameter metadata, meters, and diagnostics (1 UTF-8 byte per `f32`,
+/// total byte length written to `meta_out[0]`).
+pub const RESOURCE_YDSP_STATUS: u32 = 0x5945; // "YE"
+
+/// Canonical `manifold-node-v1` type ID registered by `register_official()`.
+pub const OFFICIAL_YDSP_TYPE_ID: &str = "manifold/ydsp";
+
+/// Number of dynamic normalized parameter slots (`p0..p15`) exposed by `manifold/ydsp`.
+pub const OFFICIAL_YDSP_PARAM_SLOTS: usize = 16;
+
+/// Default stereo pass-through `.ydsp` graph loaded by `manifold/ydsp` until
+/// live `.ydsp` source is pushed via `receive_resource(0, RESOURCE_YDSP_SOURCE, ...)`.
+pub const DEFAULT_PASSTHROUGH_YDSP: &str = r#"
+processor Passthrough {
+    input stream inL, inR;
+    input event midi;
+    output stream outL, outR;
+    output parameter float level;
+
+    process {
+        outL = inL;
+        outR = inR;
+        level = max (abs (inL), abs (inR));
+    }
+}
+
+graph Main {
+    input stream inL, inR;
+    input event midi;
+    output stream outL, outR;
+    output parameter float level;
+
+    node pass = Passthrough;
+    connection {
+        inL -> pass.inL;
+        inR -> pass.inR;
+        midi -> pass.midi;
+        pass.outL -> outL;
+        pass.outR -> outR;
+        pass.level -> level;
+    }
+}
+"#;
+
 /// Node command opcodes accepted by `YdspLiveNode::apply_command`.
 pub mod cmd {
     /// Reset the currently active compiled YDSP graph (args: none).

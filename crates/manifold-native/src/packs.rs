@@ -47,6 +47,8 @@ pub fn register_official_packs(registry: &mut NodeRegistry) -> Result<(), GraphE
     manifold_pack_main::register_all(registry)?;
     #[cfg(feature = "pack-tape")]
     manifold_pack_tape::register_all(registry)?;
+    #[cfg(feature = "pack-ydsp")]
+    manifold_ydsp::register_official(registry)?;
     let _ = &registry;
     Ok(())
 }

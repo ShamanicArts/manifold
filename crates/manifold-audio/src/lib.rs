@@ -105,6 +105,9 @@ pub mod packs {
 #[cfg(feature = "faust")]
 pub use manifold_faust as faust;
 
+#[cfg(feature = "ydsp")]
+pub use manifold_ydsp as ydsp;
+
 #[cfg(feature = "native")]
 pub use manifold_native as native;
 
@@ -167,6 +170,8 @@ pub fn register_enabled_packs(registry: &mut NodeRegistry) -> Result<(), GraphEr
     manifold_pack_main::register_all(registry)?;
     #[cfg(feature = "tape")]
     manifold_pack_tape::register_all(registry)?;
+    #[cfg(feature = "ydsp-jit")]
+    manifold_ydsp::register_official(registry)?;
     Ok(())
 }
 

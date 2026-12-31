@@ -5,6 +5,8 @@
  * module instance (allocated once at `create`) and TypedArray views are cached.
  */
 
+import { instantiateNodeModule } from './wasm-module-imports.js';
+
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -618,9 +620,7 @@ export function createExternalNodeBridge() {
     if (!core) throw new Error('Bind core manifold.wasm before loading node modules');
     const moduleRef = wasmBytesOrModule instanceof WebAssembly.Module ? wasmBytesOrModule : null;
     const rawBytes = moduleRef ? null : toBytes(wasmBytesOrModule).slice();
-    const instance = moduleRef
-      ? await WebAssembly.instantiate(moduleRef, {})
-      : (await WebAssembly.instantiate(rawBytes, {})).instance;
+    const instance = await instantiateNodeModule(moduleRef ?? rawBytes);
     const mod = instance.exports;
     if (mod.manifold_node_abi_version?.() !== 1) {
       throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');

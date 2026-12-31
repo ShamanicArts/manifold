@@ -65,6 +65,8 @@ looper = ["dep:manifold-pack-looper", "manifold-clap?/pack-looper", "manifold-vs
 tape = ["dep:manifold-pack-tape", "manifold-clap?/pack-tape", "manifold-vst3?/pack-tape", "manifold-auv3?/pack-tape"]
 
 faust = ["dep:manifold-faust"]
+ydsp = ["dep:manifold-ydsp"]
+ydsp-jit = ["ydsp", "manifold-ydsp/native-jit", "manifold-native?/pack-ydsp", "manifold-clap?/pack-ydsp", "manifold-vst3?/pack-ydsp"]
 native = ["dep:manifold-native"]
 stream = ["dep:manifold-stream"]
 io = ["dep:manifold-io"]
@@ -97,6 +99,7 @@ manifold-pack-looper = { version = "0.2.69", path = "../manifold-pack-looper", d
 manifold-pack-tape = { version = "0.2.69", path = "../manifold-pack-tape", default-features = false, optional = true }
 
 manifold-faust = { version = "0.2.69", path = "../manifold-faust", optional = true }
+manifold-ydsp = { version = "0.2.69", path = "../manifold-ydsp", optional = true }
 manifold-native = { version = "0.2.69", path = "../manifold-native", default-features = false, optional = true }
 manifold-stream = { version = "0.2.69", path = "../manifold-stream", optional = true }
 manifold-io = { version = "0.2.69", path = "../manifold-io", optional = true }

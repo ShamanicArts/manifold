@@ -18,6 +18,9 @@ pub struct YdspNodeConfig {
     pub audio_outputs: usize,
     pub enable_midi: bool,
     pub parameter_slots: usize,
+    /// When `true`, expose all `parameter_slots` as normalized `[0..1]` slots (`p0..pN`)
+    /// so live `.ydsp` edits can add or change parameter bounds without rebuilding the host graph.
+    pub dynamic_slots: bool,
 }
 
 impl Default for YdspNodeConfig {
@@ -31,6 +34,7 @@ impl Default for YdspNodeConfig {
             audio_outputs: 2,
             enable_midi: true,
             parameter_slots: MAX_CUSTOM_PARAMETERS,
+            dynamic_slots: false,
         }
     }
 }
@@ -41,6 +45,19 @@ pub struct YdspNodeFactory {
     live: YdspLiveHandle,
     midi: bool,
     block: usize,
+    dynamic_slots: bool,
+}
+
+/// Multi-instance factory for the official `manifold/ydsp` pack node.
+///
+/// Each `prepare()` call creates its own independent [`YdspLiveHandle`] sharing
+/// the underlying compiler backend, so multiple `manifold/ydsp` nodes in one
+/// plugin graph compile and hot-swap independently via `receive_resource`.
+pub struct OfficialYdspFactory {
+    spec: CustomNodeSpec,
+    backend: Arc<dyn YdspCompilerBackend>,
+    initial_source: String,
+    options: YdspCompileOptions,
 }
 
 fn ports(channels: usize) -> Vec<CustomPortSpec> {
@@ -80,6 +97,117 @@ fn identifier(raw: &str, id: usize, existing: &[CustomParamSpec]) -> String {
     name
 }
 
+fn dynamic_param_specs(count: usize) -> Vec<CustomParamSpec> {
+    (0..count)
+        .map(|i| {
+            let name = format!("p{i}");
+            let label = format!("Param {}", i + 1);
+            CustomParamSpec::float(i as u32, &name, &label, 0.0, 1.0, 0.5, "")
+        })
+        .collect()
+}
+
+/// Build the canonical `CustomNodeSpec` for the official `manifold/ydsp` pack node.
+pub fn official_ydsp_spec() -> CustomNodeSpec {
+    let mut inputs = ports(2);
+    inputs.push(CustomPortSpec::midi("midi"));
+    CustomNodeSpec {
+        type_id: OFFICIAL_YDSP_TYPE_ID.into(),
+        display_name: "YDSP Live JIT".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        inputs,
+        outputs: ports(2),
+        parameters: dynamic_param_specs(OFFICIAL_YDSP_PARAM_SLOTS),
+    }
+}
+
+impl OfficialYdspFactory {
+    /// Construct a multi-instance `manifold/ydsp` factory using the given compiler
+    /// backend and initial fallback `.ydsp` source.
+    pub fn new(
+        backend: Arc<dyn YdspCompilerBackend>,
+        initial_source: impl Into<String>,
+    ) -> Result<Self, YdspError> {
+        let initial_source = initial_source.into();
+        let options = YdspCompileOptions {
+            fast_math: true,
+            sample_rate: 48_000.0,
+            max_block_size: 512,
+            import_base_path: None,
+        };
+        // Validate initial source compiles once up front so broken backends fail loudly.
+        let probe = backend.compile(&initial_source, &options)?;
+        worker::validate(probe.metadata())?;
+        Ok(Self {
+            spec: official_ydsp_spec(),
+            backend,
+            initial_source,
+            options,
+        })
+    }
+}
+
+impl CustomNodeFactory for OfficialYdspFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.spec
+    }
+
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        if max_frames == 0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
+            return Err(GraphError::InvalidPreparation);
+        }
+        let mut options = self.options.clone();
+        options.sample_rate = f64::from(sample_rate);
+        options.max_block_size = max_frames.clamp(1, 4096);
+        let initial = self
+            .backend
+            .compile(&self.initial_source, &options)
+            .map_err(|_| GraphError::InvalidPreparation)?;
+        worker::validate(initial.metadata()).map_err(|_| GraphError::InvalidPreparation)?;
+        let metadata = Arc::new(initial.metadata().clone());
+        let live = YdspLiveHandle::new(
+            self.backend.clone(),
+            options.clone(),
+            self.initial_source.clone(),
+            initial,
+        )
+        .map_err(|_| GraphError::InvalidPreparation)?;
+        let (active, status_json) = live
+            .prepare(f64::from(sample_rate))
+            .map_err(|_| GraphError::InvalidPreparation)?;
+        let block = options.max_block_size.min(max_frames);
+        let mut node = YdspLiveNode {
+            live,
+            active,
+            overflow: None,
+            status_json,
+            overflow_status: None,
+            metadata,
+            slots: vec![Slot::default(); self.spec.parameters.len()],
+            meters: [None; MAX_CUSTOM_PARAMETERS],
+            midi: true,
+            dynamic_slots: true,
+            reset_pending: false,
+            event_pending: false,
+            block,
+            inputs: vec![vec![0.; block]; MAX_YDSP_CHANNELS],
+            outputs: vec![vec![0.; block]; MAX_YDSP_CHANNELS],
+        };
+        node.bind();
+        for p in &self.spec.parameters {
+            if let Some(value) = config.get_f32(&p.name) {
+                node.set_parameter(p.id, value);
+            }
+        }
+        Ok(Box::new(node))
+    }
+}
+
 impl YdspNodeFactory {
     pub fn new(
         backend: Arc<dyn YdspCompilerBackend>,
@@ -102,24 +230,30 @@ impl YdspNodeFactory {
         if config.enable_midi {
             inputs.push(CustomPortSpec::midi("midi"));
         }
-        let mut parameters = Vec::new();
-        for (id, p) in metadata
-            .parameters
-            .iter()
-            .take(config.parameter_slots)
-            .enumerate()
-        {
-            let name = identifier(&p.name, id, &parameters);
-            let label = if p.display_name.trim().is_empty() {
-                &name
-            } else {
-                &p.display_name
-            };
-            let mut spec =
-                CustomParamSpec::float(id as u32, &name, label, p.min, p.max, p.default, &p.unit);
-            spec.discrete = !p.discrete_labels.is_empty() || p.step >= 1.0;
-            parameters.push(spec);
-        }
+        let parameters = if config.dynamic_slots {
+            dynamic_param_specs(config.parameter_slots)
+        } else {
+            let mut parameters = Vec::new();
+            for (id, p) in metadata
+                .parameters
+                .iter()
+                .take(config.parameter_slots)
+                .enumerate()
+            {
+                let name = identifier(&p.name, id, &parameters);
+                let label = if p.display_name.trim().is_empty() {
+                    &name
+                } else {
+                    &p.display_name
+                };
+                let mut spec = CustomParamSpec::float(
+                    id as u32, &name, label, p.min, p.max, p.default, &p.unit,
+                );
+                spec.discrete = !p.discrete_labels.is_empty() || p.step >= 1.0;
+                parameters.push(spec);
+            }
+            parameters
+        };
         let spec = CustomNodeSpec {
             type_id: config.type_id,
             display_name: config.display_name,
@@ -140,6 +274,7 @@ impl YdspNodeFactory {
                 live: live.clone(),
                 midi: config.enable_midi,
                 block,
+                dynamic_slots: config.dynamic_slots,
             },
             live,
         ))
@@ -164,7 +299,7 @@ impl CustomNodeFactory for YdspNodeFactory {
         if max_frames == 0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
             return Err(GraphError::InvalidPreparation);
         }
-        let active = self
+        let (active, status_json) = self
             .live
             .prepare(sample_rate.into())
             .map_err(|_| GraphError::InvalidPreparation)?;
@@ -173,10 +308,13 @@ impl CustomNodeFactory for YdspNodeFactory {
             live: self.live.clone(),
             active,
             overflow: None,
+            status_json,
+            overflow_status: None,
             metadata: self.metadata.clone(),
             slots: vec![Slot::default(); self.spec.parameters.len()],
             meters: [None; MAX_CUSTOM_PARAMETERS],
             midi: self.midi,
+            dynamic_slots: self.dynamic_slots,
             reset_pending: false,
             event_pending: false,
             block,
@@ -200,14 +338,36 @@ struct Slot {
     edited: bool,
 }
 
+fn norm_to_physical(norm: f32, p: &YdspParamMeta) -> f32 {
+    let clamped = norm.clamp(0.0, 1.0);
+    let span = p.max - p.min;
+    if !span.is_finite() || span.abs() <= f32::EPSILON {
+        p.default
+    } else {
+        (p.min + clamped * span).clamp(p.min, p.max)
+    }
+}
+
+fn physical_to_norm(val: f32, p: &YdspParamMeta) -> f32 {
+    let span = p.max - p.min;
+    if !span.is_finite() || span.abs() <= f32::EPSILON {
+        0.5
+    } else {
+        ((val - p.min) / span).clamp(0.0, 1.0)
+    }
+}
+
 pub struct YdspLiveNode {
     live: YdspLiveHandle,
     active: PendingGraph,
     overflow: Option<Graph>,
+    status_json: Vec<u8>,
+    overflow_status: Option<Vec<u8>>,
     metadata: Arc<YdspGraphMetadata>,
     slots: Vec<Slot>,
     meters: [Option<f32>; MAX_CUSTOM_PARAMETERS],
     midi: bool,
+    dynamic_slots: bool,
     reset_pending: bool,
     event_pending: bool,
     block: usize,
@@ -218,6 +378,31 @@ pub struct YdspLiveNode {
 impl YdspLiveNode {
     fn bind(&mut self) {
         let graph = &mut self.active.graph;
+        if self.dynamic_slots {
+            for (id, slot) in self.slots.iter_mut().enumerate() {
+                let params = &graph.metadata().parameters;
+                if id < params.len() {
+                    let p = &params[id];
+                    slot.position = Some(id);
+                    if slot.edited {
+                        slot.value = slot.value.clamp(0.0, 1.0);
+                        let phys = norm_to_physical(slot.value, p);
+                        let index = p.index;
+                        graph.set_parameter(index, phys);
+                    } else {
+                        let phys = graph.parameter_value(p.index).unwrap_or(p.default);
+                        slot.value = physical_to_norm(phys, p);
+                    }
+                } else {
+                    slot.position = None;
+                    if !slot.edited {
+                        slot.value = 0.5;
+                    }
+                }
+            }
+            return;
+        }
+
         for (id, slot) in self.slots.iter_mut().enumerate() {
             let params = &graph.metadata().parameters;
             let original = &self.metadata.parameters[id];
@@ -250,7 +435,29 @@ impl YdspLiveNode {
         }
     }
 
+    fn drain_status_updates(&mut self) {
+        let exchange = &self.live.0;
+        if let Some(old) = self.overflow_status.take() {
+            self.overflow_status = exchange.retired_status.push(old).err();
+        }
+        let count = exchange
+            .status_updates
+            .len()
+            .min(exchange.retired_status.capacity() - exchange.retired_status.len());
+        for _ in 0..count {
+            if self.overflow_status.is_some() || exchange.retired_status.is_full() {
+                break;
+            }
+            let Some(mut next_bytes) = exchange.status_updates.pop() else {
+                break;
+            };
+            std::mem::swap(&mut self.status_json, &mut next_bytes);
+            self.overflow_status = exchange.retired_status.push(next_bytes).err();
+        }
+    }
+
     fn begin_block(&mut self) {
+        self.drain_status_updates();
         if self.event_pending {
             return;
         }
@@ -364,6 +571,16 @@ impl CustomNode for YdspLiveNode {
         }
         let slot = &mut self.slots[id as usize];
         slot.edited = true;
+        if self.dynamic_slots {
+            slot.value = value.clamp(0.0, 1.0);
+            if let Some(pos) = slot.position {
+                let p = &self.active.graph.metadata().parameters[pos];
+                let phys = norm_to_physical(slot.value, p);
+                let index = p.index;
+                self.active.graph.set_parameter(index, phys);
+            }
+            return true;
+        }
         slot.value = value;
         if let Some(pos) = slot.position {
             let p = &self.active.graph.metadata().parameters[pos];
@@ -415,6 +632,33 @@ impl CustomNode for YdspLiveNode {
 
     fn receive_resource(&mut self, slot: u32, kind: u32, _meta: &[f32], data: &[f32]) -> bool {
         slot == 0 && kind == RESOURCE_YDSP_SOURCE && self.live.resource(data)
+    }
+
+    fn export_resource(
+        &self,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        if slot != 0 || kind != RESOURCE_YDSP_STATUS {
+            return None;
+        }
+        let total = self.status_json.len();
+        let meta_written = if !meta_out.is_empty() {
+            meta_out[0] = total as f32;
+            1
+        } else {
+            0
+        };
+        let start = (offset as usize).min(total);
+        let slice = &self.status_json[start..];
+        let count = slice.len().min(data_out.len());
+        for (dst, &byte) in data_out[..count].iter_mut().zip(&slice[..count]) {
+            *dst = f32::from(byte);
+        }
+        Some((meta_written, count))
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {

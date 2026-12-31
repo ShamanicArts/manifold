@@ -2,6 +2,7 @@
 use crate::node::MAX_YDSP_CHANNELS;
 use crate::port::*;
 use crossbeam_queue::ArrayQueue;
+use serde_json::json;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -22,6 +23,7 @@ struct Compiler {
     options: YdspCompileOptions,
     source: String,
     initial: Option<Graph>,
+    active_meta: YdspGraphMetadata,
     generation: u64,
     status: YdspCompileStatus,
 }
@@ -31,6 +33,61 @@ impl Compiler {
         let graph = self.backend.compile(source, &self.options)?;
         validate(graph.metadata())?;
         Ok(graph)
+    }
+
+    fn serialize_status(&self) -> Vec<u8> {
+        let params: Vec<_> = self
+            .active_meta
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(slot, p)| {
+                json!({
+                    "id": slot,
+                    "index": p.index,
+                    "name": p.name,
+                    "displayName": if p.display_name.trim().is_empty() { &p.name } else { &p.display_name },
+                    "unit": p.unit,
+                    "min": p.min,
+                    "max": p.max,
+                    "default": p.default,
+                    "step": p.step,
+                    "discrete": !p.discrete_labels.is_empty() || p.step >= 1.0,
+                    "discreteLabels": p.discrete_labels,
+                    "bipolar": p.bipolar,
+                })
+            })
+            .collect();
+        let meters: Vec<_> = self
+            .active_meta
+            .meters
+            .iter()
+            .map(|m| json!({ "index": m.index, "name": m.name }))
+            .collect();
+        let last_error = self.status.last_error.as_ref().map(|e| {
+            json!({
+                "summary": e.summary,
+                "diagnostics": e.diagnostics.iter().map(|d| json!({
+                    "line": d.line,
+                    "column": d.column,
+                    "message": d.message,
+                })).collect::<Vec<_>>(),
+            })
+        });
+        let payload = json!({
+            "schemaVersion": 1,
+            "backend": self.backend.backend_name(),
+            "generation": self.generation,
+            "compileAttempts": self.status.compile_attempts,
+            "audioInputs": self.active_meta.num_audio_inputs,
+            "audioOutputs": self.active_meta.num_audio_outputs,
+            "eventInputs": self.active_meta.num_event_inputs,
+            "latencySamples": self.active_meta.latency_samples,
+            "params": params,
+            "meters": meters,
+            "lastError": last_error,
+        });
+        serde_json::to_vec(&payload).unwrap_or_default()
     }
 }
 
@@ -49,6 +106,8 @@ pub(crate) fn validate(meta: &YdspGraphMetadata) -> Result<(), YdspError> {
 pub(crate) struct Exchange {
     pub incoming: ArrayQueue<PendingGraph>,
     pub retired: ArrayQueue<Graph>,
+    pub status_updates: ArrayQueue<Vec<u8>>,
+    pub retired_status: ArrayQueue<Vec<u8>>,
     pub fast_math: AtomicBool,
     pub active: AtomicU64,
     free: ArrayQueue<Vec<u8>>,
@@ -72,25 +131,34 @@ impl YdspLiveHandle {
             free.push(Vec::with_capacity(MAX_YDSP_SOURCE_BYTES))
                 .unwrap();
         }
+        let active_meta = initial.metadata().clone();
+        let compiler = Compiler {
+            backend,
+            options: options.clone(),
+            source,
+            initial: Some(initial),
+            active_meta,
+            generation: 0,
+            status: YdspCompileStatus {
+                active_generation: 0,
+                compile_attempts: 0,
+                last_error: None,
+            },
+        };
+        let initial_status = compiler.serialize_status();
+        let status_updates = ArrayQueue::new(4);
+        let _ = status_updates.push(initial_status);
+
         let handle = Self(Arc::new(Exchange {
             incoming: ArrayQueue::new(4),
             retired: ArrayQueue::new(8),
+            status_updates,
+            retired_status: ArrayQueue::new(8),
             fast_math: AtomicBool::new(options.fast_math),
             active: AtomicU64::new(0),
             requests: ArrayQueue::new(free.capacity()),
             free,
-            compiler: Mutex::new(Compiler {
-                backend,
-                options,
-                source,
-                initial: Some(initial),
-                generation: 0,
-                status: YdspCompileStatus {
-                    active_generation: 0,
-                    compile_attempts: 0,
-                    last_error: None,
-                },
-            }),
+            compiler: Mutex::new(compiler),
         }));
         let weak = Arc::downgrade(&handle.0);
         thread::Builder::new()
@@ -112,7 +180,7 @@ impl YdspLiveHandle {
         Ok(handle)
     }
 
-    pub(crate) fn prepare(&self, rate: f64) -> Result<PendingGraph, YdspError> {
+    pub(crate) fn prepare(&self, rate: f64) -> Result<(PendingGraph, Vec<u8>), YdspError> {
         let mut compiler = self.0.compiler.lock().unwrap();
         compiler.options.fast_math = self.0.fast_math.load(Ordering::Relaxed);
         let initial = compiler.initial.take();
@@ -123,11 +191,16 @@ impl YdspLiveHandle {
                 compiler.build(&compiler.source)?
             }
         };
-        Ok(PendingGraph {
-            graph,
-            rate,
-            generation: compiler.generation,
-        })
+        compiler.active_meta = graph.metadata().clone();
+        let status_bytes = compiler.serialize_status();
+        Ok((
+            PendingGraph {
+                graph,
+                rate,
+                generation: compiler.generation,
+            },
+            status_bytes,
+        ))
     }
 
     pub fn active_generation(&self) -> u64 {
@@ -152,19 +225,29 @@ impl YdspLiveHandle {
         let source = source.into();
         let mut compiler = self.0.compiler.lock().unwrap();
         while self.0.retired.pop().is_some() {}
+        while self.0.retired_status.pop().is_some() {}
         compiler.status.compile_attempts += 1;
         compiler.options.fast_math = self.0.fast_math.load(Ordering::Relaxed);
         let graph = match compiler.build(&source) {
             Ok(graph) => graph,
             Err(error) => {
                 compiler.status.last_error = Some(error.clone());
+                let _ = self
+                    .0
+                    .status_updates
+                    .force_push(compiler.serialize_status());
                 return Err(error);
             }
         };
         compiler.status.last_error = None;
         compiler.generation += 1;
+        compiler.active_meta = graph.metadata().clone();
         compiler.source = source;
         compiler.initial = None;
+        let _ = self
+            .0
+            .status_updates
+            .force_push(compiler.serialize_status());
         let _ = self.0.incoming.force_push(PendingGraph {
             graph,
             rate: compiler.options.sample_rate,

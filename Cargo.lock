@@ -2545,6 +2545,7 @@ dependencies = [
  "manifold-stream",
  "manifold-ui",
  "manifold-vst3",
+ "manifold-ydsp",
 ]
 
 [[package]]
@@ -2673,6 +2674,7 @@ dependencies = [
  "manifold-pack-synth",
  "manifold-pack-tape",
  "manifold-stream",
+ "manifold-ydsp",
  "serde_json",
  "sha2",
 ]
@@ -2889,6 +2891,7 @@ dependencies = [
  "crossbeam-queue",
  "manifold-core",
  "manifold-node",
+ "serde_json",
 ]
 
 [[package]]

@@ -149,6 +149,7 @@ const PACK_FEATURES = [
   'sampler',
   'looper',
   'tape',
+  'ydsp',
 ];
 
 /** `pack-*` Cargo features to link, or null for the default (every pack). */
@@ -795,9 +796,17 @@ export async function cmdExport(positionals, flags) {
 
   const t0 = performance.now();
   if (needsPrimaryCargoBuild) {
+    const cargoEnv = { ...process.env, MANIFOLD_EXPORT_CONFIG: manifestPath };
+    if (
+      pluginFeatures.includes('pack-ydsp') &&
+      !cargoEnv.YDSP_SOURCE_DIR &&
+      !cargoEnv.YDSP_AUTO_FETCH
+    ) {
+      cargoEnv.YDSP_AUTO_FETCH = '1';
+    }
     execFileSync('cargo', cargoArgs, {
       cwd: cargoCwd,
-      env: { ...process.env, MANIFOLD_EXPORT_CONFIG: manifestPath },
+      env: cargoEnv,
       stdio: flags.json ? 'pipe' : 'inherit',
     });
   }
