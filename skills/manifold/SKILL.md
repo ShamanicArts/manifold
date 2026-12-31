@@ -120,7 +120,10 @@ manifold render generated.ts --confined --input chord --json
 manifold preview effect.js
 manifold preview . --port 0
 
-# 5b. Discover or stdio-proxy opt-in per-plugin MCP servers (@experimental; native DAW & browser preview):
+# 5b. Single-port multi-instance Session Hub (discovery, HTTP/WS proxy, aggregated OSCQuery, mDNS):
+manifold hub --port 4780 --bind 0.0.0.0 [--deck-dir ./deck] [--no-mdns]
+
+# 5c. Discover or stdio-proxy opt-in per-plugin MCP servers (@experimental; native DAW & browser preview):
 manifold mcp list
 manifold mcp proxy --instance <id-or-name>
 

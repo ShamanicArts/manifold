@@ -5,6 +5,7 @@ import { cmdBuild } from './cli/blood.js';
 import { cmdBundleUi } from './cli/bundle-ui.js';
 import { cmdDescribe, cmdPacks } from './cli/describe.js';
 import { cmdGuide } from './cli/guide.js';
+import { cmdHub } from './cli/hub.js';
 import { cmdInit } from './cli/init.js';
 import { cmdInspect, cmdRender } from './cli/inspect-render.js';
 import { cmdMcp } from './cli/mcp.js';
@@ -28,6 +29,7 @@ Usage:
                     [--set key=val,...] [--compare key=a:b] [--analyze pitches]
                     [--module <node.wasm>] [--out out.wav] [--json]
   manifold preview  <device.js | dir> [--port 0] [--isolated]
+  manifold hub      [--port 4780] [--bind 0.0.0.0] [--deck-dir <path>] [--no-mdns] [--json]
   manifold package  <device.js> [--out <dir>] [--id <reverse.dns>] [--name <Name>]
                     [--vendor <Vendor>] [--plugin-version 0.1.0] [--category Fx|Instrument] [--json]
   manifold export   <device.js | export.json> [--out <dir>] [--format clap,vst3,auv2,auv3]
@@ -67,6 +69,8 @@ async function main() {
       return await cmdRender(positionals, flags);
     case 'preview':
       return await cmdPreview(positionals, flags);
+    case 'hub':
+      return await cmdHub(positionals, flags);
     case 'package':
       return await cmdPackage(positionals, flags);
     case 'export':

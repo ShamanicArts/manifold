@@ -141,6 +141,7 @@ fn default_host_has_network_disabled_and_binds_zero_sockets() {
             "mcpUrl": null,
             "mcpToken": null,
             "mcpInstanceId": null,
+            "sessionInstanceId": null,
             "error": null
         })
     );

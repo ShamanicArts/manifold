@@ -36,7 +36,10 @@ use manifold_services::remote_ui::{
     RemoteUiCommand, RemoteUiMeters, RemoteUiOptions, RemoteUiParam, RemoteUiServer,
     RemoteUiSnapshot, format_advertise_host,
 };
-use manifold_services::{McpHttpServer, McpServerOptions, ServiceSession};
+use manifold_services::{
+    McpHttpServer, McpServerOptions, ServiceSession, SessionInstanceRecord, SessionRegistryGuard,
+    generate_session_instance_id, has_explicit_session_registry_env,
+};
 use serde_json::{Value, json};
 
 use crate::mcp_backend::HostMcpBackend;
@@ -78,6 +81,11 @@ pub struct NetworkConfig {
     pub mcp_port: u16,
     /// Optional bind IP address for the MCP server (defaults to `"127.0.0.1"`).
     pub mcp_bind_addr: Option<String>,
+    /// Optional human-readable track/instance label surfaced in the Session Registry and Hub.
+    pub label: Option<String>,
+    /// When `true` and `remote_ui_port == 0`, bind an OS ephemeral loopback port immediately
+    /// instead of preferring sticky `:4780` (ideal when running behind `manifold hub`).
+    pub ephemeral_ports: bool,
 }
 
 impl NetworkConfig {
@@ -137,6 +145,8 @@ impl NetworkConfig {
             mcp_enabled: parse_bool("mcpEnabled")?,
             mcp_port: parse_port("mcpPort")?,
             mcp_bind_addr: parse_opt_addr("mcpBindAddr")?,
+            label: parse_opt_addr("label")?,
+            ephemeral_ports: parse_bool("ephemeralPorts")?,
         })
     }
 
@@ -155,6 +165,8 @@ impl NetworkConfig {
             "mcpEnabled": self.mcp_enabled,
             "mcpPort": self.mcp_port,
             "mcpBindAddr": self.mcp_bind_addr,
+            "label": self.label,
+            "ephemeralPorts": self.ephemeral_ports,
         })
     }
 }
@@ -178,6 +190,7 @@ pub struct NetworkStatus {
     pub mcp_url: Option<String>,
     pub mcp_token: Option<String>,
     pub mcp_instance_id: Option<String>,
+    pub session_instance_id: Option<String>,
     pub error: Option<String>,
 }
 
@@ -200,6 +213,7 @@ impl NetworkStatus {
             "mcpUrl": self.mcp_url,
             "mcpToken": self.mcp_token,
             "mcpInstanceId": self.mcp_instance_id,
+            "sessionInstanceId": self.session_instance_id,
             "error": self.error,
         })
     }
@@ -257,6 +271,10 @@ impl NetworkStatus {
                 .map(str::to_owned),
             mcp_instance_id: value
                 .get("mcpInstanceId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            session_instance_id: value
+                .get("sessionInstanceId")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             error: value["error"].as_str().map(str::to_owned),
@@ -913,6 +931,8 @@ pub(crate) fn node_meters_to_json(mailbox: &NodeMetersMailbox) -> Option<Value> 
 /// is called with at least one service enabled.
 pub struct NetworkBridge {
     product_name: &'static str,
+    product_id: &'static str,
+    session_instance_id: String,
     shared: Arc<NetworkShared>,
     worker: Mutex<Option<ActiveWorker>>,
 }
@@ -921,6 +941,7 @@ impl NetworkBridge {
     #[allow(clippy::too_many_arguments)] // Internal constructor wiring shared host mailboxes.
     pub(crate) fn new(
         product_name: &'static str,
+        product_id: &'static str,
         initial_catalog: ParamCatalog,
         node_meters: Arc<NodeMetersMailbox>,
         quality_mode: Arc<AtomicU8>,
@@ -932,6 +953,8 @@ impl NetworkBridge {
     ) -> Self {
         Self {
             product_name,
+            product_id,
+            session_instance_id: generate_session_instance_id(product_name),
             shared: Arc::new(NetworkShared {
                 pending_inbound: ArrayQueue::new(PARAM_QUEUE_CAPACITY),
                 applied_host_events: ArrayQueue::new(PARAM_QUEUE_CAPACITY),
@@ -1087,6 +1110,8 @@ impl NetworkBridge {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<NetworkStatus, String>>(1);
         let shared = Arc::clone(&self.shared);
         let product_name = self.product_name;
+        let product_id = self.product_id;
+        let session_instance_id = self.session_instance_id.clone();
         let initial_epoch = shared.graph_swap_epoch.load(Ordering::Acquire);
 
         let handle = match std::thread::Builder::new()
@@ -1097,6 +1122,8 @@ impl NetworkBridge {
                     feedback_target,
                     remote_bind_ip,
                     product_name,
+                    product_id,
+                    session_instance_id,
                     catalog,
                     initial_epoch,
                     shared,
@@ -1576,6 +1603,8 @@ fn run_worker(
     feedback_target: Option<String>,
     remote_bind_ip: IpAddr,
     product_name: &'static str,
+    product_id: &'static str,
+    session_instance_id: String,
     mut catalog: Arc<ParamCatalog>,
     mut seen_epoch: u64,
     shared: Arc<NetworkShared>,
@@ -1693,6 +1722,8 @@ fn run_worker(
             .and_then(|g| g.clone());
         let (target_port, prefer_sticky_port) = if config.remote_ui_port > 0 {
             (config.remote_ui_port, false)
+        } else if config.ephemeral_ports {
+            (0, false)
         } else if let Some(prev) = prev_sticky_port {
             (prev, true)
         } else {
@@ -1715,6 +1746,7 @@ fn run_worker(
             mcp_url: None,
             mcp_token: None,
             mcp_instance_id: None,
+            session_instance_id: Some(session_instance_id.clone()),
             error: None,
         };
         let mut initial_snapshot = catalog.remote_snapshot(
@@ -1804,6 +1836,44 @@ fn run_worker(
         }
     }
 
+    let register_in_session = (config.osc_enabled
+        || config.osc_query_enabled
+        || config.remote_ui_enabled
+        || config.mcp_enabled)
+        && (!cfg!(test) || has_explicit_session_registry_env());
+
+    let session_label = config
+        .label
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(product_name)
+        .to_owned();
+    let bind_addr_str = remote_bind_ip.to_string();
+    let build_session_record = |param_count: usize| SessionInstanceRecord {
+        instance_id: session_instance_id.clone(),
+        pid: std::process::id(),
+        kind: "native".into(),
+        plugin_name: product_name.to_owned(),
+        product_id: product_id.to_owned(),
+        label: session_label.clone(),
+        bind_addr: bind_addr_str.clone(),
+        osc_port,
+        osc_query_url: osc_query_url.clone(),
+        remote_ui_url: remote_ui_url.clone(),
+        remote_ws_url: remote_ws_url.clone(),
+        mcp_url: mcp_url.clone(),
+        has_full_ui,
+        param_count,
+        updated_at_ms: manifold_services::session_registry::now_epoch_ms(),
+    };
+    let session_guard = if register_in_session {
+        Some(SessionRegistryGuard::register(build_session_record(
+            catalog.params.len(),
+        )))
+    } else {
+        None
+    };
+
     let initial_status = NetworkStatus {
         active: true,
         osc_port,
@@ -1818,9 +1888,10 @@ fn run_worker(
         has_full_ui,
         remote_clients: 0,
         mcp_enabled: config.mcp_enabled,
-        mcp_url,
+        mcp_url: mcp_url.clone(),
         mcp_token,
         mcp_instance_id,
+        session_instance_id: Some(session_instance_id.clone()),
         error: None,
     };
     if let Some(ref server) = remote_ui {
@@ -1856,6 +1927,9 @@ fn run_worker(
                     &mut last_remote_values,
                     &mut pending_inbound_until,
                 );
+                if let Some(ref guard) = session_guard {
+                    guard.update(build_session_record(catalog.params.len()));
+                }
             }
             Ok(WorkerCommand::PushPresentation(doc)) => {
                 if let Some(ref server) = remote_ui {
@@ -2356,6 +2430,7 @@ mod tests {
         };
         let bridge = NetworkBridge::new(
             "TestPlugin",
+            "arts.shamanic.test.plugin",
             catalog,
             Arc::new(NodeMetersMailbox::default()),
             Arc::new(AtomicU8::new(0)),
@@ -2434,5 +2509,96 @@ mod tests {
             cat3,
         );
         assert_eq!(st2.remote_ui_url.as_deref(), Some(url1.as_str()));
+    }
+
+    #[test]
+    fn ephemeral_multi_instance_session_registry_publishes_and_prunes_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "manifold-network-session-reg-{}-{}",
+            std::process::id(),
+            manifold_services::session_registry::now_epoch_ms()
+        ));
+        let reg_path = dir.join("instances.json");
+        // SAFETY: isolated test temp path; restored before returning.
+        unsafe {
+            std::env::set_var("MANIFOLD_SESSION_REGISTRY_PATH", &reg_path);
+        }
+
+        let (b1, c1, _v1) = test_bridge_with_cutoff();
+        let (b2, c2, _v2) = test_bridge_with_cutoff();
+        let c1_off = ParamCatalog {
+            params: c1.params.clone(),
+            by_path: c1.by_path.clone(),
+            values: Arc::clone(&c1.values),
+            presentation: None,
+        };
+
+        let st1 = b1.configure(
+            NetworkConfig {
+                osc_enabled: true,
+                osc_query_enabled: true,
+                remote_ui_enabled: true,
+                ephemeral_ports: true,
+                label: Some("Track 1 Lead".into()),
+                ..NetworkConfig::default()
+            },
+            c1,
+        );
+        let st2 = b2.configure(
+            NetworkConfig {
+                osc_enabled: true,
+                osc_query_enabled: true,
+                remote_ui_enabled: true,
+                ephemeral_ports: true,
+                label: Some("Track 2 Bass".into()),
+                ..NetworkConfig::default()
+            },
+            c2,
+        );
+        assert!(st1.active && st2.active);
+        assert_ne!(st1.remote_ui_url, st2.remote_ui_url);
+        assert_ne!(st1.osc_port, st2.osc_port);
+
+        let id1 = st1.session_instance_id.clone().expect("session id 1");
+        let id2 = st2.session_instance_id.clone().expect("session id 2");
+        let ours = |list: Vec<manifold_services::SessionInstanceRecord>| {
+            list.into_iter()
+                .filter(|r| r.instance_id == id1 || r.instance_id == id2)
+                .collect::<Vec<_>>()
+        };
+
+        let listed = ours(manifold_services::list_session_instances());
+        assert_eq!(listed.len(), 2, "expected 2 live instances, got {listed:?}");
+        assert!(listed.iter().any(|r| {
+            r.instance_id == id1
+                && r.label == "Track 1 Lead"
+                && r.product_id == "arts.shamanic.test.plugin"
+                && r.param_count == 1
+        }));
+        assert!(listed.iter().any(|r| {
+            r.instance_id == id2
+                && r.label == "Track 2 Bass"
+                && r.osc_query_url.is_some()
+                && r.remote_ws_url.is_some()
+        }));
+
+        // Disabling b1 prunes only b1; dropping b2 prunes b2.
+        let _ = b1.configure(NetworkConfig::default(), c1_off);
+        let after_disable = ours(manifold_services::list_session_instances());
+        assert_eq!(after_disable.len(), 1);
+        assert_eq!(after_disable[0].instance_id, id2);
+        assert_eq!(after_disable[0].label, "Track 2 Bass");
+
+        drop(b2);
+        let after_drop = ours(manifold_services::list_session_instances());
+        assert!(
+            after_drop.is_empty(),
+            "expected empty registry after drop, got {after_drop:?}"
+        );
+
+        unsafe {
+            std::env::remove_var("MANIFOLD_SESSION_REGISTRY_PATH");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

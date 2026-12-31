@@ -1284,6 +1284,7 @@ impl<E> GraphHost<E> {
         let live_node_commands = Arc::new(ArrayQueue::new(256));
         let network = NetworkBridge::new(
             product.name,
+            product.id,
             initial_network_catalog,
             Arc::clone(&node_meters),
             Arc::clone(&quality_mode),

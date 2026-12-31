@@ -24,6 +24,11 @@ import {
   resolveOscQueryRequest,
 } from './preview-osc.js';
 import {
+  deregisterSessionInstance,
+  generateSessionInstanceId,
+  registerSessionInstance,
+} from './session-registry.js';
+import {
   collectReachableIpv4s,
   createWsClient,
   extractRequestHostIp,
@@ -121,6 +126,8 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
 
   let remoteUiEnabled = false;
   let remoteBindAddr = '127.0.0.1';
+  const sessionInstanceId = generateSessionInstanceId('preview');
+  let sessionRegistered = false;
   let remoteServerBindAddr = '127.0.0.1';
   let remoteServer = null;
   let remoteUiPort = 0;
@@ -1724,8 +1731,36 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
 
     if (!isActive()) {
       closeAllWsClients();
+      if (sessionRegistered) {
+        deregisterSessionInstance(sessionInstanceId);
+        sessionRegistered = false;
+      }
     } else {
       broadcastStatus();
+      const st = getStatus();
+      const meta = typeof getDeviceMetadata === 'function' ? (getDeviceMetadata() ?? {}) : {};
+      const pluginName = meta.name || meta.title || 'Manifold Preview';
+      const productId = meta.id || meta.productId || '';
+      registerSessionInstance({
+        instanceId: sessionInstanceId,
+        pid: process.pid,
+        kind: 'browser',
+        pluginName,
+        productId,
+        label:
+          typeof config.label === 'string' && config.label.trim()
+            ? config.label.trim()
+            : pluginName,
+        bindAddr: remoteBindAddr || '127.0.0.1',
+        oscPort: st.oscPort ?? 0,
+        oscQueryUrl: st.oscQueryUrl ?? null,
+        remoteUiUrl: st.remoteFullUiUrl ?? st.remoteUiUrl ?? null,
+        remoteWsUrl: st.remoteWsUrl ?? null,
+        mcpUrl: st.mcpUrl ?? null,
+        hasFullUi: Boolean(st.hasFullUi),
+        paramCount: st.paramCount ?? 0,
+      });
+      sessionRegistered = true;
     }
 
     return getStatus();
@@ -1855,6 +1890,10 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     closeOscQueryServer();
     closeRemoteServer();
     closeMcpServer();
+    if (sessionRegistered) {
+      deregisterSessionInstance(sessionInstanceId);
+      sessionRegistered = false;
+    }
     closeAllWsClients();
     server.removeListener('upgrade', handleUpgrade);
     server.removeListener('request', dispatchRequest);

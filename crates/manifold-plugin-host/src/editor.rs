@@ -2625,6 +2625,7 @@ mod tests {
                 mcp_enabled: false,
                 mcp_port: 0,
                 mcp_bind_addr: None,
+                ..NetworkConfig::default()
             }))
         );
 
@@ -2657,6 +2658,7 @@ mod tests {
                 mcp_enabled: true,
                 mcp_port: 4791,
                 mcp_bind_addr: None,
+                ..NetworkConfig::default()
             }))
         );
 
@@ -2724,6 +2726,7 @@ mod tests {
                 "mcpUrl": null,
                 "mcpToken": null,
                 "mcpInstanceId": null,
+                "sessionInstanceId": null,
                 "error": null
             })
         );

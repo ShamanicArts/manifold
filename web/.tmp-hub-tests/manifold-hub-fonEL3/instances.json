@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "updatedAtMs": 1798686666800,
+  "instances": [
+    {
+      "instanceId": "morph-a",
+      "pid": 776373,
+      "kind": "native",
+      "pluginName": "Morphulator",
+      "productId": "arts.shamanic.morphulator",
+      "label": "Morphulator",
+      "bindAddr": "127.0.0.1",
+      "oscPort": 9101,
+      "oscQueryUrl": "http://127.0.0.1:39831/oscquery",
+      "remoteUiUrl": "http://127.0.0.1:39831/?token=secret123",
+      "remoteWsUrl": "ws://127.0.0.1:39831/ws?token=secret123",
+      "mcpUrl": null,
+      "hasFullUi": true,
+      "paramCount": 120,
+      "updatedAtMs": 1798686666775
+    },
+    {
+      "instanceId": "morph-b",
+      "pid": 776373,
+      "kind": "native",
+      "pluginName": "Morphulator",
+      "productId": "arts.shamanic.morphulator",
+      "label": "Morphulator",
+      "bindAddr": "127.0.0.1",
+      "oscPort": 9102,
+      "oscQueryUrl": "http://127.0.0.1:45011/oscquery",
+      "remoteUiUrl": "http://127.0.0.1:45011/?token=secret123",
+      "remoteWsUrl": "ws://127.0.0.1:45011/ws?token=secret123",
+      "mcpUrl": null,
+      "hasFullUi": true,
+      "paramCount": 120,
+      "updatedAtMs": 1798686666800
+    }
+  ]
+}

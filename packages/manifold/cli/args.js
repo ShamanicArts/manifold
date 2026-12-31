@@ -148,6 +148,7 @@ export function parseArgs(argv) {
             'no-web-build',
             'no-editor',
             'no-minify',
+            'no-mdns',
             'confined',
             'check',
             'force',

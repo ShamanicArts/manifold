@@ -3,14 +3,22 @@
 mod link;
 pub mod mcp;
 pub mod mcp_registry;
+pub mod mdns;
 mod osc;
 mod query;
 pub mod remote_ui;
 mod remote_ui_page;
+pub mod session_registry;
 
 pub use mcp::{McpBackend, McpHttpServer, McpServerOptions, McpToolSpec};
+pub use mdns::{MdnsResponder, MdnsServiceSpec};
 pub use remote_ui::{
     RemoteUiCommand, RemoteUiMeters, RemoteUiParam, RemoteUiServer, RemoteUiSnapshot,
+};
+pub use session_registry::{
+    SessionInstanceRecord, SessionRegistryGuard, deregister_session_instance,
+    generate_session_instance_id, has_explicit_session_registry_env, list_session_instances,
+    register_session_instance, session_registry_path,
 };
 
 use rosc::{OscMessage, OscPacket, OscType};
