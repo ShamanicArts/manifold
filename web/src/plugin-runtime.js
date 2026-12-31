@@ -165,6 +165,12 @@ export function pluginRuntime(device, send) {
   let latestMorph = device.morph ?? null;
   let latestMorphEditorMeta = device.morphEditorMeta ?? null;
   let latestMorphBankSlots = Array.isArray(device.morphBankSlots) ? [...device.morphBankSlots] : [];
+  let latestEditorState =
+    device.editorState &&
+    typeof device.editorState === 'object' &&
+    !Array.isArray(device.editorState)
+      ? { ...device.editorState }
+      : {};
   let supportsResourceAck = Boolean(device.resourceAck);
   let nextResourceRequestId = 1;
   const pendingResourceUploads = new Map();
@@ -374,6 +380,13 @@ export function pluginRuntime(device, send) {
       latestQuality = document.quality;
       resolvePendingQuality(latestQuality);
     }
+    if (
+      document.editorState &&
+      typeof document.editorState === 'object' &&
+      !Array.isArray(document.editorState)
+    ) {
+      latestEditorState = { ...document.editorState };
+    }
     const decoratedMorph = decorateMorph(latestMorph, latestMorphEditorMeta);
     state = {
       view,
@@ -387,6 +400,7 @@ export function pluginRuntime(device, send) {
       analysis: latestAnalysis,
       network: latestNetwork,
       quality: latestQuality,
+      editorState: latestEditorState,
       graph: {
         endpoints,
         signal: {
@@ -813,6 +827,42 @@ export function pluginRuntime(device, send) {
     for (const listener of listeners) listener(state);
   }
 
+  function cloneEditorStateObj(obj) {
+    return JSON.parse(JSON.stringify(obj ?? {}));
+  }
+
+  function getEditorState() {
+    return cloneEditorStateObj(latestEditorState);
+  }
+
+  function setEditorState(patch, { replace = false } = {}) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new TypeError('editorState patch must be a plain JSON object');
+    }
+    const next = replace ? {} : cloneEditorStateObj(latestEditorState);
+    const wirePatch = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null || v === undefined) {
+        delete next[k];
+        if (!replace) wirePatch[k] = null;
+      } else {
+        const cloned = JSON.parse(JSON.stringify(v));
+        next[k] = cloned;
+        wirePatch[k] = cloned;
+      }
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify(next)).byteLength;
+    if (bytes > 64 * 1024) {
+      throw new RangeError('editorState exceeds 64 KiB limit');
+    }
+    latestEditorState = next;
+    if (state) {
+      state = { ...state, editorState: cloneEditorStateObj(latestEditorState) };
+    }
+    send({ kind: 'editor-state', state: replace ? next : wirePatch, merge: !replace });
+    return cloneEditorStateObj(latestEditorState);
+  }
+
   return {
     receive,
     receiveResourceResult,
@@ -824,6 +874,8 @@ export function pluginRuntime(device, send) {
     endGesture,
     isGestureActive,
     hasActiveGestures,
+    getEditorState,
+    setEditorState,
     snapshot: () => state,
     analysis: () => latestAnalysis,
     nodeMeters: () => latestNodeMeters,

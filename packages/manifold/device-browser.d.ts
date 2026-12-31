@@ -359,6 +359,13 @@ export class BrowserDeviceHost {
    * Read the latest cached opaque Remote app state.
    */
   getRemoteAppState<T = unknown>(): T | null;
+  /** Read bounded non-audio editor UI state (active tab, zoom, drawer layout) persisted across reopen. */
+  getEditorState(): Record<string, unknown>;
+  /** Merge (or replace) bounded non-audio editor UI state (max 64 KiB JSON). */
+  setEditorState(
+    patch: Record<string, unknown>,
+    options?: { readonly replace?: boolean },
+  ): Record<string, unknown>;
   /**
    * @experimental Remote app-sync WebSocket protocol — subject to refinement before v1 lock.
    * Subscribe to cached opaque `app-state` updates (fires on `snapshot` and live `app-state` pushes).

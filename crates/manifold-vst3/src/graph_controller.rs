@@ -44,6 +44,7 @@ pub(crate) struct GraphShared {
     selected_program: AtomicU32,
     midi_input_buses: AtomicI32,
     midi_param_values: Mutex<BTreeMap<u32, f64>>,
+    editor_state: Mutex<serde_json::Value>,
 }
 
 fn count_midi_input_buses(bytes: &[u8]) -> i32 {
@@ -1061,7 +1062,28 @@ impl GraphShared {
                 "offline": false,
             })
         });
+        presentation["editorState"] = self.editor_state_json();
         Some(presentation)
+    }
+
+    pub fn editor_state_json(&self) -> serde_json::Value {
+        self.editor_state
+            .lock()
+            .ok()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn set_editor_state(
+        &self,
+        state: serde_json::Value,
+        merge: bool,
+    ) -> Result<serde_json::Value, &'static str> {
+        let mut guard = self
+            .editor_state
+            .lock()
+            .map_err(|_| "editor state lock poisoned")?;
+        manifold_plugin_host::editor::apply_editor_state_update(&mut guard, state, merge)
     }
 }
 
@@ -1236,6 +1258,7 @@ impl GraphController {
                 selected_program: AtomicU32::new(0),
                 midi_input_buses: AtomicI32::new(count_midi_input_buses(default_bytes)),
                 midi_param_values: Mutex::new(BTreeMap::new()),
+                editor_state: Mutex::new(serde_json::json!({})),
             }),
         }
     }

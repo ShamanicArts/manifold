@@ -100,6 +100,11 @@ impl State {
             EditorRequest::MidiPanic => {
                 let _ = self.midi_events.push(GuiMidiEvent::Panic);
             }
+            EditorRequest::EditorStateSet { state, merge } => {
+                // Commit immediately to GraphShared's off-audio Mutex so closing the
+                // editor before the next UI timer tick never loses the final update.
+                let _ = self.shared.set_editor_state(state, merge);
+            }
             mut action => {
                 while let Err(rejected) = self.actions.push(action) {
                     if !retry() {
@@ -319,6 +324,7 @@ impl State {
                 | EditorRequest::Gesture { .. }
                 | EditorRequest::MidiNote { .. }
                 | EditorRequest::MidiPanic
+                | EditorRequest::EditorStateSet { .. }
                 | EditorRequest::CaptureStart { length: None, .. } => None,
             };
             if status.is_some() {

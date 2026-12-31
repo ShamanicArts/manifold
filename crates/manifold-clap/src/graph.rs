@@ -381,6 +381,7 @@ impl Instance {
         }
         document["morphBankSlots"] = serde_json::json!(morph_bank_slots);
         document["morphEditorMeta"] = morph_editor_meta.unwrap_or(serde_json::Value::Null);
+        document["editorState"] = self.core.editor_state_json();
         let values = self.values.lock().ok()?.read_all();
         for control in document["controls"].as_array_mut()? {
             let id = u32::try_from(control["id"].as_u64()?).ok()?;
@@ -400,6 +401,14 @@ impl Instance {
         document["network"] = self.core.network_status_json();
         document["quality"] = self.core.quality_status_json();
         Some(document)
+    }
+
+    pub(super) fn set_editor_state(
+        &self,
+        state: serde_json::Value,
+        merge: bool,
+    ) -> Result<serde_json::Value, &'static str> {
+        self.core.set_editor_state(state, merge)
     }
 
     pub(super) fn restore(&self, bytes: Vec<u8>) -> bool {

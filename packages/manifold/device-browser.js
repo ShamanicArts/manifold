@@ -81,6 +81,7 @@ export class BrowserDeviceHost {
   #modListeners = new Set();
   #morphStateListeners = new Set();
   #remoteAppState = null;
+  #editorState = {};
   #remoteAppStateListeners = new Set();
   #remoteMessageListeners = new Set();
   #remoteMeters = Object.freeze({ rms: 0, peak: 0, nodeMeters: null, cpu: null });
@@ -3015,6 +3016,29 @@ export class BrowserDeviceHost {
   /** Read the latest cached opaque Remote app state (local on Host, synced via `snapshot`/`app-state` on Remote). */
   getRemoteAppState() {
     return this.#remoteAppState;
+  }
+
+  /** Read bounded non-audio editor UI state (active tab, zoom, drawer layout) persisted across reopen. */
+  getEditorState() {
+    return JSON.parse(JSON.stringify(this.#editorState ?? {}));
+  }
+
+  /** Merge (or replace) bounded non-audio editor UI state (max 64 KiB JSON). */
+  setEditorState(patch, { replace = false } = {}) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new TypeError('editorState patch must be a plain JSON object');
+    }
+    const next = replace ? {} : JSON.parse(JSON.stringify(this.#editorState ?? {}));
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null || v === undefined) delete next[k];
+      else next[k] = JSON.parse(JSON.stringify(v));
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify(next)).byteLength;
+    if (bytes > 64 * 1024) {
+      throw new RangeError('editorState exceeds 64 KiB limit');
+    }
+    this.#editorState = next;
+    return JSON.parse(JSON.stringify(this.#editorState));
   }
 
   /** Subscribe to cached opaque `app-state` updates (fires on `snapshot` and live `app-state` pushes). */

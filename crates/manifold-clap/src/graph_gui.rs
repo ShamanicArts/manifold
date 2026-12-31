@@ -495,6 +495,11 @@ pub(crate) fn handle(instance: &Instance, request: EditorRequest) {
                 }
             }
         }
+        EditorRequest::EditorStateSet { state, merge } => {
+            // Persist immediately off the audio thread so rapid close-after-edit
+            // or a full action queue can never discard editor UI state.
+            let _ = instance.set_editor_state(state, merge);
+        }
         action @ (EditorRequest::Creator { .. }
         | EditorRequest::Import(_)
         | EditorRequest::Assign { .. }

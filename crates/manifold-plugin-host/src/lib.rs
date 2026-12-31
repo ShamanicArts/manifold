@@ -1236,6 +1236,8 @@ pub struct GraphHost<E> {
     pub values: Mutex<Arc<ValueBank>>,
     /// Compiled-in WebView editor definition (`document["device"]`) for remote Full Plugin UI.
     editor_device: Mutex<Option<serde_json::Value>>,
+    /// Non-audio editor UI state (active tab, zoom, drawers) persisted across editor close/reopen.
+    editor_state: Mutex<serde_json::Value>,
     /// Custom node factories for every project this host parses or prepares.
     pub registry: Arc<NodeRegistry>,
 }
@@ -1348,6 +1350,7 @@ impl<E> GraphHost<E> {
             descriptors: Mutex::new(descriptors.clone()),
             values: Mutex::new(Arc::clone(&bank)),
             editor_device: Mutex::new(None),
+            editor_state: Mutex::new(serde_json::json!({})),
             registry,
         };
         (host, project, descriptors, bank)
@@ -1394,6 +1397,26 @@ impl<E> GraphHost<E> {
         {
             *slot = Some(parsed);
         }
+    }
+
+    pub fn editor_state_json(&self) -> serde_json::Value {
+        self.editor_state
+            .lock()
+            .ok()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    pub fn set_editor_state(
+        &self,
+        state: serde_json::Value,
+        merge: bool,
+    ) -> Result<serde_json::Value, &'static str> {
+        let mut guard = self
+            .editor_state
+            .lock()
+            .map_err(|_| "editor state lock poisoned")?;
+        crate::editor::apply_editor_state_update(&mut guard, state, merge)
     }
 
     /// Push a full WebView presentation document to connected Remote Full Plugin UI clients

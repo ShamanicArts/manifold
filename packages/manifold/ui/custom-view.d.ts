@@ -24,6 +24,11 @@ export interface CustomViewAPI {
   endGesture(path: string): boolean | void;
   isGestureActive(path: string): boolean;
   hasActiveGestures(): boolean;
+  getEditorState(): Record<string, unknown>;
+  setEditorState(
+    patch: Record<string, unknown>,
+    options?: { readonly replace?: boolean },
+  ): Record<string, unknown>;
   network(): Record<string, unknown> | null;
   configureNetwork(config: Record<string, unknown>): Promise<unknown>;
   quality(): Record<string, unknown> | null;
@@ -74,6 +79,11 @@ export function mountCustomView(
       endGesture?: (path: string) => boolean | void;
       isGestureActive?: (path: string) => boolean;
       hasActiveGestures?: () => boolean;
+      getEditorState?: () => Record<string, unknown>;
+      setEditorState?: (
+        patch: Record<string, unknown>,
+        options?: { readonly replace?: boolean },
+      ) => Record<string, unknown>;
       network?: () => Record<string, unknown> | null;
       configureNetwork?: (config: Record<string, unknown>) => Promise<unknown>;
       quality?: () => Record<string, unknown> | null;

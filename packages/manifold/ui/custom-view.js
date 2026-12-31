@@ -166,6 +166,29 @@ export async function mountCustomView(
           origin: 'custom-view',
         });
   };
+  let fallbackEditorState = JSON.parse(JSON.stringify(runtime.snapshot?.()?.editorState ?? {}));
+  const getEditorState = () =>
+    typeof runtime.getEditorState === 'function'
+      ? JSON.parse(JSON.stringify(runtime.getEditorState() ?? {}))
+      : JSON.parse(JSON.stringify(fallbackEditorState));
+  const setEditorState = (patch, options) => {
+    if (typeof runtime.setEditorState === 'function') {
+      return runtime.setEditorState(patch, options);
+    }
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new TypeError('editorState patch must be a plain JSON object');
+    }
+    const next = options?.replace ? {} : JSON.parse(JSON.stringify(fallbackEditorState));
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null || v === undefined) delete next[k];
+      else next[k] = JSON.parse(JSON.stringify(v));
+    }
+    if (new TextEncoder().encode(JSON.stringify(next)).byteLength > 64 * 1024) {
+      throw new RangeError('editorState exceeds 64 KiB limit');
+    }
+    fallbackEditorState = next;
+    return JSON.parse(JSON.stringify(fallbackEditorState));
+  };
   const api = Object.freeze({
     snapshot: () => runtime.snapshot(),
     analysis,
@@ -182,6 +205,8 @@ export async function mountCustomView(
     endGesture,
     isGestureActive,
     hasActiveGestures,
+    getEditorState,
+    setEditorState,
     network,
     configureNetwork,
     quality,

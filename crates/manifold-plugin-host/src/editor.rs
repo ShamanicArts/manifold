@@ -750,6 +750,47 @@ pub enum EditorRequest {
     NetworkStatus,
     /// Set the host performance quality mode (`quality.setMode`).
     QualitySetMode(QualityMode),
+    /// Persist bounded non-audio UI state (active tab, zoom, drawer layout)
+    /// across DAW editor close/reopen (`editor-state`).
+    EditorStateSet {
+        state: Value,
+        merge: bool,
+    },
+}
+
+/// Maximum serialized byte size for persisted non-audio `editorState`.
+pub const MAX_EDITOR_STATE_BYTES: usize = 64 * 1024;
+
+/// Validate and merge (or replace) bounded non-audio `editorState` JSON.
+pub fn apply_editor_state_update(
+    current: &mut Value,
+    next: Value,
+    merge: bool,
+) -> Result<Value, &'static str> {
+    let Some(next_obj) = next.as_object() else {
+        return Err("editorState must be a JSON object");
+    };
+    let mut candidate = if merge {
+        current.as_object().cloned().unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+    for (k, v) in next_obj {
+        if v.is_null() {
+            candidate.remove(k);
+        } else {
+            candidate.insert(k.clone(), v.clone());
+        }
+    }
+    let candidate_val = Value::Object(candidate);
+    let encoded_len = serde_json::to_vec(&candidate_val)
+        .map(|b| b.len())
+        .unwrap_or(usize::MAX);
+    if encoded_len > MAX_EDITOR_STATE_BYTES {
+        return Err("editorState exceeds 64 KiB limit");
+    }
+    *current = candidate_val.clone();
+    Ok(candidate_val)
 }
 
 /// Decode a `QualityMode` value from editor IPC (`"auto"|"studio"|"live"|"eco"` or `0..=3`).
@@ -824,7 +865,12 @@ impl EditorInbox {
             return None;
         }
         let kind = message["kind"].as_str()?;
-        if line.len() > MAX_LINE && kind != "creator-request" {
+        let max_line = if kind == "editor-state" || kind == "editor.setState" {
+            MAX_EDITOR_STATE_BYTES + 256
+        } else {
+            MAX_LINE
+        };
+        if line.len() > max_line && kind != "creator-request" {
             return None;
         }
         match kind {
@@ -1229,6 +1275,21 @@ impl EditorInbox {
             "network.status" | "network-status" => Some(EditorRequest::NetworkStatus),
             "quality.setMode" | "quality-set-mode" => {
                 parse_quality_mode(&message["mode"]).map(EditorRequest::QualitySetMode)
+            }
+            "editor-state" | "editor.setState" => {
+                let state = message.get("state")?.clone();
+                if !state.is_object() {
+                    return None;
+                }
+                let encoded_len = serde_json::to_vec(&state).ok()?.len();
+                if encoded_len > MAX_EDITOR_STATE_BYTES {
+                    return None;
+                }
+                let merge = message
+                    .get("merge")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                Some(EditorRequest::EditorStateSet { state, merge })
             }
             _ => None,
         }
@@ -2971,7 +3032,6 @@ mod tests {
             )))
         );
     }
-
     #[test]
     fn parameter_delta_cache_downgrades_parameter_only_updates_and_preserves_full_state_changes() {
         let doc1 = json!({
@@ -3028,5 +3088,47 @@ mod tests {
             cache.plan_update(&doc3),
             StateUpdatePlan::FullState
         ));
+    }
+
+    #[test]
+    fn editor_state_ipc_decodes_merges_replaces_and_rejects_oversized_payloads() {
+        let mut inbox = EditorInbox::new();
+        let req = inbox.decode(&line(json!({
+            "kind": "editor-state",
+            "state": { "activeTab": "fx", "zoom": 1.25 },
+            "merge": true
+        })));
+        assert_eq!(
+            req,
+            Some(EditorRequest::EditorStateSet {
+                state: json!({ "activeTab": "fx", "zoom": 1.25 }),
+                merge: true,
+            })
+        );
+        assert!(
+            inbox
+                .decode(&line(json!({ "kind": "editor-state", "state": [1, 2, 3] })))
+                .is_none(),
+            "non-object editorState must be rejected"
+        );
+        let huge_str = "x".repeat(MAX_EDITOR_STATE_BYTES + 10);
+        assert!(
+            inbox
+                .decode(&line(
+                    json!({ "kind": "editor-state", "state": { "blob": huge_str } })
+                ))
+                .is_none(),
+            "oversized editorState must be rejected"
+        );
+
+        let mut store = json!({});
+        let s1 = apply_editor_state_update(&mut store, json!({ "tab": "osc", "zoom": 1.0 }), true)
+            .unwrap();
+        assert_eq!(s1, json!({ "tab": "osc", "zoom": 1.0 }));
+        let s2 = apply_editor_state_update(&mut store, json!({ "zoom": 1.5, "tab": null }), true)
+            .unwrap();
+        assert_eq!(s2, json!({ "zoom": 1.5 }));
+        let s3 = apply_editor_state_update(&mut store, json!({ "tab": "mod" }), false).unwrap();
+        assert_eq!(s3, json!({ "tab": "mod" }));
     }
 }

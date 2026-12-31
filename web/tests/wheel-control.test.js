@@ -466,7 +466,6 @@ test('pluginRuntime receiveParameterDeltas dispatches event-driven onControl upd
   unsub();
   rt.dispose();
 });
-
 test('pluginRuntime exposes isGestureActive/hasActiveGestures and mountToggle ignores mouse right-click', async () => {
   const { pluginRuntime } = await import('../src/plugin-runtime.js');
   const { mountToggle } = await import('../../packages/manifold/ui/index.js');
@@ -509,4 +508,33 @@ test('pluginRuntime exposes isGestureActive/hasActiveGestures and mountToggle ig
     assert.equal(toggled, 0);
     toggle.destroy();
   });
+});
+
+test('pluginRuntime persists and merges non-audio editorState across reopen snapshots', async () => {
+  const { pluginRuntime } = await import('../src/plugin-runtime.js');
+  const sent = [];
+  const rt = pluginRuntime(
+    {
+      name: 'EditorStateTest',
+      endpoints: [],
+      initialParameters: [],
+      editorState: { activeTab: 'osc', zoom: 1.0 },
+    },
+    (msg) => sent.push(msg),
+  );
+  rt.receive({ nodes: [], connections: [], controls: [], editorState: { activeTab: 'fx', zoom: 1.25 } });
+  assert.deepEqual(rt.getEditorState(), { activeTab: 'fx', zoom: 1.25 });
+
+  const merged = rt.setEditorState({ drawerOpen: true, zoom: null });
+  assert.deepEqual(merged, { activeTab: 'fx', drawerOpen: true });
+  assert.deepEqual(sent.at(-1), {
+    kind: 'editor-state',
+    state: { drawerOpen: true, zoom: null },
+    merge: true,
+  });
+
+  const replaced = rt.setEditorState({ activeTab: 'mod' }, { replace: true });
+  assert.deepEqual(replaced, { activeTab: 'mod' });
+  assert.throws(() => rt.setEditorState({ blob: 'x'.repeat(70000) }), /64 KiB/);
+  rt.dispose();
 });
