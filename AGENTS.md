@@ -41,6 +41,7 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 |---|---|
 | `crates/manifold-node` | Lightweight zero-bloat node contract (`CustomNode`, `CustomNodeFactory`, `CustomProcessCtx`, `NodeRegistry`, `EventKind`, `SignalKind::{Audio, Control, Midi, Partials, Ambisonics}`, `drain_midi_output`, `receive_resource` / `export_resource` / `apply_command` / `transfer_state_from` / `always_active`) and `manifold-node-v1` dynamic `.wasm` module ABI (`export_node_module!`). |
 | `crates/manifold-faust` | Pure-MIT opt-in adapter bridging Faust-compiled Rust DSP (`faust -lang rust`) into `CustomNode` / `CustomNodeFactory` (zero GPL/LGPL dependencies; never linked by `manifold-core` or `manifold-native`). |
+| `crates/manifold-ydsp` | Pure-MIT opt-in live-JIT adapter bridging YUP YDSP (`yup_dsp_jit`, ISC-licensed, behind `features = ["native-jit"]` + `YDSP_SOURCE_DIR`) into `CustomNode` / `CustomNodeFactory` with lock-free hot-swapping, deferred retired-graph drops, and persistent state handoff. |
 | `crates/manifold-pack-fx` | Modular FX DSP pack (32 effects: reverb, shimmer, FDN tank, diffuser, early reflections, convolver, OTT multiband dynamics, delays, chorus, phaser, analog filter, wavefolder, modal bank, dynamics, saturation) — dynamic `runtime/packs/manifold-fx.wasm` or optional `rlib`. |
 | `crates/manifold-pack-synth` | Synthesis & physical modeling pack (7 nodes: `wavetable-osc`, `fm-operator`, `plucked-string`, `mseg`, `bowed-string`, `membrane-drum`, `chaos-osc`) — dynamic `runtime/packs/manifold-synth.wasm` or optional `rlib`. |
 | `crates/manifold-pack-spatial` | First-Order Ambisonics (ACN/SN3D) & 3D spatialization pack (7 nodes: `foa-encoder`, `foa-rotator`, `foa-binaural`, `foa-decoder`, `foa-mixer`, `foa-reverb`, `spatial-panner`) — dynamic `runtime/packs/manifold-spatial.wasm` or optional `rlib`. |
@@ -85,7 +86,7 @@ Before pushing or opening a PR, run the checks matching what you changed:
 ```sh
 # Rust formatting, lints, and tests (every crate except the GUI clients
 # manifold-editor and manifold-ui, which need GTK/WebKit dev headers)
-RUST_PACKAGES="-p manifold-node -p manifold-faust -p manifold-core -p manifold-native-gui \
+RUST_PACKAGES="-p manifold-node -p manifold-faust -p manifold-ydsp -p manifold-core -p manifold-native-gui \
   -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-synth \
   -p manifold-pack-spatial -p manifold-pack-daw -p manifold-pack-compose -p manifold-pack-looper \
   -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral -p manifold-pack-tape \
