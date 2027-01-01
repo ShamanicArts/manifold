@@ -2120,6 +2120,35 @@ impl Read for FallbackPipeReader {
 }
 
 #[cfg(target_os = "linux")]
+fn should_disable_webkit_dmabuf(
+    wayland_display: Option<&std::ffi::OsStr>,
+    xdg_session_type: Option<&std::ffi::OsStr>,
+    existing_override: Option<&std::ffi::OsStr>,
+) -> bool {
+    if existing_override.is_some() {
+        return false;
+    }
+    let has_wayland_display = wayland_display.is_some_and(|v| !v.is_empty());
+    let is_wayland_session = xdg_session_type
+        .and_then(|v| v.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("wayland"));
+    has_wayland_display || is_wayland_session
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_editor_env(
+    cmd: &mut std::process::Command,
+    wayland_display: Option<&std::ffi::OsStr>,
+    xdg_session_type: Option<&std::ffi::OsStr>,
+    existing_override: Option<&std::ffi::OsStr>,
+) {
+    cmd.env("GDK_BACKEND", "x11");
+    if should_disable_webkit_dmabuf(wayland_display, xdg_session_type, existing_override) {
+        cmd.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl EditorSession {
     /// Open `backend` in X11 window `parent` at initial pixel `size`.
     pub fn open(
@@ -2291,8 +2320,8 @@ impl EditorSession {
 
         let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
         let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
-        let mut child = match Command::new(&bundle.program)
-            .process_group(0)
+        let mut cmd = Command::new(&bundle.program);
+        cmd.process_group(0)
             .arg(parent.to_string())
             .arg(&bundle.assets)
             .arg(if creator { "creator" } else { "graph" })
@@ -2300,12 +2329,16 @@ impl EditorSession {
             .arg(width.to_string())
             .arg("--height")
             .arg(height.to_string())
-            .env("GDK_BACKEND", "x11")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
+            .stderr(Stdio::piped());
+        configure_linux_editor_env(
+            &mut cmd,
+            std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+            std::env::var_os("XDG_SESSION_TYPE").as_deref(),
+            std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref(),
+        );
+        let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) => {
                 let errno = err.raw_os_error();
@@ -4205,5 +4238,59 @@ mod tests {
                 .unwrap()
                 .contains("libwebkit2gtk-4.1.so.0")
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_editor_env_disables_dmabuf_only_on_xwayland_and_respects_user_override() {
+        use std::ffi::OsStr;
+        use std::process::Command;
+
+        let dmabuf_env = |cmd: &Command| -> Option<String> {
+            cmd.get_envs()
+                .find(|(k, _)| *k == OsStr::new("WEBKIT_DISABLE_DMABUF_RENDERER"))
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+
+        // Native X11 (Wayland unset): untouched.
+        let mut native_x11 = Command::new("manifold-editor");
+        configure_linux_editor_env(&mut native_x11, None, Some(OsStr::new("x11")), None);
+        assert_eq!(dmabuf_env(&native_x11), None);
+
+        // Empty WAYLAND_DISPLAY on X11: untouched.
+        let mut empty_wayland = Command::new("manifold-editor");
+        configure_linux_editor_env(
+            &mut empty_wayland,
+            Some(OsStr::new("")),
+            Some(OsStr::new("x11")),
+            None,
+        );
+        assert_eq!(dmabuf_env(&empty_wayland), None);
+
+        // WAYLAND_DISPLAY set -> disables DMA-BUF renderer.
+        let mut wayland_display = Command::new("manifold-editor");
+        configure_linux_editor_env(
+            &mut wayland_display,
+            Some(OsStr::new("wayland-0")),
+            None,
+            None,
+        );
+        assert_eq!(dmabuf_env(&wayland_display).as_deref(), Some("1"));
+
+        // XDG_SESSION_TYPE=Wayland (case-insensitive) -> disables DMA-BUF renderer.
+        let mut xdg_wayland = Command::new("manifold-editor");
+        configure_linux_editor_env(&mut xdg_wayland, None, Some(OsStr::new("Wayland")), None);
+        assert_eq!(dmabuf_env(&xdg_wayland).as_deref(), Some("1"));
+
+        // Explicit user override WEBKIT_DISABLE_DMABUF_RENDERER=0 under Wayland -> respected (not overwritten).
+        let mut user_override = Command::new("manifold-editor");
+        configure_linux_editor_env(
+            &mut user_override,
+            Some(OsStr::new("wayland-0")),
+            Some(OsStr::new("wayland")),
+            Some(OsStr::new("0")),
+        );
+        assert_eq!(dmabuf_env(&user_override), None);
     }
 }
