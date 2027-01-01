@@ -153,6 +153,85 @@ impl PluginFace {
         })
     }
 
+    /// Synthesize a usable flat parameter face directly from `document["controls"]`
+    /// when a WebView-only or Studio plug-in falls back to native rendering and
+    /// does not ship a declarative `device.endpoints` schema.
+    pub fn from_document_controls(document: &Value) -> Option<Self> {
+        let controls = document["controls"].as_array()?;
+        if controls.is_empty() {
+            return None;
+        }
+        let mut endpoints = Vec::with_capacity(controls.len());
+        let mut view = Vec::with_capacity(controls.len());
+        for (idx, ctrl) in controls.iter().enumerate() {
+            let node_id = ctrl["nodeId"].as_u64()?;
+            let param_id = ctrl["parameterId"].as_u64()?;
+            let label = ctrl["name"]
+                .as_str()
+                .or_else(|| ctrl["label"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Param {}", idx + 1));
+            let path = ctrl["path"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("param.{node_id}.{param_id}"));
+            let min = ctrl["min"].as_f64().unwrap_or(0.0);
+            let max = ctrl["max"].as_f64().unwrap_or(1.0);
+            let mut ep = json!({
+                "path": path,
+                "nodeId": node_id,
+                "parameterId": param_id,
+                "min": min,
+                "max": max,
+                "unit": ctrl["unit"].as_str().unwrap_or(""),
+                "discrete": ctrl["discrete"].as_bool().unwrap_or(false),
+            });
+            if let Some(choices) = ctrl.get("choices").filter(|v| v.is_array()) {
+                ep["choices"] = choices.clone();
+            }
+            endpoints.push(ep);
+            view.push(json!({
+                "id": path,
+                "type": "parameter",
+                "label": label,
+                "path": path,
+            }));
+        }
+        let name = document["device"]["name"]
+            .as_str()
+            .or_else(|| document["title"].as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Manifold Fallback Controls")
+            .to_owned();
+        Some(Self {
+            name,
+            view,
+            endpoints,
+            initial: BTreeMap::new(),
+            presets: Vec::new(),
+            selected_preset: None,
+            by_path: BTreeMap::new(),
+            by_key: BTreeMap::new(),
+            current_normalized: BTreeMap::new(),
+            authoritative_normalized: BTreeMap::new(),
+            ab_slot_b: false,
+            ab_store_a: BTreeMap::new(),
+            ab_store_b: BTreeMap::new(),
+            active: BTreeMap::new(),
+            latest_quality: document
+                .get("quality")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+            latest_network: document
+                .get("network")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+            revision: 0,
+        })
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }

@@ -399,24 +399,56 @@ fn popup_host_context_menu(host: *const clap_host, id: u32, x: i32, y: i32) -> b
     unsafe { popup(host, &target, 0, x, y) }
 }
 #[cfg(target_os = "linux")]
-fn bundle() -> Option<EditorBundle> {
-    let module = PLUGIN_PATH.get()?.canonicalize().ok()?;
-    let directory = module.parent()?;
-    manifold_plugin_host::editor::child_editor_bundle(directory, directory.join("assets"))
+fn bundle_with_probes() -> (
+    Option<EditorBundle>,
+    Vec<String>,
+    Option<std::path::PathBuf>,
+) {
+    let Some(module) = PLUGIN_PATH.get().and_then(|p| p.canonicalize().ok()) else {
+        return (None, vec!["<PLUGIN_PATH unset>".into()], None);
+    };
+    let Some(directory) = module.parent() else {
+        return (None, vec![module.display().to_string()], Some(module));
+    };
+    let (bundle, probed) = manifold_plugin_host::editor::probe_child_editor_bundle(
+        directory,
+        directory.join("assets"),
+    );
+    (bundle, probed, Some(module))
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn bundle() -> Option<EditorBundle> {
-    let module = PLUGIN_PATH.get()?.canonicalize().ok()?;
+fn bundle_with_probes() -> (
+    Option<EditorBundle>,
+    Vec<String>,
+    Option<std::path::PathBuf>,
+) {
+    let Some(module) = PLUGIN_PATH.get().and_then(|p| p.canonicalize().ok()) else {
+        return (None, vec!["<PLUGIN_PATH unset>".into()], None);
+    };
     #[cfg(target_os = "macos")]
     let assets = if module.is_dir() {
         module.join("Contents/Resources/assets")
     } else {
-        module.parent()?.parent()?.join("Resources/assets")
+        let Some(p) = module.parent().and_then(|p| p.parent()) else {
+            return (None, vec![module.display().to_string()], Some(module));
+        };
+        p.join("Resources/assets")
     };
     #[cfg(target_os = "windows")]
-    let assets = module.parent()?.join("assets");
-    manifold_plugin_host::editor::native_editor_bundle(module, assets)
+    let assets = {
+        let Some(p) = module.parent() else {
+            return (None, vec![module.display().to_string()], Some(module));
+        };
+        p.join("assets")
+    };
+    let (bundle, probed) =
+        manifold_plugin_host::editor::probe_native_editor_bundle(module.clone(), assets);
+    (bundle, probed, Some(module))
+}
+
+fn bundle() -> Option<EditorBundle> {
+    bundle_with_probes().0
 }
 
 /// Native egui for the standard face, WebView for authored web faces,
@@ -429,9 +461,12 @@ fn backend(creator: bool) -> EditorBackend {
     )
 }
 
-/// An editor can open: natively, or from the installed WebView bundle.
+/// An editor can open: natively (including automatic WebView fallback), or
+/// from the installed WebView bundle.
 fn editor_available() -> bool {
-    backend(false) == EditorBackend::Native || bundle().is_some()
+    manifold_plugin_host::editor::NATIVE_PRESENTER
+        || backend(false) == EditorBackend::Native
+        || bundle().is_some()
 }
 
 fn reassigned(instance: &Instance, source: u32, destination: u32) -> Option<Vec<u8>> {
@@ -872,13 +907,22 @@ unsafe fn parent_inner(plugin: *const clap_plugin, window: *const clap_window) -
         let mut phys_h = 0;
         let _ = unsafe { size(plugin, &mut phys_w, &mut phys_h) };
         let host = instance.host as usize;
+        let (found_bundle, probed_paths, module_path) = bundle_with_probes();
+        let ctx = manifold_plugin_host::editor::EditorOpenContext {
+            surface: "clap",
+            device_name: crate::product::name().to_owned(),
+            assets_hint: found_bundle.as_ref().map(|b| b.assets.clone()),
+            module_path,
+            probed_paths,
+        };
         let Some(session) = (unsafe {
-            EditorSession::open_embedded(
+            EditorSession::open_embedded_with_context(
                 backend(creator),
-                bundle().as_ref(),
+                found_bundle.as_ref(),
                 parent,
                 (phys_w, phys_h),
                 creator,
+                ctx,
                 move || request_callback(host as *const clap_host),
             )
         }) else {
@@ -897,12 +941,21 @@ unsafe fn parent_inner(plugin: *const clap_plugin, window: *const clap_window) -
         let mut phys_h = 0;
         let _ = unsafe { size(plugin, &mut phys_w, &mut phys_h) };
         let address = instance as *const Instance as usize;
-        let Some(session) = EditorSession::open(
+        let (found_bundle, probed_paths, module_path) = bundle_with_probes();
+        let ctx = manifold_plugin_host::editor::EditorOpenContext {
+            surface: "clap",
+            device_name: crate::product::name().to_owned(),
+            assets_hint: found_bundle.as_ref().map(|b| b.assets.clone()),
+            module_path,
+            probed_paths,
+        };
+        let Some(session) = EditorSession::open_with_context(
             backend(creator),
-            bundle().as_ref(),
+            found_bundle.as_ref(),
             xid as usize,
             (phys_w, phys_h),
             creator,
+            ctx,
             move |output, _running| {
                 let instance = unsafe { &*(address as *const Instance) };
                 manifold_plugin_host::editor::read_requests(BufReader::new(output), |request| {

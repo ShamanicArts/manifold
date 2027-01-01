@@ -13,7 +13,7 @@ categories = ["multimedia::audio"]
 # Official packs + optional PsychoScript JS runtime; see manifold-native.
 # `manifold export` builds pure-DSP devices with `--no-default-features` plus
 # only the packs (and optional `scripting`) the device uses.
-default = ["all-packs", "scripting", "native-gui", "webview-editor"]
+default = ["all-packs", "scripting", "native-gui", "webview-editor", "host-diagnostics"]
 all-packs = ["manifold-native/all-packs"]
 pack-fx = ["manifold-native/pack-fx"]
 pack-synth = ["manifold-native/pack-synth"]
@@ -28,6 +28,7 @@ pack-tape = ["manifold-native/pack-tape"]
 scripting = ["manifold-project-js/scripting"]
 native-gui = ["dep:manifold-native-gui"]
 webview-editor = ["dep:manifold-editor"]
+host-diagnostics = []
 
 [dependencies]
 base64 = "0.22.1"
@@ -49,4 +50,4 @@ manifold-native-gui = { version = "0.2.69", path = "../manifold-native-gui", opt
 manifold-editor = { version = "0.2.69", path = "../manifold-editor", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader", "Win32_Networking_WinHttp"] }

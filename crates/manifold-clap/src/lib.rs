@@ -161,15 +161,67 @@ pub(crate) fn graph_descriptor() -> &'static clap_plugin_descriptor {
         .0
 }
 
-/// Zero-allocation panic containment guard for CLAP C-ABI entrypoints.
+/// Zero-allocation panic containment guard for real-time audio callbacks.
+#[inline]
+pub(crate) fn ffi_guard_rt<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_owned()
+    }
+}
+
+/// Panic containment guard for non-audio CLAP C-ABI entrypoints.
 #[inline]
 pub(crate) fn ffi_guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(fallback)
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(payload) => {
+            let msg = panic_payload_message(payload.as_ref());
+            let _ = manifold_plugin_host::diagnostics::report_fault(
+                manifold_plugin_host::diagnostics::HostFault {
+                    fault_kind: "host.ffi_panic".into(),
+                    category: "crash".into(),
+                    severity: "blocker".into(),
+                    surface: "clap".into(),
+                    device_name: product::name().to_owned(),
+                    summary: format!("Recovered panic in CLAP FFI entrypoint: {msg}"),
+                    details: msg,
+                    ..Default::default()
+                },
+                None,
+                PLUGIN_PATH.get().map(PathBuf::as_path),
+            );
+            fallback
+        }
+    }
 }
 
 #[inline]
 pub(crate) fn ffi_guard_void(f: impl FnOnce()) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        let msg = panic_payload_message(payload.as_ref());
+        let _ = manifold_plugin_host::diagnostics::report_fault(
+            manifold_plugin_host::diagnostics::HostFault {
+                fault_kind: "host.ffi_panic".into(),
+                category: "crash".into(),
+                severity: "blocker".into(),
+                surface: "clap".into(),
+                device_name: product::name().to_owned(),
+                summary: format!("Recovered panic in CLAP FFI entrypoint: {msg}"),
+                details: msg,
+                ..Default::default()
+            },
+            None,
+            PLUGIN_PATH.get().map(PathBuf::as_path),
+        );
+    }
 }
 
 unsafe extern "C" fn factory_count(_factory: *const clap_plugin_factory) -> u32 {

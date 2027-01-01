@@ -1133,8 +1133,28 @@ impl NetworkBridge {
             }) {
             Ok(handle) => handle,
             Err(err) => {
+                let message = format!("Failed to start network worker: {err}");
+                let _ = crate::diagnostics::report_fault(
+                    crate::diagnostics::HostFault {
+                        fault_kind: "host.network_bind_failed".into(),
+                        category: "runtime".into(),
+                        severity: "error".into(),
+                        surface: "host".into(),
+                        device_name: self.product_name.to_owned(),
+                        summary: message.clone(),
+                        details: message.clone(),
+                        ..Default::default()
+                    },
+                    self.shared
+                        .full_ui_dir
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone())
+                        .as_deref(),
+                    None,
+                );
                 let status = NetworkStatus {
-                    error: Some(format!("Failed to start network worker: {err}")),
+                    error: Some(message),
                     ..NetworkStatus::default()
                 };
                 if let Ok(mut st) = self.shared.status.lock() {
@@ -1157,6 +1177,25 @@ impl NetworkBridge {
             }
             Ok(Err(err)) => {
                 let _ = handle.join();
+                let _ = crate::diagnostics::report_fault(
+                    crate::diagnostics::HostFault {
+                        fault_kind: "host.network_bind_failed".into(),
+                        category: "runtime".into(),
+                        severity: "error".into(),
+                        surface: "host".into(),
+                        device_name: self.product_name.to_owned(),
+                        summary: format!("Network bridge bind failed: {err}"),
+                        details: err.clone(),
+                        ..Default::default()
+                    },
+                    self.shared
+                        .full_ui_dir
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone())
+                        .as_deref(),
+                    None,
+                );
                 let status = NetworkStatus {
                     error: Some(err),
                     ..NetworkStatus::default()
@@ -1169,8 +1208,28 @@ impl NetworkBridge {
             Err(_) => {
                 let _ = cmd_tx.send(WorkerCommand::Stop);
                 let _ = handle.join();
+                let message = "Network worker startup timed out".to_owned();
+                let _ = crate::diagnostics::report_fault(
+                    crate::diagnostics::HostFault {
+                        fault_kind: "host.network_bind_failed".into(),
+                        category: "runtime".into(),
+                        severity: "error".into(),
+                        surface: "host".into(),
+                        device_name: self.product_name.to_owned(),
+                        summary: message.clone(),
+                        details: message.clone(),
+                        ..Default::default()
+                    },
+                    self.shared
+                        .full_ui_dir
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone())
+                        .as_deref(),
+                    None,
+                );
                 let status = NetworkStatus {
-                    error: Some("Network worker startup timed out".into()),
+                    error: Some(message),
                     ..NetworkStatus::default()
                 };
                 if let Ok(mut st) = self.shared.status.lock() {

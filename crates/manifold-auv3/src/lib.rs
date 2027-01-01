@@ -1912,13 +1912,21 @@ mod macos_host {
             on_gesture_ctx: on_gesture_ctx as usize,
         });
         let tick_shared = Arc::clone(&shared);
+        let ctx = manifold_plugin_host::editor::EditorOpenContext {
+            surface: "auv3",
+            device_name: "Manifold AUv3".to_owned(),
+            assets_hint: bundle.as_ref().map(|b| b.assets.clone()),
+            module_path: loaded_module_path(),
+            probed_paths: Vec::new(),
+        };
         let Some(mut editor) = (unsafe {
-            EditorSession::open_embedded(
+            EditorSession::open_embedded_with_context(
                 backend,
                 bundle.as_ref(),
                 parent_nsview as usize,
                 (w, h),
                 false,
+                ctx,
                 move || tick(&tick_shared),
             )
         }) else {

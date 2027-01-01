@@ -2577,7 +2577,7 @@ unsafe extern "C" fn process(
         return CLAP_PROCESS_ERROR;
     }
     let panicked = std::cell::Cell::new(true);
-    let status = crate::ffi_guard(CLAP_PROCESS_ERROR, || {
+    let status = crate::ffi_guard_rt(CLAP_PROCESS_ERROR, || {
         let out = unsafe { process_inner(plugin, block) };
         panicked.set(false);
         out
