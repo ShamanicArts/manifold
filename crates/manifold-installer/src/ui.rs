@@ -29,8 +29,8 @@ use manifold_installer_core::{
     AsciiPortalBuffer, AudioDeckPort, AudioDeckSnapshot, BoneRect, BrandAdapter,
     DEFAULT_PORTAL_COLS, DEFAULT_PORTAL_ROWS, DiagSwitchStatus, InscribeProgress, InscribeReport,
     InscribeRequest, InstallerManifest, InstallerPort, InstallerThemeSpec, ManifestPlugin,
-    PluginFormat, PortalKind, PortalOverlayStatus, PreflightReport, PreflightStatus, SkinSpec,
-    TargetOs, tone_rgba,
+    PluginFormat, PortalDeck, PortalKind, PortalOverlayStatus, PreflightReport, PreflightStatus,
+    SkinSpec, TargetOs, tone_rgba,
 };
 use manifold_native_gui::egui::{
     self, Align2, Color32, ColorImage, Context, CornerRadius, Event, FontFamily, FontId, Key, Pos2,
@@ -105,6 +105,7 @@ pub struct InstallerApp {
 
     install_mode: bool,
     install_cli_lines: Vec<String>,
+    portal_deck: PortalDeck,
     portal_kind: PortalKind,
     portal_buf: AsciiPortalBuffer,
     pieces_done: usize,
@@ -140,10 +141,8 @@ impl InstallerApp {
         let preflight = port.preflight_scan();
         let diag_status = port.diag_kill_switch_status();
         let (worker_tx, worker_rx) = mpsc::channel();
-        let portal_seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let mut portal_deck = PortalDeck::from_entropy();
+        let initial_portal = portal_deck.next_portal();
 
         let hub_origin = initial_hub_origin
             .filter(|s| !s.trim().is_empty())
@@ -199,7 +198,8 @@ impl InstallerApp {
             install_clap: true,
             install_mode: false,
             install_cli_lines: Vec::new(),
-            portal_kind: PortalKind::from_seed(portal_seed),
+            portal_deck,
+            portal_kind: initial_portal,
             portal_buf: AsciiPortalBuffer::new(DEFAULT_PORTAL_COLS, DEFAULT_PORTAL_ROWS),
             pieces_done: 0,
             pieces_total: 0,
@@ -434,7 +434,12 @@ impl InstallerApp {
 
         self.busy = true;
         self.install_mode = true;
-        self.portal_kind = self.portal_kind.next();
+        let next_portal = self.portal_deck.next_portal();
+        self.portal_kind = if next_portal == self.portal_kind {
+            self.portal_deck.next_portal()
+        } else {
+            next_portal
+        };
         self.pieces_done = 0;
         self.pieces_total = slugs.len() * formats.len();
         self.install_cli_lines.clear();

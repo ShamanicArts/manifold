@@ -67,6 +67,74 @@ impl PortalKind {
     }
 }
 
+/// Non-repeating shuffle bag across all 6 [`PortalKind`]s so every install run
+/// opens a different portal (never repeating consecutively even across reshuffles).
+#[derive(Clone, Debug)]
+pub struct PortalDeck {
+    rng: u64,
+    bag: [PortalKind; 6],
+    cursor: usize,
+    last: Option<PortalKind>,
+}
+
+impl PortalDeck {
+    pub fn from_seed(seed: u64) -> Self {
+        let mut deck = Self {
+            rng: seed.wrapping_add(0x9e37_79b9_7f4a_7c15) | 1,
+            bag: PortalKind::ALL,
+            cursor: PortalKind::ALL.len(),
+            last: None,
+        };
+        deck.reshuffle();
+        deck
+    }
+
+    pub fn from_entropy() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x517c_c1b7_2722_0a95);
+        let seed = nanos ^ ((std::process::id() as u64).rotate_left(17));
+        Self::from_seed(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        // SplitMix64 step — fast, zero-dependency, well-distributed.
+        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn reshuffle(&mut self) {
+        self.bag = PortalKind::ALL;
+        for i in (1..self.bag.len()).rev() {
+            let j = (self.next_u64() as usize) % (i + 1);
+            self.bag.swap(i, j);
+        }
+        // Prevent back-to-back repeat across bag boundaries.
+        if let Some(prev) = self.last
+            && self.bag[0] == prev
+        {
+            let last_idx = self.bag.len() - 1;
+            self.bag.swap(0, last_idx);
+        }
+        self.cursor = 0;
+    }
+
+    /// Draw the next non-repeating [`PortalKind`].
+    pub fn next_portal(&mut self) -> PortalKind {
+        if self.cursor >= self.bag.len() {
+            self.reshuffle();
+        }
+        let pick = self.bag[self.cursor];
+        self.cursor += 1;
+        self.last = Some(pick);
+        pick
+    }
+}
+
 /// Semantic color tone per character cell (mapped by each frontend to `SkinColors`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellTone {

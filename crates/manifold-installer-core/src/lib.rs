@@ -42,7 +42,7 @@ pub use packaging::{
     PackagingOutputs, PackagingPlan,
 };
 pub use portal::{
-    AsciiPortalBuffer, CellTone, DEFAULT_PORTAL_COLS, DEFAULT_PORTAL_ROWS, PortalCell, PortalKind,
-    PortalOverlayStatus, tone_rgba,
+    AsciiPortalBuffer, CellTone, DEFAULT_PORTAL_COLS, DEFAULT_PORTAL_ROWS, PortalCell, PortalDeck,
+    PortalKind, PortalOverlayStatus, tone_rgba,
 };
 pub use preflight::{default_stale_shell_names, run_preflight_scan};

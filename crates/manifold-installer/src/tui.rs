@@ -12,7 +12,8 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 
 use manifold_installer_core::portal::{
-    AsciiPortalBuffer, DEFAULT_PORTAL_COLS, DEFAULT_PORTAL_ROWS, PortalKind, PortalOverlayStatus,
+    AsciiPortalBuffer, DEFAULT_PORTAL_COLS, DEFAULT_PORTAL_ROWS, PortalDeck, PortalKind,
+    PortalOverlayStatus,
 };
 use manifold_installer_core::{
     BrandAdapter, InscribeRequest, InstallerManifest, InstallerPort, PluginFormat, PreflightStatus,
@@ -263,7 +264,8 @@ pub fn run_tui(
 ) -> Result<(), String> {
     let use_kitty = force_kitty || supports_kitty_graphics();
     let mut skin_id = brand.theme_spec().default_skin;
-    let mut portal_kind = PortalKind::VoidCorridor;
+    let mut portal_deck = PortalDeck::from_entropy();
+    let mut portal_kind = portal_deck.next_portal();
     let mut manifest = None;
     let mut selected = BTreeSet::new();
     let mut install_mode = false;
@@ -345,6 +347,7 @@ pub fn run_tui(
             }
             b'1' => install_mode = false,
             b'i' | b'I' => {
+                portal_kind = portal_deck.next_portal();
                 if let Some(m) = manifest.clone() {
                     install_mode = true;
                     let req = InscribeRequest {
@@ -355,7 +358,6 @@ pub fn run_tui(
                         formats: vec![PluginFormat::Vst3, PluginFormat::Clap],
                     };
                     match port.inscribe_payloads(&req, &mut |p| {
-                        portal_kind = portal_kind.next();
                         let _ = write!(
                             stdout,
                             "\x1b[2J\x1b[H{}",

@@ -651,4 +651,18 @@ fn ascii_portal_buffer_renders_all_six_portals_and_carves_ansi_box() {
             assert_ne!(plain_outputs[i], plain_outputs[j]);
         }
     }
+
+    // Non-repeating shuffle bag visits all 6 portals per cycle with zero back-to-back repeats
+    let mut deck = manifold_installer_core::PortalDeck::from_seed(42);
+    let mut prev = None;
+    for _cycle in 0..3 {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..PortalKind::ALL.len() {
+            let pick = deck.next_portal();
+            assert_ne!(prev, Some(pick), "consecutive repeat across portal draws");
+            seen.insert(pick as u8);
+            prev = Some(pick);
+        }
+        assert_eq!(seen.len(), PortalKind::ALL.len());
+    }
 }
