@@ -712,6 +712,7 @@ export const PARAMETER_NAMES = {
     7: 'mix',
     8: 'tempoSync',
     9: 'triggerMode',
+    10: 'holdMode',
   },
   'pitch-shifter': {
     0: 'pitchSemitones',
@@ -1387,6 +1388,8 @@ export const PARAMETER_NAMES = {
     6: 'targetMidi',
     7: 'midiLockMix',
     8: 'mix',
+    9: 'retuneMs',
+    10: 'unvoicedBypass',
   },
   'harmonic-fm-shifter': {
     0: 'harmonics',
@@ -1481,6 +1484,9 @@ export const PARAMETER_NAMES = {
     2: 'freeze',
     3: 'crossfade',
     4: 'mix',
+    5: 'tempoSync',
+    6: 'division',
+    7: 'bpm',
   },
   'spectral-features': {
     0: 'minimumRms',

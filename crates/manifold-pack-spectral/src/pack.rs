@@ -1492,6 +1492,7 @@ impl CustomNode for PitchSyncManglerNode {
         let alt = ctx.input_control(6);
         let smear = ctx.input_control(7);
         let alt_rate = ctx.connected_input_control(8);
+        let confidence = ctx.connected_input_control(9);
         let Some(mut output) = ctx.output_audio(0) else {
             return;
         };
@@ -1505,6 +1506,7 @@ impl CustomNode for PitchSyncManglerNode {
             alt,
             smear,
             alt_rate,
+            confidence,
             &mut output,
         );
     }
@@ -1554,6 +1556,7 @@ pub fn pitch_sync_mangler_factory() -> PitchSyncManglerFactory {
             CustomPortSpec::control("altCv"),
             CustomPortSpec::control("smearCv"),
             CustomPortSpec::control("altRateCv"),
+            CustomPortSpec::control("confidenceCv"),
         ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
@@ -1573,6 +1576,8 @@ pub fn pitch_sync_mangler_factory() -> PitchSyncManglerFactory {
             param(6, "targetMidi", 24.0_f32, 108.0_f32, 60.0_f32, false),
             param(7, "midiLockMix", 0.0_f32, 1.0_f32, 0.0_f32, false),
             param(8, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(9, "retuneMs", 0.5_f32, 250.0_f32, 3.0_f32, false),
+            param(10, "unvoicedBypass", 0.0_f32, 1.0_f32, 0.45_f32, false),
         ],
     })
 }

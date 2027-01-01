@@ -1232,9 +1232,9 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 182] = [
     WorkspaceType {
         id: "micro-looper",
         code: 178,
-        a: 0.0,
+        a: 0.6,
         b: 0.0,
-        arg_count: 0,
+        arg_count: 1,
     },
     WorkspaceType {
         id: "spectral-freeze",
@@ -1310,6 +1310,7 @@ pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
         "loop-capture" => &["capacitySeconds", "mix"],
         "loop-layer" | "retrospective-capture" => &["capacitySeconds"],
         "main-voice-bank" => &["fftOrder"],
+        "micro-looper" => &["maxLoopSeconds"],
         "mid-side" => &["mode", "width"],
         "spectrum-analyzer" => &["sensitivity", "smoothing"],
         "fft-spectrum" => &["smoothing", "floorDb"],
@@ -1565,6 +1566,12 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             argument: 0,
             min: 10.0,
             max: Some(8000.0_f64),
+        }],
+        "micro-looper" => &[ConstructorField {
+            name: "maxLoopSeconds",
+            argument: 0,
+            min: 0.6,
+            max: Some(4.0_f64),
         }],
         "mod-delay" => &[ConstructorField {
             name: "maxDelayMs",

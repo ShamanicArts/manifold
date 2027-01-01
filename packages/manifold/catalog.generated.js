@@ -8684,13 +8684,22 @@ export const PORT_CATALOG = {
     ]
   },
   "micro-looper": {
-    "args": {},
+    "args": {
+      "a": 0.6
+    },
     "capabilities": {
       "supportsStereoParams": true,
       "transfersLiveState": true
     },
     "code": 178,
-    "configuration": {},
+    "configuration": {
+      "maxLoopSeconds": {
+        "argument": "a",
+        "default": 0.6,
+        "max": 4.0,
+        "min": 0.6
+      }
+    },
     "inputs": [
       {
         "name": "audio",
@@ -8720,6 +8729,21 @@ export const PORT_CATALOG = {
         "name": "parameter:4",
         "parameter": 4,
         "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -8733,7 +8757,7 @@ export const PORT_CATALOG = {
         "default": 40.0,
         "discrete": false,
         "id": 0,
-        "max": 500.0,
+        "max": 4000.0,
         "min": 1.0
       },
       {
@@ -8763,6 +8787,27 @@ export const PORT_CATALOG = {
         "id": 4,
         "max": 1.0,
         "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 3.0,
+        "discrete": true,
+        "id": 6,
+        "max": 7.0,
+        "min": 0.0
+      },
+      {
+        "default": 120.0,
+        "discrete": false,
+        "id": 7,
+        "max": 300.0,
+        "min": 20.0
       }
     ]
   },
@@ -13232,6 +13277,10 @@ export const PORT_CATALOG = {
         "signal": "control"
       },
       {
+        "name": "confidenceCv",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -13274,6 +13323,16 @@ export const PORT_CATALOG = {
       {
         "name": "parameter:8",
         "parameter": 8,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:9",
+        "parameter": 9,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:10",
+        "parameter": 10,
         "signal": "control"
       }
     ],
@@ -13344,6 +13403,20 @@ export const PORT_CATALOG = {
         "default": 1.0,
         "discrete": false,
         "id": 8,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 3.0,
+        "discrete": false,
+        "id": 9,
+        "max": 250.0,
+        "min": 0.5
+      },
+      {
+        "default": 0.45,
+        "discrete": false,
+        "id": 10,
         "max": 1.0,
         "min": 0.0
       }
@@ -17386,6 +17459,11 @@ export const PORT_CATALOG = {
         "name": "parameter:9",
         "parameter": 9,
         "signal": "control"
+      },
+      {
+        "name": "parameter:10",
+        "parameter": 10,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -17463,6 +17541,13 @@ export const PORT_CATALOG = {
         "discrete": true,
         "id": 9,
         "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 10,
+        "max": 1.0,
         "min": 0.0
       }
     ]

@@ -354,6 +354,7 @@ pub fn stutter_factory() -> StutterFactory {
             param(7, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
             param(8, "tempoSync", 0.0_f32, 1.0_f32, 0.0_f32, true),
             param(9, "triggerMode", 0.0_f32, 2.0_f32, 0.0_f32, true),
+            param(10, "holdMode", 0.0_f32, 1.0_f32, 0.0_f32, true),
         ],
     })
 }

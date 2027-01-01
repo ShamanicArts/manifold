@@ -89,6 +89,8 @@ pub struct PitchSyncMangler {
     target_midi: f32,
     midi_lock_mix: f32,
     mix: f32,
+    retune_ms: f32,
+    unvoiced_bypass: f32,
 
     grains: [Grain; MAX_GRAINS],
     spawn_countdown: f64,
@@ -96,14 +98,18 @@ pub struct PitchSyncMangler {
     smear_read_pos: f64,
     smear_initialized: bool,
     cur_pitch_st: f64,
+    cur_target_midi: f64,
     cur_formant_st: f64,
     cur_alt_st: f64,
     cur_smear: f64,
     cur_lock_mix: f64,
     cur_mix: f32,
     bypass_wet: f32,
+    voiced_gate: f64,
+    voiced_smooth: f64,
     silent_samples: usize,
     param_smooth: f64,
+    retune_smooth: f64,
     diff_l: [AllpassStage; 4],
     diff_r: [AllpassStage; 4],
     dc_r: f32,
@@ -144,20 +150,26 @@ impl PitchSyncMangler {
             target_midi: 60.0,
             midi_lock_mix: 0.0,
             mix: 1.0,
+            retune_ms: 3.0,
+            unvoiced_bypass: 0.45,
             grains: [Grain::default(); MAX_GRAINS],
             spawn_countdown: 0.0,
             cycle_counter: 0,
             smear_read_pos: 0.0,
             smear_initialized: false,
             cur_pitch_st: 0.0,
+            cur_target_midi: 60.0,
             cur_formant_st: 0.0,
             cur_alt_st: 0.0,
             cur_smear: 0.0,
             cur_lock_mix: 0.0,
             cur_mix: 1.0,
             bypass_wet: 0.0,
+            voiced_gate: 1.0,
+            voiced_smooth: 1.0 - (-1.0 / (0.006 * sr)).exp(),
             silent_samples: 0,
             param_smooth: 1.0 - (-1.0 / (0.003 * sr)).exp(),
+            retune_smooth: 1.0 - (-1.0 / (0.003 * sr)).exp(),
             diff_l: [
                 AllpassStage::new(113, 0.58),
                 AllpassStage::new(197, 0.56),
@@ -180,6 +192,7 @@ impl PitchSyncMangler {
             s.set_parameter(id as u32, v);
         }
         s.cur_pitch_st = f64::from(s.pitch_semitones);
+        s.cur_target_midi = f64::from(s.target_midi);
         s.cur_formant_st = f64::from(s.formant_shift);
         s.cur_alt_st = f64::from(s.alt_semitones);
         s.cur_smear = f64::from(s.smear);
@@ -212,6 +225,12 @@ impl PitchSyncMangler {
             6 => self.target_midi = value.clamp(24.0, 108.0),
             7 => self.midi_lock_mix = value.clamp(0.0, 1.0),
             8 => self.mix = value.clamp(0.0, 1.0),
+            9 => {
+                self.retune_ms = value.clamp(0.5, 250.0);
+                self.retune_smooth =
+                    1.0 - (-1.0 / (f64::from(self.retune_ms) * 0.001 * self.sample_rate)).exp();
+            }
+            10 => self.unvoiced_bypass = value.clamp(0.0, 1.0),
             _ => return false,
         }
         true
@@ -228,6 +247,8 @@ impl PitchSyncMangler {
             6 => Some(self.target_midi),
             7 => Some(self.midi_lock_mix),
             8 => Some(self.mix),
+            9 => Some(self.retune_ms),
+            10 => Some(self.unvoiced_bypass),
             _ => None,
         }
     }
@@ -247,11 +268,13 @@ impl PitchSyncMangler {
         self.smear_read_pos = 0.0;
         self.smear_initialized = false;
         self.cur_pitch_st = f64::from(self.pitch_semitones);
+        self.cur_target_midi = f64::from(self.target_midi);
         self.cur_formant_st = f64::from(self.formant_shift);
         self.cur_alt_st = f64::from(self.alt_semitones);
         self.cur_smear = f64::from(self.smear);
         self.cur_lock_mix = f64::from(self.midi_lock_mix);
         self.cur_mix = self.mix;
+        self.voiced_gate = 1.0;
         self.bypass_wet = if self.is_neutral_state() { 0.0 } else { 1.0 };
         self.silent_samples = 0;
         for ap in &mut self.diff_l {
@@ -347,6 +370,7 @@ impl PitchSyncMangler {
             alt_cv,
             smear_cv,
             None,
+            None,
             output,
         );
     }
@@ -363,6 +387,7 @@ impl PitchSyncMangler {
         alt_cv: Option<&[f32]>,
         smear_cv: Option<&[f32]>,
         alt_rate_cv: Option<&[f32]>,
+        confidence_cv: Option<&[f32]>,
         output: &mut [&mut [f32]],
     ) {
         let frames = output.first().map_or(0, |c| c.len());
@@ -490,9 +515,37 @@ impl PitchSyncMangler {
             } else {
                 f64::from(self.target_midi)
             };
-            let target_lock_mix = f64::from(
+            let raw_lock_mix = f64::from(
                 (self.midi_lock_mix + midi_lock_cv.map_or(0.0, |b| b[i])).clamp(0.0, 1.0),
             );
+            let voiced_target = if let Some(conf_buf) = confidence_cv
+                && self.unvoiced_bypass > 1e-4
+            {
+                let c = conf_buf.get(i).copied().unwrap_or(0.0);
+                let conf = if c.is_finite() {
+                    c.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if raw_det <= 20.0 {
+                    0.0
+                } else {
+                    let hi = f64::from(self.unvoiced_bypass);
+                    let lo = hi * 0.6;
+                    if f64::from(conf) >= hi {
+                        1.0
+                    } else if f64::from(conf) <= lo {
+                        0.0
+                    } else {
+                        let t = (f64::from(conf) - lo) / (hi - lo).max(1e-6);
+                        t * t * (3.0 - 2.0 * t)
+                    }
+                }
+            } else {
+                1.0
+            };
+            self.voiced_gate += (voiced_target - self.voiced_gate) * self.voiced_smooth;
+            let target_lock_mix = raw_lock_mix * self.voiced_gate;
             let target_alt_st =
                 f64::from((self.alt_semitones + alt_cv.map_or(0.0, |b| b[i])).clamp(-24.0, 24.0));
             let target_smear =
@@ -509,9 +562,12 @@ impl PitchSyncMangler {
                 None => self.alt_rate,
             };
 
-            // Smooth fast CV / stepped sequencer edges (3 ms) to eliminate control clicks
+            // Smooth pitch/retune target using configurable `retuneMs` (default 3 ms),
+            // while keeping mix/formant/lock controls fast (3 ms) to eliminate clicks.
             let ps = self.param_smooth;
-            self.cur_pitch_st += (target_pitch_st - self.cur_pitch_st) * ps;
+            let rs = self.retune_smooth;
+            self.cur_pitch_st += (target_pitch_st - self.cur_pitch_st) * rs;
+            self.cur_target_midi += (tgt_midi - self.cur_target_midi) * rs;
             self.cur_formant_st += (target_formant_st - self.cur_formant_st) * ps;
             self.cur_alt_st += (target_alt_st - self.cur_alt_st) * ps;
             self.cur_smear += (target_smear - self.cur_smear) * ps;
@@ -599,8 +655,8 @@ impl PitchSyncMangler {
 
                 // Compute target fundamental frequency (free shift vs MIDI pitch-locked)
                 let base_target_hz = src_hz * 2.0_f64.powf((pitch_st + alt_offset) / 12.0);
-                let midi_hz =
-                    440.0 * 2.0_f64.powf((tgt_midi + pitch_st + alt_offset - 69.0) / 12.0);
+                let midi_hz = 440.0
+                    * 2.0_f64.powf((self.cur_target_midi + pitch_st + alt_offset - 69.0) / 12.0);
                 let target_hz = if lock_mix > 1e-4 {
                     (base_target_hz.ln() * (1.0 - lock_mix) + midi_hz.ln() * lock_mix).exp()
                 } else {
@@ -1087,6 +1143,7 @@ mod tests {
                 None,
                 None,
                 alt_rate_cv,
+                None,
                 &mut outs,
             );
         }
@@ -1238,6 +1295,81 @@ mod tests {
         assert!(
             (contrast1 - contrast4).abs() > 0.05,
             "altRate should change cycle alternation period: rate1={contrast1:.4} rate4={contrast4:.4}"
+        );
+    }
+
+    #[test]
+    fn retune_ms_slews_pitch_lock_and_confidence_cv_bypasses_unvoiced_transients() {
+        let sr = 48_000.0;
+        let frames = 4_800; // 100 ms
+        let mut slow = PitchSyncMangler::new(sr, DEFAULTS);
+        assert!(slow.set_parameter(6, 60.0)); // C4
+        assert!(slow.set_parameter(7, 1.0)); // full midiLockMix
+        assert!(slow.set_parameter(9, 120.0)); // slow 120 ms retune
+        assert_eq!(slow.target_parameter(9), Some(120.0));
+        assert!(slow.set_parameter(10, 0.5)); // unvoicedBypass = 0.5
+        assert_eq!(slow.target_parameter(10), Some(0.5));
+
+        let tone: Vec<f32> = (0..frames)
+            .map(|i| (2.0 * PI * 220.0 * i as f64 / f64::from(sr)).sin() as f32 * 0.4)
+            .collect();
+        let det = vec![220.0f32; frames];
+        let tgt_midi = vec![72.0f32; frames]; // jump +12 st to C5
+        let conf_high = vec![0.9f32; frames];
+        let mut out_l = vec![0.0f32; frames];
+        let mut out_r = vec![0.0f32; frames];
+
+        // After 10 ms (480 samples) with 120 ms retune, cur_target_midi must still be gliding
+        // well below 72.0 (unlike 3 ms fast retune which settles almost immediately).
+        slow.process_planar_ext(
+            &[&tone[..480], &tone[..480]],
+            Some(&det[..480]),
+            None,
+            None,
+            Some(&tgt_midi[..480]),
+            None,
+            None,
+            None,
+            None,
+            Some(&conf_high[..480]),
+            &mut [&mut out_l[..480], &mut out_r[..480]],
+        );
+        assert!(
+            slow.cur_target_midi > 60.5 && slow.cur_target_midi < 63.0,
+            "120 ms retune must glide smoothly, got cur_target_midi={}",
+            slow.cur_target_midi
+        );
+
+        // When confidence drops to 0.0 (unvoiced consonant / beatbox transient),
+        // voiced_gate closes and cur_lock_mix drops to ~0 so dry passes cleanly!
+        let conf_low = vec![0.0f32; frames];
+        let det_unvoiced = vec![0.0f32; frames];
+        slow.process_planar_ext(
+            &[&tone, &tone],
+            Some(&det_unvoiced),
+            None,
+            None,
+            Some(&tgt_midi),
+            None,
+            None,
+            None,
+            None,
+            Some(&conf_low),
+            &mut [&mut out_l, &mut out_r],
+        );
+        assert!(
+            slow.cur_lock_mix < 0.01,
+            "unvoiced confidenceCv=0 must bypass pitch-lock, got cur_lock_mix={}",
+            slow.cur_lock_mix
+        );
+        let dry_err = out_l[frames - 512..]
+            .iter()
+            .zip(&tone[frames - 512..])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            dry_err < 0.01,
+            "unvoiced bypass must pass dry signal cleanly, got max_err={dry_err}"
         );
     }
 }

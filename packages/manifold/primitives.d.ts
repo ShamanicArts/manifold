@@ -175,7 +175,7 @@ export const mainVoiceBank: AuthorPrimitive<'main-voice-bank'>;
 export const markovMelody: AuthorPrimitive<'markov-melody'>;
 /** Manifold DSP primitive `membrane-drum`. Inputs: midi(midi), exciter(audio), trigger(control), pitchHz(control). Outputs: out(audio). Parameters: pitchHz, decayS, pitchDrop, pitchDecayMs, strikePos, hardness, inharmonic, snareBuzz, …. */
 export const membraneDrum: AuthorPrimitive<'membrane-drum'>;
-/** Manifold DSP primitive `micro-looper`. Inputs: audio(audio). Outputs: out(audio). Parameters: loopMs, speed, freeze, crossfade, mix. */
+/** Manifold DSP primitive `micro-looper`. Inputs: audio(audio). Outputs: out(audio). Parameters: loopMs, speed, freeze, crossfade, mix, tempoSync, division, bpm. */
 export const microLooper: AuthorPrimitive<'micro-looper'>;
 /** Manifold DSP primitive `microtonal-mapper`. Inputs: midi(midi). Outputs: midi(midi), freqHz(control), gate(control). Parameters: tuning, refNote, refHz, bendRange, mpeRotate. */
 export const microtonalMapper: AuthorPrimitive<'microtonal-mapper'>;
@@ -261,7 +261,7 @@ export const pitchDetector: AuthorPrimitive<'pitch-detector'>;
 export const pitchMotion: AuthorPrimitive<'pitch-motion'>;
 /** Manifold DSP primitive `pitch-shifter`. Inputs: audio(audio). Outputs: out(audio). Parameters: pitchSemitones, windowMs, feedback, mix. */
 export const pitchShifter: AuthorPrimitive<'pitch-shifter'>;
-/** Manifold DSP primitive `pitch-sync-mangler`. Inputs: audio(audio), detectedHz(control), pitchCv(control), formantCv(control), targetMidiCv(control), midiLockCv(control), altCv(control), smearCv(control), altRateCv(control). Outputs: out(audio). Parameters: pitchSemitones, formantShift, smoothGrains, alternatorSemitones, alternatorRate, smear, targetMidi, midiLockMix, …. */
+/** Manifold DSP primitive `pitch-sync-mangler`. Inputs: audio(audio), detectedHz(control), pitchCv(control), formantCv(control), targetMidiCv(control), midiLockCv(control), altCv(control), smearCv(control), altRateCv(control), confidenceCv(control). Outputs: out(audio). Parameters: pitchSemitones, formantShift, smoothGrains, alternatorSemitones, alternatorRate, smear, targetMidi, midiLockMix, …. */
 export const pitchSyncMangler: AuthorPrimitive<'pitch-sync-mangler'>;
 /** Manifold DSP primitive `playback-gate`. Inputs: audio(audio), playing(control). Outputs: out(audio). Parameters: mute. */
 export const playbackGate: AuthorPrimitive<'playback-gate'>;
