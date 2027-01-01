@@ -212,7 +212,7 @@ pub fn try_run_webview(
         gtk::init().map_err(|e| format!("GTK init failed (falling back to native): {e}"))?;
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title(title);
-        window.set_default_size(680, 420);
+        window.set_default_size(820, 520);
         window.set_resizable(false);
         let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
         window.add(&vbox);

@@ -344,10 +344,30 @@ pub struct ProgressBoneRect {
 }
 
 const fn default_segments() -> u32 {
-    20
+    24
 }
 
-/// Exact non-resizable bone layout for the `680x420` installer frame (`schemaVersion: 2`).
+/// Fixed pixel rectangle + cell grid dimensions for the Installing ANSI Portal (`88x28`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnsiGridBoneRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    #[serde(default = "default_ansi_cols")]
+    pub cols: u32,
+    #[serde(default = "default_ansi_rows")]
+    pub rows: u32,
+}
+
+const fn default_ansi_cols() -> u32 {
+    88
+}
+const fn default_ansi_rows() -> u32 {
+    28
+}
+
+/// Exact non-resizable bone layout for the `820x520` installer frame (`schemaVersion: 3`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoneLayout {
@@ -371,10 +391,8 @@ pub struct BoneLayout {
     pub inspector_thumb: BoneRect,
     #[serde(default = "default_inspector_dev_notes")]
     pub inspector_dev_notes: BoneRect,
-    #[serde(default = "default_install_backrooms_ascii")]
-    pub install_backrooms_ascii: BoneRect,
-    #[serde(default = "default_install_cli_stream")]
-    pub install_cli_stream: BoneRect,
+    #[serde(default = "default_install_ansi_grid")]
+    pub install_ansi_grid: AnsiGridBoneRect,
     pub footer: BoneRect,
     pub progress_blocks: ProgressBoneRect,
     pub cta_button: BoneRect,
@@ -382,77 +400,71 @@ pub struct BoneLayout {
 
 const fn default_identifier_strip() -> BoneRect {
     BoneRect {
-        x: 204,
-        y: 35,
-        w: 274,
-        h: 32,
+        x: 254,
+        y: 38,
+        w: 336,
+        h: 34,
     }
 }
 const fn default_notification_area() -> BoneRect {
     BoneRect {
-        x: 484,
-        y: 35,
-        w: 184,
-        h: 32,
+        x: 598,
+        y: 38,
+        w: 208,
+        h: 34,
     }
 }
 const fn default_payload_tree() -> BoneRect {
     BoneRect {
-        x: 204,
-        y: 101,
-        w: 214,
-        h: 258,
+        x: 254,
+        y: 108,
+        w: 246,
+        h: 342,
     }
 }
 const fn default_plugin_inspector() -> BoneRect {
     BoneRect {
-        x: 418,
-        y: 101,
-        w: 250,
-        h: 258,
+        x: 500,
+        y: 108,
+        w: 306,
+        h: 342,
     }
 }
 const fn default_inspector_thumb() -> BoneRect {
     BoneRect {
-        x: 425,
-        y: 107,
-        w: 236,
-        h: 102,
+        x: 508,
+        y: 116,
+        w: 290,
+        h: 136,
     }
 }
 const fn default_inspector_dev_notes() -> BoneRect {
     BoneRect {
-        x: 425,
-        y: 256,
-        w: 236,
-        h: 97,
+        x: 508,
+        y: 310,
+        w: 290,
+        h: 132,
     }
 }
-const fn default_install_backrooms_ascii() -> BoneRect {
-    BoneRect {
-        x: 204,
-        y: 101,
-        w: 464,
-        h: 138,
-    }
-}
-const fn default_install_cli_stream() -> BoneRect {
-    BoneRect {
-        x: 204,
-        y: 239,
-        w: 464,
-        h: 120,
+const fn default_install_ansi_grid() -> AnsiGridBoneRect {
+    AnsiGridBoneRect {
+        x: 254,
+        y: 108,
+        w: 552,
+        h: 342,
+        cols: 88,
+        rows: 28,
     }
 }
 
 const fn default_ascii_bg() -> [u8; 4] {
-    [7, 10, 9, 255]
+    [6, 10, 8, 255]
 }
 const fn default_ascii_fg() -> [u8; 4] {
-    [94, 242, 154, 255]
+    [102, 245, 163, 255]
 }
 const fn default_ascii_dim() -> [u8; 4] {
-    [47, 122, 81, 255]
+    [46, 138, 88, 255]
 }
 
 /// Single command tab descriptor.
@@ -565,9 +577,9 @@ impl InstallerThemeSpec {
                     warn: [255, 176, 32, 255],
                     upd: [255, 124, 92, 255],
                     wave: [255, 89, 67, 255],
-                    ascii_bg: [7, 10, 9, 255],
-                    ascii_fg: [94, 242, 154, 255],
-                    ascii_dim: [47, 122, 81, 255],
+                    ascii_bg: [6, 10, 8, 255],
+                    ascii_fg: [102, 245, 163, 255],
+                    ascii_dim: [46, 138, 88, 255],
                     cta_bg: [216, 56, 36, 255],
                     cta_border: [255, 119, 101, 255],
                     cta_fg: [255, 255, 255, 255],
@@ -650,11 +662,11 @@ impl InstallerThemeSpec {
         );
 
         Self {
-            schema_version: 2,
+            schema_version: 3,
             renderer_target: default_renderer_target(),
             window: WindowSpec {
-                width: 680,
-                height: 420,
+                width: 820,
+                height: 520,
                 resizable: false,
                 title: window_title.into(),
             },
@@ -662,77 +674,76 @@ impl InstallerThemeSpec {
                 top_bar: BoneRect {
                     x: 0,
                     y: 0,
-                    w: 680,
-                    h: 28,
+                    w: 820,
+                    h: 30,
                 },
                 left_col: BoneRect {
                     x: 0,
-                    y: 28,
-                    w: 196,
-                    h: 338,
+                    y: 30,
+                    w: 244,
+                    h: 428,
                 },
                 art_frame: BoneRect {
-                    x: 7,
-                    y: 35,
-                    w: 182,
-                    h: 244,
+                    x: 8,
+                    y: 38,
+                    w: 228,
+                    h: 324,
                 },
                 operator_box: BoneRect {
-                    x: 7,
-                    y: 285,
-                    w: 182,
-                    h: 74,
+                    x: 8,
+                    y: 368,
+                    w: 228,
+                    h: 82,
                 },
                 scope_rect: BoneRect {
-                    x: 14,
-                    y: 324,
-                    w: 168,
-                    h: 28,
+                    x: 16,
+                    y: 410,
+                    w: 212,
+                    h: 34,
                 },
                 right_col: BoneRect {
-                    x: 196,
-                    y: 28,
-                    w: 484,
-                    h: 338,
+                    x: 244,
+                    y: 30,
+                    w: 572,
+                    h: 428,
                 },
                 identifier_strip: default_identifier_strip(),
                 notification_area: default_notification_area(),
                 tab_rail: BoneRect {
-                    x: 204,
-                    y: 73,
-                    w: 464,
-                    h: 22,
+                    x: 254,
+                    y: 78,
+                    w: 552,
+                    h: 24,
                 },
                 viewport: BoneRect {
-                    x: 204,
-                    y: 101,
-                    w: 464,
-                    h: 258,
+                    x: 254,
+                    y: 108,
+                    w: 552,
+                    h: 342,
                 },
                 payload_tree: default_payload_tree(),
                 plugin_inspector: default_plugin_inspector(),
                 inspector_thumb: default_inspector_thumb(),
                 inspector_dev_notes: default_inspector_dev_notes(),
-                install_backrooms_ascii: default_install_backrooms_ascii(),
-                install_cli_stream: default_install_cli_stream(),
+                install_ansi_grid: default_install_ansi_grid(),
                 footer: BoneRect {
                     x: 0,
-                    y: 366,
-                    w: 680,
-                    h: 54,
+                    y: 458,
+                    w: 820,
+                    h: 58,
                 },
                 progress_blocks: ProgressBoneRect {
-                    x: 12,
-                    y: 399,
-                    w: 520,
-                    h: 11,
-                    segments: 20,
+                    x: 14,
+                    y: 494,
+                    w: 636,
+                    h: 12,
+                    segments: 24,
                 },
                 cta_button: BoneRect {
-                    x: 542,
-                    y: 375,
-                    w: 126,
-                    h: 36,
+                    x: 660,
+                    y: 468,
+                    w: 146,
+                    h: 38,
                 },
             },
             tabs: vec![
@@ -777,10 +788,10 @@ impl InstallerThemeSpec {
         (k.as_str(), v)
     }
 
-    /// Enforce the Hard Fixed-Window Law (`680x420`, non-resizable).
+    /// Enforce the Hard Fixed-Window Law (`820x520`, non-resizable).
     pub fn enforce_fixed_window(&mut self) {
-        self.window.width = 680;
-        self.window.height = 420;
+        self.window.width = 820;
+        self.window.height = 520;
         self.window.resizable = false;
     }
 }

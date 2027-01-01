@@ -69,7 +69,7 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 | `crates/manifold-ui` | Presentation-only `egui` client (`ProjectView`). The eframe app shell is the default `app` feature; hosts that draw it themselves use `default-features = false`. |
 | `crates/manifold-native-gui` | Zero-WebView native plug-in editor: `ProjectView` drawn into the DAW's window (Linux X11, macOS `NSView`, Windows Win32 `HWND`) with a CPU rasterizer, speaking the shared editor protocol (`PluginFace` = Rust twin of `web/src/plugin-runtime.js`). |
 | `crates/manifold-installer-core` | Pure-Rust, MIT-clean Packaging Factory (`PackagingPlan` -> standalone Linux `.tar.gz`/Nix flake, Windows kit, macOS staging + Studio Sync `manifest.json`) and `InstallerPort` engine (zero-CMake HTTP, SHA-256 verification, atomic plugin swaps, preflight scanner, diagnostics kill-switch, optional lock-free `cpal`+Ogg `AudioDeckPort`). |
-| `crates/manifold-installer` | Swappable Studio Sync installer frontends over `InstallerPort`: default zero-WebView fixed `680x420` `egui` CPU framebuffer (`x11rb`/Win32 GDI/AppKit), `--headless` CLI, and opt-in `--features webview-ui` (`wry` JSON-RPC with automatic native fallback). |
+| `crates/manifold-installer` | Swappable Studio Sync installer frontends over `InstallerPort`: default zero-WebView fixed `820x520` `egui` CPU framebuffer (`x11rb`/Win32 GDI/AppKit), interactive `--tui` (24-bit ANSI + Kitty Graphics), `--headless` CLI, and opt-in `--features webview-ui` (`wry` JSON-RPC with automatic native fallback). |
 
 ### JavaScript / TypeScript (`packages/`, `web/`, `skills/`)
 | Path | Responsibility |

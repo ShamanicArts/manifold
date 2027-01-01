@@ -14,10 +14,10 @@ use std::fmt::Write as _;
 
 use crate::model::SkinSpec;
 
-/// Default character-grid dimensions fitting both the `464x258` native `egui`
-/// viewport and compact 80-column terminals cleanly.
-pub const DEFAULT_PORTAL_COLS: usize = 66;
-pub const DEFAULT_PORTAL_ROWS: usize = 21;
+/// Default character-grid dimensions matching `schemaVersion: 3` (`88x28`
+/// inside the `552x342` viewport of the fixed `820x520` window).
+pub const DEFAULT_PORTAL_COLS: usize = 88;
+pub const DEFAULT_PORTAL_ROWS: usize = 28;
 
 /// All 6 pure-Rust procedural ASCII portals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -481,8 +481,8 @@ impl AsciiPortalBuffer {
         if self.cols < 26 || self.rows < 10 {
             return;
         }
-        let box_w = self.cols.saturating_sub(4).min(62);
-        let box_h = 8usize.min(self.rows.saturating_sub(2));
+        let box_w = self.cols.saturating_sub(6).min(78);
+        let box_h = 9usize.min(self.rows.saturating_sub(2));
         let left = (self.cols - box_w) / 2;
         let top = self.rows.saturating_sub(box_h + 1);
         let right = left + box_w - 1;

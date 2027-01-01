@@ -210,7 +210,7 @@ fn hub_manifest_theme_and_atomic_inscribe_preserve_user_presets() {
     );
 
     let mut theme = InstallerThemeSpec::default_generic("TEST // SYNC");
-    theme.window.width = 999; // Verify enforce_fixed_window locks back to 680x420!
+    theme.window.width = 999; // Verify enforce_fixed_window locks back to 820x520!
     theme.window.resizable = true;
     let theme_json = serde_json::to_string(&theme).unwrap();
 
@@ -239,8 +239,8 @@ fn hub_manifest_theme_and_atomic_inscribe_preserve_user_presets() {
     let fetched_theme = engine
         .fetch_theme(&manifest.egui_theme_spec_url, "tok_secret_123")
         .expect("fetch theme");
-    assert_eq!(fetched_theme.window.width, 680);
-    assert_eq!(fetched_theme.window.height, 420);
+    assert_eq!(fetched_theme.window.width, 820);
+    assert_eq!(fetched_theme.window.height, 520);
     assert!(!fetched_theme.window.resizable);
 
     let mut stages = Vec::new();

@@ -43,8 +43,8 @@ use crate::sprite::{
     ART_HEIGHT, ART_WIDTH, DecodedSprite, THUMB_HEIGHT, THUMB_WIDTH, procedural_inspector_thumb,
 };
 
-pub const WINDOW_WIDTH: u32 = 680;
-pub const WINDOW_HEIGHT: u32 = 420;
+pub const WINDOW_WIDTH: u32 = 820;
+pub const WINDOW_HEIGHT: u32 = 520;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActiveTab {
@@ -1208,7 +1208,7 @@ impl InstallerApp {
 
             ScrollArea::vertical()
                 .id_salt("payload-tree-scroll")
-                .max_height(222.0)
+                .max_height(302.0)
                 .show(ui, |ui| {
                     let row_w = ui.available_width();
                     for (group_name, items) in groups {
@@ -1521,6 +1521,12 @@ impl InstallerApp {
             pieces_total: self.pieces_total,
             lines: self.install_cli_lines.clone(),
         };
+        let grid = bones.install_ansi_grid;
+        let g_cols = (grid.cols as usize).max(40);
+        let g_rows = (grid.rows as usize).max(16);
+        if self.portal_buf.cols() != g_cols || self.portal_buf.rows() != g_rows {
+            self.portal_buf = AsciiPortalBuffer::new(g_cols, g_rows);
+        }
         self.portal_buf
             .render(self.portal_kind, self.phase * 0.75, Some(&overlay));
 
@@ -1528,9 +1534,10 @@ impl InstallerApp {
         // font's exact monospace glyph advance so box-drawing corners snap pixel-perfectly.
         let cols = self.portal_buf.cols();
         let rows = self.portal_buf.rows();
-        let font = FontId::new(10.0, FontFamily::Monospace);
-        let cell_w = ui.fonts_mut(|f| f.glyph_width(&font, 'M')).max(5.5);
         let inner = vp_rect.shrink2(Vec2::new(4.0, 5.0));
+        let font_size = if cols >= 80 { 9.5 } else { 10.0 };
+        let font = FontId::new(font_size, FontFamily::Monospace);
+        let cell_w = ui.fonts_mut(|f| f.glyph_width(&font, 'M')).max(5.0);
         let grid_w = cell_w * cols as f32;
         let origin_x = inner.min.x + ((inner.width() - grid_w) * 0.5).max(0.0);
         let cell_h = inner.height() / rows as f32;
@@ -1618,7 +1625,7 @@ impl InstallerApp {
 
         ScrollArea::vertical()
             .id_salt("preflight-scroll")
-            .max_height(220.0)
+            .max_height(300.0)
             .show(ui, |ui| {
                 for check in &self.preflight.checks {
                     let badge_col = match check.status {
@@ -1675,7 +1682,7 @@ impl InstallerApp {
         let c = &skin.colors;
         ScrollArea::vertical()
             .id_salt("terminal-scroll")
-            .max_height(242.0)
+            .max_height(324.0)
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 let fixes = self.port.read_inbox_fixes();

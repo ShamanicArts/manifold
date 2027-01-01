@@ -6,10 +6,10 @@ use std::io::Cursor;
 
 use manifold_installer_core::SkinSpec;
 
-pub const ART_WIDTH: usize = 182;
-pub const ART_HEIGHT: usize = 244;
-pub const THUMB_WIDTH: usize = 236;
-pub const THUMB_HEIGHT: usize = 102;
+pub const ART_WIDTH: usize = 228;
+pub const ART_HEIGHT: usize = 324;
+pub const THUMB_WIDTH: usize = 290;
+pub const THUMB_HEIGHT: usize = 136;
 
 /// Decoded base RGBA8 sprite sized to exact `198x244` pixels.
 #[derive(Clone)]
@@ -111,35 +111,35 @@ impl DecodedSprite {
                 let r = (dx * dx + dy * dy).sqrt();
                 let angle = dy.atan2(dx);
 
-                if (r - 68.0).abs() < 1.6 {
+                if (r - 82.0).abs() < 1.8 {
                     col = blend(col, border, 0.85);
-                } else if (r - 52.0).abs() < 2.1 {
+                } else if (r - 64.0).abs() < 2.2 {
                     let dash = ((angle * 12.0).sin() > -0.15) as u8;
                     if dash == 1 {
                         col = accent;
                     }
-                } else if (r - 34.0).abs() < 1.5 {
+                } else if (r - 42.0).abs() < 1.6 {
                     col = accent_hi;
-                } else if r < 68.0 {
-                    let radial = ((68.0 - r) / 68.0).powf(1.8);
+                } else if r < 82.0 {
+                    let radial = ((82.0 - r) / 82.0).powf(1.8);
                     col = blend(col, accent, radial * 0.16);
                 }
 
                 // Inner isometric diamond / prism silhouette
                 let manhattan = dx.abs() * 0.92 + dy.abs() * 0.65;
-                if (manhattan - 26.0).abs() < 1.8 {
+                if (manhattan - 32.0).abs() < 2.0 {
                     col = text;
-                } else if manhattan < 24.0 && (dx.abs() < 2.0 || dy.abs() < 2.0) {
+                } else if manhattan < 30.0 && (dx.abs() < 2.0 || dy.abs() < 2.0) {
                     col = blend(col, accent_hi, 0.7);
                 }
 
                 // Lower technical horizon bars
-                if (192..228).contains(&y) && (16..ART_WIDTH - 16).contains(&x) {
-                    let bar_idx = (x - 16) / 10;
-                    let bar_local = (x - 16) % 10;
-                    if bar_local < 6 {
-                        let bar_h = 8 + ((bar_idx * 17 + 7) % 24);
-                        if y >= 228 - bar_h {
+                if (256..304).contains(&y) && (18..ART_WIDTH - 18).contains(&x) {
+                    let bar_idx = (x - 18) / 12;
+                    let bar_local = (x - 18) % 12;
+                    if bar_local < 7 {
+                        let bar_h = 10 + ((bar_idx * 17 + 7) % 34);
+                        if y >= 304 - bar_h {
                             col = if bar_idx % 3 == 0 { accent_hi } else { border };
                         }
                     }
