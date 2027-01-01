@@ -27,6 +27,7 @@ export const PACK_CONSTRUCTOR_ARGS = Object.freeze({
   'micro-looper': Object.freeze(['maxLoopSeconds']),
   'retrospective-capture': Object.freeze(['capacitySeconds']),
   'mid-side': Object.freeze(['mode', 'width']),
+  'midi-clip': Object.freeze(['slots']),
   'mod-delay': Object.freeze(['maxDelayMs']),
   'spectrum-analyzer': Object.freeze(['sensitivity', 'smoothing']),
   'fft-spectrum': Object.freeze(['smoothing', 'floorDb']),

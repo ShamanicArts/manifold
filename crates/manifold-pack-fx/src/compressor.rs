@@ -1,10 +1,10 @@
 //! Scalar port of the legacy CompressorNode. The detector envelope is shared by
 //! the two channels and attack/release coefficients are fixed at preparation.
 
-pub const PARAM_COUNT: usize = 12;
+pub const PARAM_COUNT: usize = 13;
 
 pub const DEFAULTS: [f32; PARAM_COUNT] = [
-    -12.0, 4.0, 10.0, 100.0, 6.0, 0.0, 1.0, 0.0, 0.0, 20.0, 1.0, 0.0,
+    -12.0, 4.0, 10.0, 100.0, 0.0, 0.0, 1.0, 0.0, 0.0, 20.0, 1.0, 0.0, 20_000.0,
 ];
 
 pub fn defaults() -> [f32; PARAM_COUNT] {
@@ -31,6 +31,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
         9 => value.clamp(20.0, 1000.0),
         10 => value.clamp(0.0, 1.0),
         11 => f32::from(value >= 0.5),
+        12 => value.clamp(60.0, 20_000.0),
         _ => unreachable!(),
     };
     true
@@ -44,11 +45,17 @@ pub struct Compressor {
     attack_alpha: f64,
     release_alpha: f64,
     threshold_lin: f32,
+    knee_min_lin: f32,
     makeup_target: f32,
     makeup_current: f32,
     makeup_alpha: f32,
     slope: f32,
     envelope: f64,
+    sc_hpf_alpha: f32,
+    sc_lpf_alpha: f32,
+    sc_hpf_prev_in: [f32; 2],
+    sc_hpf_prev_out: [f32; 2],
+    sc_lpf_state: [f32; 2],
 }
 
 impl Compressor {
@@ -56,6 +63,45 @@ impl Compressor {
         let seconds = f64::from(milliseconds) * 0.001;
         let samples = (f64::from(sample_rate) * seconds).max(1e-6);
         (1.0 - (-1.0_f64 / samples).exp()).clamp(1.0e-7, 0.9999)
+    }
+
+    fn one_pole_hpf_alpha(sample_rate: f32, cutoff_hz: f32) -> f32 {
+        let sr = f64::from(sample_rate.max(1.0));
+        let fc = f64::from(cutoff_hz.clamp(20.0, 1000.0)).min(sr * 0.45);
+        let rc = 1.0 / (std::f64::consts::TAU * fc);
+        let dt = 1.0 / sr;
+        (rc / (rc + dt)) as f32
+    }
+
+    fn one_pole_lpf_alpha(sample_rate: f32, cutoff_hz: f32) -> f32 {
+        let sr = f64::from(sample_rate.max(1.0));
+        let fc = f64::from(cutoff_hz.clamp(60.0, 20_000.0)).min(sr * 0.45);
+        (1.0 - (-std::f64::consts::TAU * fc / sr).exp()).clamp(1e-5, 1.0) as f32
+    }
+
+    #[inline]
+    fn compute_reduction_db(level: f32, threshold: f32, knee: f32, slope: f32) -> f64 {
+        if level <= 1e-12 {
+            return 0.0;
+        }
+        let over = fast_lin_to_db(level) - threshold;
+        if knee <= 1e-4 {
+            if over > 0.0 {
+                f64::from(over * slope)
+            } else {
+                0.0
+            }
+        } else {
+            let half = 0.5 * knee;
+            if over <= -half {
+                0.0
+            } else if over >= half {
+                f64::from(over * slope)
+            } else {
+                let d = over + half;
+                f64::from((d * d) / (2.0 * knee) * slope)
+            }
+        }
     }
 
     pub fn new(sample_rate: f32, values: [f32; PARAM_COUNT]) -> Self {
@@ -70,10 +116,16 @@ impl Compressor {
             attack_alpha: Self::timing_alpha(sr, params[2]),
             release_alpha: Self::timing_alpha(sr, params[3]),
             threshold_lin: 10.0_f32.powf(params[0] * 0.05),
+            knee_min_lin: 10.0_f32.powf((params[0] - 0.5 * params[4]) * 0.05),
             makeup_target: makeup_lin,
             makeup_current: makeup_lin,
             makeup_alpha: Self::timing_alpha(sr, 5.0) as f32,
             slope: 1.0 - 1.0 / params[1],
+            sc_hpf_alpha: Self::one_pole_hpf_alpha(sr, params[9]),
+            sc_lpf_alpha: Self::one_pole_lpf_alpha(sr, params[12]),
+            sc_hpf_prev_in: [0.0; 2],
+            sc_hpf_prev_out: [0.0; 2],
+            sc_lpf_state: [0.0; 2],
             params,
             envelope: 0.0,
         }
@@ -84,11 +136,16 @@ impl Compressor {
         self.attack_alpha = Self::timing_alpha(self.sample_rate, self.params[2]);
         self.release_alpha = Self::timing_alpha(self.sample_rate, self.params[3]);
         self.makeup_alpha = Self::timing_alpha(self.sample_rate, 5.0) as f32;
+        self.sc_hpf_alpha = Self::one_pole_hpf_alpha(self.sample_rate, self.params[9]);
+        self.sc_lpf_alpha = Self::one_pole_lpf_alpha(self.sample_rate, self.params[12]);
     }
 
     pub fn reset(&mut self) {
         self.envelope = 0.0;
         self.makeup_current = self.makeup_target;
+        self.sc_hpf_prev_in = [0.0; 2];
+        self.sc_hpf_prev_out = [0.0; 2];
+        self.sc_lpf_state = [0.0; 2];
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -101,11 +158,17 @@ impl Compressor {
             return false;
         }
         match id {
-            0 => self.threshold_lin = 10.0_f32.powf(self.params[0] * 0.05),
+            0 => {
+                self.threshold_lin = 10.0_f32.powf(self.params[0] * 0.05);
+                self.knee_min_lin = 10.0_f32.powf((self.params[0] - 0.5 * self.params[4]) * 0.05);
+            }
             1 => self.slope = 1.0 - 1.0 / self.params[1],
             2 => self.attack_alpha = Self::timing_alpha(self.sample_rate, self.params[2]),
             3 => self.release_alpha = Self::timing_alpha(self.sample_rate, self.params[3]),
+            4 => self.knee_min_lin = 10.0_f32.powf((self.params[0] - 0.5 * self.params[4]) * 0.05),
             5 => self.makeup_target = 10.0_f32.powf(self.params[5] * 0.05),
+            9 => self.sc_hpf_alpha = Self::one_pole_hpf_alpha(self.sample_rate, self.params[9]),
+            12 => self.sc_lpf_alpha = Self::one_pole_lpf_alpha(self.sample_rate, self.params[12]),
             _ => {}
         }
         true
@@ -153,7 +216,12 @@ impl Compressor {
         }
 
         let threshold = self.params[0];
-        let threshold_lin = self.threshold_lin;
+        let knee = self.params[4];
+        let detect_min_lin = if knee <= 1e-4 {
+            self.threshold_lin
+        } else {
+            self.knee_min_lin
+        };
         let slope = self.slope;
         let makeup_target = self.makeup_target;
         let makeup_alpha = self.makeup_alpha;
@@ -163,14 +231,71 @@ impl Compressor {
         let atk = self.attack_alpha;
         let rel = self.release_alpha;
         let mut env = self.envelope;
+        let use_hpf = self.params[9] > 20.5;
+        let use_lpf = self.params[12] < 19_900.0;
+        let hpf_a = self.sc_hpf_alpha;
+        let lpf_a = self.sc_lpf_alpha;
+        let mut hpf_in = self.sc_hpf_prev_in;
+        let mut hpf_out = self.sc_hpf_prev_out;
+        let mut lpf_st = self.sc_lpf_state;
+
+        #[inline]
+        #[allow(clippy::too_many_arguments)] // Inner per-sample sidechain HPF/LPF kernel
+        fn filter_key(
+            x: f32,
+            ch: usize,
+            use_hpf: bool,
+            use_lpf: bool,
+            hpf_a: f32,
+            lpf_a: f32,
+            hpf_in: &mut [f32; 2],
+            hpf_out: &mut [f32; 2],
+            lpf_st: &mut [f32; 2],
+        ) -> f32 {
+            let mut y = x;
+            if use_hpf {
+                let hp = hpf_a * (hpf_out[ch] + y - hpf_in[ch]);
+                hpf_in[ch] = y;
+                hpf_out[ch] = if hp.abs() < 1e-24 { 0.0 } else { hp };
+                y = hpf_out[ch];
+            }
+            if use_lpf {
+                let lp = lpf_st[ch] + lpf_a * (y - lpf_st[ch]);
+                lpf_st[ch] = if lp.abs() < 1e-24 { 0.0 } else { lp };
+                y = lpf_st[ch];
+            }
+            y
+        }
 
         if in_peak < 1e-7 {
             // Audio input is silent (e.g. idle sidechain ducker): keep detector envelope accurate
             // without running output gain math.
             for frame in 0..frames {
-                let level = key_left[frame].abs().max(key_right[frame].abs());
-                let target_reduction = if level > threshold_lin {
-                    f64::from((fast_lin_to_db(level) - threshold) * slope)
+                let kl = filter_key(
+                    key_left[frame],
+                    0,
+                    use_hpf,
+                    use_lpf,
+                    hpf_a,
+                    lpf_a,
+                    &mut hpf_in,
+                    &mut hpf_out,
+                    &mut lpf_st,
+                );
+                let kr = filter_key(
+                    key_right[frame],
+                    1,
+                    use_hpf,
+                    use_lpf,
+                    hpf_a,
+                    lpf_a,
+                    &mut hpf_in,
+                    &mut hpf_out,
+                    &mut lpf_st,
+                );
+                let level = kl.abs().max(kr.abs());
+                let target_reduction = if level > detect_min_lin {
+                    Self::compute_reduction_db(level, threshold, knee, slope)
                 } else {
                     0.0
                 };
@@ -183,15 +308,40 @@ impl Compressor {
             }
             self.envelope = if env < 1e-6 { 0.0 } else { env };
             self.makeup_current = makeup_lin;
+            self.sc_hpf_prev_in = hpf_in;
+            self.sc_hpf_prev_out = hpf_out;
+            self.sc_lpf_state = lpf_st;
             return;
         }
 
         for frame in 0..frames {
             // One detector for both channels, updated once per frame: the timing
             // controls mean what they say and the image does not lean.
-            let level = key_left[frame].abs().max(key_right[frame].abs());
-            let target_reduction = if level > threshold_lin {
-                f64::from((fast_lin_to_db(level) - threshold) * slope)
+            let kl = filter_key(
+                key_left[frame],
+                0,
+                use_hpf,
+                use_lpf,
+                hpf_a,
+                lpf_a,
+                &mut hpf_in,
+                &mut hpf_out,
+                &mut lpf_st,
+            );
+            let kr = filter_key(
+                key_right[frame],
+                1,
+                use_hpf,
+                use_lpf,
+                hpf_a,
+                lpf_a,
+                &mut hpf_in,
+                &mut hpf_out,
+                &mut lpf_st,
+            );
+            let level = kl.abs().max(kr.abs());
+            let target_reduction = if level > detect_min_lin {
+                Self::compute_reduction_db(level, threshold, knee, slope)
             } else {
                 0.0
             };
@@ -212,6 +362,9 @@ impl Compressor {
         }
         self.envelope = env;
         self.makeup_current = makeup_lin;
+        self.sc_hpf_prev_in = hpf_in;
+        self.sc_hpf_prev_out = hpf_out;
+        self.sc_lpf_state = lpf_st;
     }
 
     /// Legacy telemetry is negative dB for reduction.
@@ -336,5 +489,91 @@ mod tests {
                 "sr={sr} release={release_ms} ms: remaining ratio={remaining_ratio:.4} (expected ~{expected:.4})"
             );
         }
+    }
+
+    #[test]
+    fn soft_knee_and_sidechain_hpf_lpf_shape_detector_response() {
+        let sr = 48_000.0;
+        let frames = 2_048;
+
+        // 1. Soft knee compresses gently at threshold (0 dB over -> hard knee gives 0 dB GR, 12 dB knee gives > 1 dB GR).
+        let level_at_thresh = 10.0_f32.powf(-12.0 * 0.05);
+        let sig = vec![level_at_thresh; frames];
+        let mut hard = Compressor::new(sr, defaults());
+        hard.set_parameter(0, -12.0);
+        hard.set_parameter(1, 8.0);
+        hard.set_parameter(2, 0.5);
+        hard.set_parameter(4, 0.0);
+        let mut soft = Compressor::new(sr, defaults());
+        soft.set_parameter(0, -12.0);
+        soft.set_parameter(1, 8.0);
+        soft.set_parameter(2, 0.5);
+        soft.set_parameter(4, 12.0);
+        let (mut ol, mut or) = (vec![0.0; frames], vec![0.0; frames]);
+        hard.process_planar([&sig, &sig], [&mut ol, &mut or]);
+        soft.process_planar([&sig, &sig], [&mut ol, &mut or]);
+        assert!(hard.gain_reduction_db().abs() < 0.05);
+        // At threshold (over=0) with knee=12 dB and ratio=8 (slope=7/8), exact quadratic soft-knee GR is:
+        // (6^2 / 24) * 0.875 = 1.3125 dB.
+        assert!(
+            (soft.gain_reduction_db() + 1.3125).abs() < 0.05,
+            "12 dB soft knee at threshold must equal -1.3125 dB, got {} dB",
+            soft.gain_reduction_db()
+        );
+
+        // 2. Sidechain LPF (120 Hz) extracts kick (60 Hz) while rejecting hi-hat (8 kHz)!
+        let kick: Vec<f32> = (0..frames)
+            .map(|i| (std::f32::consts::TAU * 60.0 * i as f32 / sr).sin() * 0.9)
+            .collect();
+        let hat: Vec<f32> = (0..frames)
+            .map(|i| (std::f32::consts::TAU * 8_000.0 * i as f32 / sr).sin() * 0.9)
+            .collect();
+        let pad = vec![0.5; frames];
+
+        let mut sc_kick_only = Compressor::new(sr, defaults());
+        sc_kick_only.set_parameter(0, -18.0);
+        sc_kick_only.set_parameter(1, 8.0);
+        sc_kick_only.set_parameter(2, 1.0);
+        sc_kick_only.set_parameter(11, 1.0); // external sidechain
+        sc_kick_only.set_parameter(12, 120.0); // 120 Hz LPF
+        sc_kick_only.process_planar_with_sidechain(
+            [&pad, &pad],
+            Some([&hat, &hat]),
+            [&mut ol, &mut or],
+        );
+        let hat_gr = sc_kick_only.gain_reduction_db();
+
+        sc_kick_only.reset();
+        sc_kick_only.process_planar_with_sidechain(
+            [&pad, &pad],
+            Some([&kick, &kick]),
+            [&mut ol, &mut or],
+        );
+        let kick_gr = sc_kick_only.gain_reduction_db();
+        assert!(
+            kick_gr < hat_gr - 6.0,
+            "120 Hz sidechain LPF must duck heavily on 60 Hz kick ({kick_gr:.2} dB) vs 8 kHz hat ({hat_gr:.2} dB)"
+        );
+
+        // 3. Sidechain HPF (500 Hz) ignores 60 Hz sub while triggering on 4 kHz snare/hat!
+        let mut sc_hpf = Compressor::new(sr, defaults());
+        sc_hpf.set_parameter(0, -18.0);
+        sc_hpf.set_parameter(1, 8.0);
+        sc_hpf.set_parameter(2, 1.0);
+        sc_hpf.set_parameter(9, 500.0); // 500 Hz HPF
+        sc_hpf.set_parameter(11, 1.0);
+        sc_hpf.process_planar_with_sidechain(
+            [&pad, &pad],
+            Some([&kick, &kick]),
+            [&mut ol, &mut or],
+        );
+        let sub_gr = sc_hpf.gain_reduction_db();
+        sc_hpf.reset();
+        sc_hpf.process_planar_with_sidechain([&pad, &pad], Some([&hat, &hat]), [&mut ol, &mut or]);
+        let bright_gr = sc_hpf.gain_reduction_db();
+        assert!(
+            bright_gr < sub_gr - 6.0,
+            "500 Hz sidechain HPF must reject 60 Hz sub ({sub_gr:.2} dB) vs 8 kHz hat ({bright_gr:.2} dB)"
+        );
     }
 }

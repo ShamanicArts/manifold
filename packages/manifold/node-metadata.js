@@ -622,7 +622,7 @@ export const NODE_METADATA = {
   'midi-clip': {
     category: 'DAW & Mixing',
     description:
-      'Host-PPQ synced MIDI pattern with swing, transpose, velocity/gate scaling and live note editing. A prepared A/B bank enables quantized patternSlot requests.',
+      'Host-PPQ synced MIDI pattern with swing, transpose, velocity/gate scaling, live note editing, and configurable 2..16 quantized patternSlot banks.',
   },
   'automation-lane': {
     category: 'DAW & Mixing',

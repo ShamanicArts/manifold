@@ -47,7 +47,7 @@ export const clipPlayer: AuthorPrimitive<'clip-player'>;
 export const clock: AuthorPrimitive<'clock'>;
 /** Manifold DSP primitive `comb`. Inputs: audio(audio). Outputs: out(audio). Parameters: delayMs, gain, feedforward, feedback. */
 export const comb: AuthorPrimitive<'comb'>;
-/** Manifold DSP primitive `compressor`. Inputs: audio(audio), sidechain(audio). Outputs: out(audio). Parameters: thresholdDb, ratio, attackMs, releaseMs, makeupDb, mix, sidechain. */
+/** Manifold DSP primitive `compressor`. Inputs: audio(audio), sidechain(audio). Outputs: out(audio). Parameters: thresholdDb, ratio, attackMs, releaseMs, kneeDb, makeupDb, sidechainHpfHz, mix, …. */
 export const compressor: AuthorPrimitive<'compressor'>;
 /** Manifold DSP primitive `constant`. Outputs: out(audio). Parameters: value. */
 export const constant: AuthorPrimitive<'constant'>;

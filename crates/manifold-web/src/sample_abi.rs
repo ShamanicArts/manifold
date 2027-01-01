@@ -3,8 +3,9 @@ use super::*;
 /// Maximum f32 values in one staged resource (meta + data): shared single
 /// source of truth with `manifold-node` dynamic packs (10 min 48 kHz stereo + metadata).
 const MAX_RESOURCE_FLOATS: usize = manifold_core::node_abi::MAX_RESOURCE_STAGING_FLOATS;
-/// Maximum f32 arguments for one node command.
-const MAX_COMMAND_ARGS: usize = 1024;
+/// Maximum f32 arguments for one node command (matches 2-slot MidiClip's
+/// 512-note slot capacity: 3 header floats + 512 * 5 note words = 2563).
+const MAX_COMMAND_ARGS: usize = 2563;
 
 /// Stage a typed resource (`manifold_node::resource` kind) for a pack/custom
 /// node. Returns a pointer to `meta_len + data_len` floats (meta first), or null.

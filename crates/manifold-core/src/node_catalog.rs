@@ -993,9 +993,9 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 182] = [
     WorkspaceType {
         id: "midi-clip",
         code: 144,
-        a: 0.0,
+        a: 2.0,
         b: 0.0,
-        arg_count: 0,
+        arg_count: 1,
     },
     WorkspaceType {
         id: "automation-lane",
@@ -1312,6 +1312,7 @@ pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
         "main-voice-bank" => &["fftOrder"],
         "micro-looper" => &["maxLoopSeconds"],
         "mid-side" => &["mode", "width"],
+        "midi-clip" => &["slots"],
         "spectrum-analyzer" => &["sensitivity", "smoothing"],
         "fft-spectrum" => &["smoothing", "floorDb"],
         _ => &[],
@@ -1572,6 +1573,12 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             argument: 0,
             min: 0.6,
             max: Some(4.0_f64),
+        }],
+        "midi-clip" => &[ConstructorField {
+            name: "slots",
+            argument: 0,
+            min: 2.0,
+            max: Some(16.0_f64),
         }],
         "mod-delay" => &[ConstructorField {
             name: "maxDelayMs",

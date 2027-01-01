@@ -7,9 +7,12 @@ export const ADDITIONAL_NODES = {
       { id: 1, label: 'Ratio' },
       { id: 2, label: 'Attack (ms)' },
       { id: 3, label: 'Release (ms)' },
+      { id: 4, label: 'Knee (dB)' },
       { id: 5, label: 'Makeup (dB)' },
+      { id: 9, label: 'SC HPF (Hz)' },
       { id: 10, label: 'Wet mix' },
       { id: 11, label: 'Sidechain', choices: ['Off', 'On'] },
+      { id: 12, label: 'SC LPF (Hz)' },
     ],
   },
   limiter: {
@@ -983,7 +986,11 @@ export const ADDITIONAL_NODES = {
         label: 'Pattern',
         choices: ['Custom', 'BassGroove', 'ChordStabs', 'AcidArp', 'PolyRhythm'],
       },
-      { id: 8, label: 'Launch', choices: ['A', 'B'] },
+      {
+        id: 8,
+        label: 'Launch',
+        choices: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'],
+      },
     ],
   },
   'automation-lane': {
