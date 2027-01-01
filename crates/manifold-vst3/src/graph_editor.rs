@@ -629,13 +629,22 @@ impl IPlugViewTrait for View {
                 self.height.load(Ordering::Acquire),
             );
             let state = Arc::downgrade(&self.state);
+            let (found_bundle, probed_paths, module_path) = bundle_with_probes();
+            let ctx = manifold_plugin_host::editor::EditorOpenContext {
+                surface: "vst3",
+                device_name: crate::product::name().to_owned(),
+                assets_hint: found_bundle.as_ref().map(|b| b.assets.clone()),
+                module_path,
+                probed_paths,
+            };
             let Some(session) = (unsafe {
-                EditorSession::open_embedded(
+                EditorSession::open_embedded_with_context(
                     backend(creator),
-                    bundle().as_ref(),
+                    found_bundle.as_ref(),
                     parent as usize,
                     initial_size,
                     creator,
+                    ctx,
                     move || {
                         if let Some(state) = state.upgrade() {
                             state.tick();
@@ -655,12 +664,21 @@ impl IPlugViewTrait for View {
                 self.width.load(Ordering::Acquire),
                 self.height.load(Ordering::Acquire),
             );
-            let Some(session) = EditorSession::open(
+            let (found_bundle, probed_paths, module_path) = bundle_with_probes();
+            let ctx = manifold_plugin_host::editor::EditorOpenContext {
+                surface: "vst3",
+                device_name: crate::product::name().to_owned(),
+                assets_hint: found_bundle.as_ref().map(|b| b.assets.clone()),
+                module_path,
+                probed_paths,
+            };
+            let Some(session) = EditorSession::open_with_context(
                 backend(creator),
-                bundle().as_ref(),
+                found_bundle.as_ref(),
                 parent as usize,
                 initial_size,
                 creator,
+                ctx,
                 move |output, running| {
                     let live = || running.load(Ordering::Acquire);
                     manifold_plugin_host::editor::read_requests(
@@ -868,7 +886,9 @@ fn popup_vst3_context_menu(
 pub(crate) fn create_view(name: *const c_char, shared: Arc<GraphShared>) -> *mut IPlugView {
     if name.is_null()
         || unsafe { CStr::from_ptr(name) }.to_bytes() != b"editor"
-        || !(backend(false) == EditorBackend::Native || bundle().is_some())
+        || !(manifold_plugin_host::editor::NATIVE_PRESENTER
+            || backend(false) == EditorBackend::Native
+            || bundle().is_some())
     {
         return null_mut();
     }
@@ -894,13 +914,32 @@ fn backend(creator: bool) -> EditorBackend {
 
 /// VST3 bundle: `Contents/<arch>/Plugin.so|.dylib|.vst3` beside
 /// `Contents/Resources/assets`.
-fn bundle() -> Option<EditorBundle> {
-    let module = manifold_plugin_host::editor::loaded_module_path()?;
-    let assets = module.parent()?.parent()?.join("Resources/assets");
+fn bundle_with_probes() -> (
+    Option<EditorBundle>,
+    Vec<String>,
+    Option<std::path::PathBuf>,
+) {
+    let Some(module) = manifold_plugin_host::editor::loaded_module_path() else {
+        return (None, vec!["<loaded_module_path unavailable>".into()], None);
+    };
+    let Some(module_parent) = module.parent() else {
+        return (None, vec![module.display().to_string()], Some(module));
+    };
+    let Some(contents_dir) = module_parent.parent() else {
+        return (None, vec![module.display().to_string()], Some(module));
+    };
+    let assets = contents_dir.join("Resources/assets");
     #[cfg(target_os = "linux")]
-    return manifold_plugin_host::editor::child_editor_bundle(module.parent()?, assets);
+    let (bundle, probed) =
+        manifold_plugin_host::editor::probe_child_editor_bundle(module_parent, assets);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return manifold_plugin_host::editor::native_editor_bundle(module, assets);
+    let (bundle, probed) =
+        manifold_plugin_host::editor::probe_native_editor_bundle(module.clone(), assets);
+    (bundle, probed, Some(module))
+}
+
+fn bundle() -> Option<EditorBundle> {
+    bundle_with_probes().0
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]

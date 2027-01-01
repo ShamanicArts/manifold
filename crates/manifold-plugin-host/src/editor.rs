@@ -1518,10 +1518,73 @@ pub fn read_requests(reader: impl BufRead, mut handle: impl FnMut(EditorRequest)
 }
 
 /// Files the editor needs from the installed plug-in bundle.
+#[derive(Clone, Debug)]
 pub struct EditorBundle {
     /// Linux: the companion executable. macOS/Windows: the plug-in module.
     pub program: PathBuf,
     pub assets: PathBuf,
+}
+
+/// Optional host metadata passed into [`EditorSession`] so startup faults
+/// carry exact plug-in identity, format surface, and probed bundle paths.
+#[derive(Clone, Debug, Default)]
+pub struct EditorOpenContext {
+    pub surface: &'static str,
+    pub device_name: String,
+    pub module_path: Option<PathBuf>,
+    pub assets_hint: Option<PathBuf>,
+    pub probed_paths: Vec<String>,
+}
+
+/// Probe Linux companion editor paths and return `(bundle, probed_paths)`.
+pub fn probe_child_editor_bundle(
+    module_dir: &Path,
+    assets: PathBuf,
+) -> (Option<EditorBundle>, Vec<String>) {
+    let program_override = std::env::var_os("MANIFOLD_EDITOR_BIN")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let assets_override = std::env::var_os("MANIFOLD_EDITOR_ASSETS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let mut probed = Vec::new();
+    if let Some(p) = &program_override {
+        probed.push(p.display().to_string());
+    }
+    if let Some(p) = option_env!("MANIFOLD_EDITOR_BIN").filter(|s| !s.is_empty()) {
+        probed.push(p.to_owned());
+    }
+    probed.push(module_dir.join(CHILD_EDITOR_BINARY).display().to_string());
+    if let Some(a) = &assets_override {
+        probed.push(a.join("index.html").display().to_string());
+    }
+    if let Some(a) = option_env!("MANIFOLD_EDITOR_ASSETS_DIR").filter(|s| !s.is_empty()) {
+        probed.push(Path::new(a).join("index.html").display().to_string());
+    }
+    probed.push(assets.join("index.html").display().to_string());
+    let bundle =
+        child_editor_bundle_with_overrides(module_dir, assets, program_override, assets_override);
+    (bundle, probed)
+}
+
+/// Probe macOS/Windows embedded editor asset paths and return `(bundle, probed_paths)`.
+pub fn probe_native_editor_bundle(
+    module: PathBuf,
+    assets: PathBuf,
+) -> (Option<EditorBundle>, Vec<String>) {
+    let assets_override = std::env::var_os("MANIFOLD_EDITOR_ASSETS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let mut probed = Vec::new();
+    if let Some(a) = &assets_override {
+        probed.push(a.join("index.html").display().to_string());
+    }
+    if let Some(a) = option_env!("MANIFOLD_EDITOR_ASSETS_DIR").filter(|s| !s.is_empty()) {
+        probed.push(Path::new(a).join("index.html").display().to_string());
+    }
+    probed.push(assets.join("index.html").display().to_string());
+    let bundle = native_editor_bundle(module, assets);
+    (bundle, probed)
 }
 
 fn resolve_editor_program(module_dir: &Path, runtime_override: Option<PathBuf>) -> Option<PathBuf> {
@@ -1812,11 +1875,14 @@ impl Read for LineStream {
 
 /// One live Linux editor: the native egui view on its UI thread, or a
 /// `manifold-editor` child process. Either way a reader thread turns its
-/// outbound lines into requests.
+/// outbound lines into requests, and if the WebView helper fails to start or
+/// exits before `editor-ready`, it automatically hot-swaps to `native-gui`
+/// with a diagnostic warning banner inside the same host X11 window.
 #[cfg(target_os = "linux")]
 pub struct EditorSession {
-    backend: LinuxEditor,
+    backend: std::sync::Arc<Mutex<LinuxEditor>>,
     reader: Option<std::thread::JoinHandle<()>>,
+    watchdog: Option<std::thread::JoinHandle<()>>,
     running: std::sync::Arc<AtomicBool>,
 }
 
@@ -1825,13 +1891,237 @@ enum LinuxEditor {
     #[cfg(feature = "native-gui")]
     Native(manifold_native_gui::x11::X11Editor),
     Child(std::process::Child),
+    Closed,
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_STARTUP_TIMEOUT_MS: u64 = 8_000;
+
+#[cfg(target_os = "linux")]
+struct FallbackPipeReader {
+    phase: LinuxReadPhase,
+    backend: std::sync::Arc<Mutex<LinuxEditor>>,
+    running: std::sync::Arc<AtomicBool>,
+    saw_ready: std::sync::Arc<AtomicBool>,
+    timed_out: std::sync::Arc<AtomicBool>,
+    stderr_ring: std::sync::Arc<Mutex<crate::diagnostics::StderrRing>>,
+    stderr_thread: Option<std::thread::JoinHandle<()>>,
+    #[cfg(feature = "native-gui")]
+    parent: usize,
+    #[cfg(feature = "native-gui")]
+    size: (u32, u32),
+    bundle: EditorBundle,
+    ctx: EditorOpenContext,
+    ready_tail: Vec<u8>,
+}
+
+#[cfg(target_os = "linux")]
+enum LinuxReadPhase {
+    Child(std::process::ChildStdout),
+    #[cfg(feature = "native-gui")]
+    Native(LineStream),
+    Done,
+}
+
+#[cfg(target_os = "linux")]
+impl FallbackPipeReader {
+    fn scan_ready(&mut self, bytes: &[u8]) {
+        if self.saw_ready.load(Ordering::Relaxed) {
+            return;
+        }
+        self.ready_tail.extend_from_slice(bytes);
+        let text = String::from_utf8_lossy(&self.ready_tail);
+        if text.contains("\"editor-ready\"") || text.contains("\"kind\":\"ready\"") {
+            self.saw_ready.store(true, Ordering::Release);
+            self.ready_tail.clear();
+            return;
+        }
+        if self.ready_tail.len() > 256 {
+            let drain = self.ready_tail.len() - 128;
+            self.ready_tail.drain(..drain);
+        }
+    }
+
+    fn handle_child_eof(&mut self) -> bool {
+        use std::os::unix::process::ExitStatusExt;
+
+        if !self.running.load(Ordering::Acquire) {
+            self.phase = LinuxReadPhase::Done;
+            return false;
+        }
+
+        if let Some(handle) = self.stderr_thread.take() {
+            let _ = handle.join();
+        }
+
+        let mut exit_code: Option<i32> = None;
+        let mut signal: Option<i32> = None;
+        let child_opt = self.backend.lock().ok().and_then(|mut guard| {
+            if matches!(&*guard, LinuxEditor::Child(_)) {
+                match std::mem::replace(&mut *guard, LinuxEditor::Closed) {
+                    LinuxEditor::Child(child) => Some(child),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        });
+        if let Some(mut child) = child_opt
+            && let Ok(status) = child.wait()
+        {
+            exit_code = status.code();
+            signal = status.signal();
+        }
+
+        let stderr_text = self
+            .stderr_ring
+            .lock()
+            .map(|r| r.as_str().to_owned())
+            .unwrap_or_default();
+        let was_timeout = self.timed_out.load(Ordering::Acquire);
+        let was_ready = self.saw_ready.load(Ordering::Acquire);
+
+        // If the child cleanly exited with code 0 after becoming ready, don't
+        // raise a crash fault (unless it crashed with non-zero/signal).
+        if !was_timeout && was_ready && exit_code == Some(0) && signal.is_none() {
+            self.phase = LinuxReadPhase::Done;
+            return false;
+        }
+
+        let fault_kind = if was_timeout {
+            "editor.startup_timeout"
+        } else if signal.is_some() {
+            "editor.child_crashed"
+        } else {
+            "editor.child_exited"
+        };
+
+        let summary = if was_timeout {
+            "WebView UI timed out waiting for editor-ready (8s)".to_owned()
+        } else if let Some(missing) =
+            crate::diagnostics::extract_missing_shared_library(&stderr_text)
+        {
+            format!("WebView UI failed to launch: missing {missing}")
+        } else if let Some(sig) = signal {
+            format!("manifold-editor crashed with signal {sig}")
+        } else if let Some(code) = exit_code {
+            format!("manifold-editor exited with status {code}")
+        } else {
+            "manifold-editor exited unexpectedly".to_owned()
+        };
+
+        let details = format!(
+            "program={} assets={} sawReady={was_ready} exitCode={exit_code:?} signal={signal:?}",
+            self.bundle.program.display(),
+            self.bundle.assets.display()
+        );
+        let _outcome = crate::diagnostics::report_fault(
+            crate::diagnostics::HostFault {
+                fault_kind: fault_kind.into(),
+                category: "crash".into(),
+                severity: "blocker".into(),
+                surface: self.ctx.surface.to_owned(),
+                device_name: self.ctx.device_name.clone(),
+                summary,
+                details,
+                exit_code,
+                signal,
+                stderr: (!stderr_text.is_empty()).then_some(stderr_text),
+                probed_paths: self.ctx.probed_paths.clone(),
+                ..Default::default()
+            },
+            self.ctx
+                .assets_hint
+                .as_deref()
+                .or(Some(self.bundle.assets.as_path())),
+            self.ctx.module_path.as_deref(),
+        );
+
+        #[cfg(feature = "native-gui")]
+        if self.running.load(Ordering::Acquire)
+            && let Ok(parent_u32) = u32::try_from(self.parent)
+            && parent_u32 != 0
+        {
+            let (outbound, lines) = std::sync::mpsc::channel();
+            let width = self.size.0.clamp(MIN_WIDTH, MAX_WIDTH) as u16;
+            let height = self.size.1.clamp(MIN_HEIGHT, MAX_HEIGHT) as u16;
+            match manifold_native_gui::x11::X11Editor::open(parent_u32, width, height, outbound) {
+                Ok(editor) => {
+                    let _ = editor.send(&_outcome.banner.to_protocol_line());
+                    let installed = self.backend.lock().is_ok_and(|mut guard| {
+                        if !self.running.load(Ordering::Acquire) {
+                            return false;
+                        }
+                        *guard = LinuxEditor::Native(editor);
+                        true
+                    });
+                    if installed {
+                        self.phase = LinuxReadPhase::Native(LineStream {
+                            lines,
+                            pending: Default::default(),
+                        });
+                        return true;
+                    }
+                }
+                Err(error) => {
+                    let _ = crate::diagnostics::report_fault(
+                        crate::diagnostics::HostFault {
+                            fault_kind: "editor.native_open_failed".into(),
+                            category: "crash".into(),
+                            severity: "blocker".into(),
+                            surface: self.ctx.surface.to_owned(),
+                            device_name: self.ctx.device_name.clone(),
+                            summary: format!("Native fallback UI failed to open: {error}"),
+                            details: error.to_string(),
+                            ..Default::default()
+                        },
+                        self.ctx.assets_hint.as_deref(),
+                        self.ctx.module_path.as_deref(),
+                    );
+                }
+            }
+        }
+
+        self.phase = LinuxReadPhase::Done;
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Read for FallbackPipeReader {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match &mut self.phase {
+                LinuxReadPhase::Child(stdout) => match stdout.read(buffer) {
+                    Ok(0) => {
+                        if !self.handle_child_eof() {
+                            return Ok(0);
+                        }
+                    }
+                    Ok(n) => {
+                        self.scan_ready(&buffer[..n]);
+                        return Ok(n);
+                    }
+                    Err(err) => {
+                        if err.kind() == std::io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        if !self.handle_child_eof() {
+                            return Ok(0);
+                        }
+                    }
+                },
+                #[cfg(feature = "native-gui")]
+                LinuxReadPhase::Native(stream) => return stream.read(buffer),
+                LinuxReadPhase::Done => return Ok(0),
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
 impl EditorSession {
     /// Open `backend` in X11 window `parent` at initial pixel `size`.
-    /// The WebView backend needs the installed companion `bundle`; the native
-    /// backend needs nothing.
     pub fn open(
         backend: EditorBackend,
         bundle: Option<&EditorBundle>,
@@ -1840,9 +2130,51 @@ impl EditorSession {
         creator: bool,
         read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
     ) -> Option<Self> {
+        Self::open_with_context(
+            backend,
+            bundle,
+            parent,
+            size,
+            creator,
+            EditorOpenContext::default(),
+            read,
+        )
+    }
+
+    /// Open `backend` with host diagnostics context and automatic fallback to
+    /// `manifold-native-gui` when WebView launch fails.
+    pub fn open_with_context(
+        backend: EditorBackend,
+        bundle: Option<&EditorBundle>,
+        parent: usize,
+        size: (u32, u32),
+        creator: bool,
+        ctx: EditorOpenContext,
+        read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
+    ) -> Option<Self> {
         match backend {
-            EditorBackend::Native => Self::native(parent, size, read),
-            EditorBackend::WebView => Self::spawn(bundle?, parent, size, creator, read),
+            EditorBackend::Native => Self::native_with_banner(parent, size, None, ctx, read),
+            EditorBackend::WebView => match bundle {
+                Some(bundle) => Self::spawn_with_context(bundle, parent, size, creator, ctx, read),
+                None => {
+                    let _outcome = crate::diagnostics::report_fault(
+                        crate::diagnostics::HostFault {
+                            fault_kind: "editor.bundle_missing".into(),
+                            category: "install".into(),
+                            severity: "blocker".into(),
+                            surface: ctx.surface.to_owned(),
+                            device_name: ctx.device_name.clone(),
+                            summary: "WebView UI helper or assets missing next to plug-in".into(),
+                            details: "child_editor_bundle returned None".into(),
+                            probed_paths: ctx.probed_paths.clone(),
+                            ..Default::default()
+                        },
+                        ctx.assets_hint.as_deref(),
+                        ctx.module_path.as_deref(),
+                    );
+                    Self::native_with_banner(parent, size, Some(_outcome.banner), ctx, read)
+                }
+            },
         }
     }
 
@@ -1852,50 +2184,83 @@ impl EditorSession {
         size: (u32, u32),
         read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
     ) -> Option<Self> {
+        Self::native_with_banner(parent, size, None, EditorOpenContext::default(), read)
+    }
+
+    fn native_with_banner(
+        parent: usize,
+        size: (u32, u32),
+        banner: Option<crate::diagnostics::DiagnosticBanner>,
+        ctx: EditorOpenContext,
+        read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
+    ) -> Option<Self> {
         #[cfg(feature = "native-gui")]
         {
             let parent = u32::try_from(parent).ok().filter(|id| *id != 0)?;
             let (outbound, lines) = std::sync::mpsc::channel();
             let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH) as u16;
             let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT) as u16;
-            let editor = manifold_native_gui::x11::X11Editor::open(parent, width, height, outbound)
-                .map_err(|error| eprintln!("Manifold native editor: {error}"))
-                .ok()?;
+            let editor =
+                match manifold_native_gui::x11::X11Editor::open(parent, width, height, outbound) {
+                    Ok(editor) => editor,
+                    Err(error) => {
+                        let _ = crate::diagnostics::report_fault(
+                            crate::diagnostics::HostFault {
+                                fault_kind: "editor.native_open_failed".into(),
+                                category: "crash".into(),
+                                severity: "blocker".into(),
+                                surface: ctx.surface.to_owned(),
+                                device_name: ctx.device_name.clone(),
+                                summary: format!("Manifold native editor failed to open: {error}"),
+                                details: error.to_string(),
+                                ..Default::default()
+                            },
+                            ctx.assets_hint.as_deref(),
+                            ctx.module_path.as_deref(),
+                        );
+                        return None;
+                    }
+                };
+            if let Some(banner) = banner {
+                let _ = editor.send(&banner.to_protocol_line());
+            }
             let stream = LineStream {
                 lines,
                 pending: Default::default(),
             };
             Some(Self::with_reader(
-                LinuxEditor::Native(editor),
+                std::sync::Arc::new(Mutex::new(LinuxEditor::Native(editor))),
                 Box::new(stream),
+                None,
+                std::sync::Arc::new(AtomicBool::new(true)),
                 read,
             ))
         }
         #[cfg(not(feature = "native-gui"))]
         {
-            let _ = (parent, size, read);
+            let _ = (parent, size, banner, ctx, read);
             None
         }
     }
 
     fn with_reader(
-        backend: LinuxEditor,
+        backend: std::sync::Arc<Mutex<LinuxEditor>>,
         output: EditorOutput,
+        watchdog: Option<std::thread::JoinHandle<()>>,
+        running: std::sync::Arc<AtomicBool>,
         read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
     ) -> Self {
-        let running = std::sync::Arc::new(AtomicBool::new(true));
         let flag = std::sync::Arc::clone(&running);
         let reader = std::thread::spawn(move || read(output, flag));
         Self {
             backend,
             reader: Some(reader),
+            watchdog,
             running,
         }
     }
 
-    /// Spawn the companion reparented into X11 window `parent`. `read` runs on
-    /// a new thread with the child's stdout and a flag that turns false when
-    /// the session stops (so blocking pushes can give up).
+    /// Spawn the companion reparented into X11 window `parent`.
     pub fn spawn(
         bundle: &EditorBundle,
         parent: usize,
@@ -1903,11 +2268,30 @@ impl EditorSession {
         creator: bool,
         read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
     ) -> Option<Self> {
+        Self::spawn_with_context(
+            bundle,
+            parent,
+            size,
+            creator,
+            EditorOpenContext::default(),
+            read,
+        )
+    }
+
+    fn spawn_with_context(
+        bundle: &EditorBundle,
+        parent: usize,
+        size: (u32, u32),
+        creator: bool,
+        ctx: EditorOpenContext,
+        read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
+    ) -> Option<Self> {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
+
         let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
         let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
-        let mut child = Command::new(&bundle.program)
+        let mut child = match Command::new(&bundle.program)
             .process_group(0)
             .arg(parent.to_string())
             .arg(&bundle.assets)
@@ -1919,54 +2303,169 @@ impl EditorSession {
             .env("GDK_BACKEND", "x11")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
-            .ok()?;
+        {
+            Ok(child) => child,
+            Err(err) => {
+                let errno = err.raw_os_error();
+                let _outcome = crate::diagnostics::report_fault(
+                    crate::diagnostics::HostFault {
+                        fault_kind: "editor.spawn_failed".into(),
+                        category: "crash".into(),
+                        severity: "blocker".into(),
+                        surface: ctx.surface.to_owned(),
+                        device_name: ctx.device_name.clone(),
+                        summary: format!("Failed to spawn manifold-editor: {err}"),
+                        details: format!(
+                            "program={} assets={} errno={errno:?} error={err}",
+                            bundle.program.display(),
+                            bundle.assets.display()
+                        ),
+                        exit_code: errno,
+                        probed_paths: ctx.probed_paths.clone(),
+                        ..Default::default()
+                    },
+                    ctx.assets_hint.as_deref().or(Some(bundle.assets.as_path())),
+                    ctx.module_path.as_deref(),
+                );
+                return Self::native_with_banner(parent, size, Some(_outcome.banner), ctx, read);
+            }
+        };
+
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill();
             let _ = child.wait();
             return None;
         };
+
+        let stderr_ring =
+            std::sync::Arc::new(Mutex::new(crate::diagnostics::StderrRing::new(8 * 1024)));
+        let stderr_thread = child.stderr.take().map(|stderr_pipe| {
+            let ring = std::sync::Arc::clone(&stderr_ring);
+            std::thread::Builder::new()
+                .name("manifold-ed-err".into())
+                .spawn(move || {
+                    for line in std::io::BufReader::new(stderr_pipe)
+                        .lines()
+                        .map_while(Result::ok)
+                    {
+                        eprintln!("[manifold-editor] {line}");
+                        if let Ok(mut guard) = ring.lock() {
+                            guard.push_line(&line);
+                        }
+                    }
+                })
+                .ok()
+        });
+        let stderr_thread = stderr_thread.flatten();
+
+        let child_pid = child.id() as i32;
+        let running = std::sync::Arc::new(AtomicBool::new(true));
+        let saw_ready = std::sync::Arc::new(AtomicBool::new(false));
+        let timed_out = std::sync::Arc::new(AtomicBool::new(false));
+        let backend = std::sync::Arc::new(Mutex::new(LinuxEditor::Child(child)));
+
+        let wd_running = std::sync::Arc::clone(&running);
+        let wd_ready = std::sync::Arc::clone(&saw_ready);
+        let wd_timed_out = std::sync::Arc::clone(&timed_out);
+        let wd_backend = std::sync::Arc::clone(&backend);
+        let watchdog = std::thread::Builder::new()
+            .name("manifold-ed-wd".into())
+            .spawn(move || {
+                let steps = LINUX_STARTUP_TIMEOUT_MS / 100;
+                for _ in 0..steps {
+                    if !wd_running.load(Ordering::Acquire) || wd_ready.load(Ordering::Acquire) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                if wd_running.load(Ordering::Acquire) && !wd_ready.load(Ordering::Acquire) {
+                    let still_child = wd_backend
+                        .lock()
+                        .is_ok_and(|guard| matches!(&*guard, LinuxEditor::Child(_)));
+                    if still_child {
+                        wd_timed_out.store(true, Ordering::Release);
+                        unsafe {
+                            libc::kill(-child_pid, libc::SIGKILL);
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        let pipe = FallbackPipeReader {
+            phase: LinuxReadPhase::Child(stdout),
+            backend: std::sync::Arc::clone(&backend),
+            running: std::sync::Arc::clone(&running),
+            saw_ready,
+            timed_out,
+            stderr_ring,
+            stderr_thread,
+            #[cfg(feature = "native-gui")]
+            parent,
+            #[cfg(feature = "native-gui")]
+            size,
+            bundle: bundle.clone(),
+            ctx,
+            ready_tail: Vec::new(),
+        };
+
         Some(Self::with_reader(
-            LinuxEditor::Child(child),
-            Box::new(stdout),
+            backend,
+            Box::new(pipe),
+            watchdog,
+            running,
             read,
         ))
     }
 
     pub fn send(&mut self, value: &str) -> bool {
         use std::io::Write;
-        match &mut self.backend {
+        let Ok(mut guard) = self.backend.lock() else {
+            return false;
+        };
+        match &mut *guard {
             #[cfg(feature = "native-gui")]
             LinuxEditor::Native(editor) => editor.send(value),
             LinuxEditor::Child(child) => child
                 .stdin
                 .as_mut()
                 .is_some_and(|stdin| writeln!(stdin, "{value}").is_ok() && stdin.flush().is_ok()),
+            LinuxEditor::Closed => false,
         }
     }
 
     pub fn stop(mut self) {
         self.running.store(false, Ordering::Release);
         let _ = self.send(QUIT_COMMAND);
-        match self.backend {
-            // Joining the UI thread drops its line sender, so the reader
-            // reaches end-of-stream before we join it.
-            #[cfg(feature = "native-gui")]
-            LinuxEditor::Native(editor) => editor.stop(),
-            LinuxEditor::Child(mut child) => {
-                // WebKit subprocesses can inherit stdout. Retire the owned
-                // process group so the reader reaches EOF before the UI
-                // thread joins it.
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+        let taken = self
+            .backend
+            .lock()
+            .ok()
+            .map(|mut guard| std::mem::replace(&mut *guard, LinuxEditor::Closed));
+        if let Some(backend) = taken {
+            match backend {
+                #[cfg(feature = "native-gui")]
+                LinuxEditor::Native(editor) => editor.stop(),
+                LinuxEditor::Child(mut child) => {
+                    // WebKit subprocesses can inherit stdout. Retire the owned
+                    // process group so the reader reaches EOF before the UI
+                    // thread joins it.
+                    unsafe {
+                        libc::kill(-(child.id() as i32), libc::SIGKILL);
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
                 }
-                let _ = child.kill();
-                let _ = child.wait();
+                LinuxEditor::Closed => {}
             }
         }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
+        }
+        if let Some(watchdog) = self.watchdog.take() {
+            let _ = watchdog.join();
         }
     }
 }
@@ -2002,53 +2501,220 @@ impl EditorSession {
         creator: bool,
         on_tick: impl Fn() + 'static,
     ) -> Option<Self> {
+        unsafe {
+            Self::open_embedded_with_context(
+                backend,
+                bundle,
+                parent,
+                size,
+                creator,
+                EditorOpenContext::default(),
+                on_tick,
+            )
+        }
+    }
+
+    /// Open `backend` with host diagnostics context and automatic fallback to
+    /// `manifold-native-gui` when embedded WebView open fails.
+    ///
+    /// # Safety
+    /// `parent` is a live NSView/HWND on this thread, valid until `stop`.
+    pub unsafe fn open_embedded_with_context(
+        backend: EditorBackend,
+        bundle: Option<&EditorBundle>,
+        parent: usize,
+        size: (u32, u32),
+        creator: bool,
+        ctx: EditorOpenContext,
+        on_tick: impl Fn() + 'static,
+    ) -> Option<Self> {
+        let tick = std::rc::Rc::new(on_tick);
         match backend {
-            #[cfg(all(target_os = "macos", feature = "native-gui"))]
-            EditorBackend::Native => {
-                let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
-                let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
-                match unsafe {
-                    manifold_native_gui::macos::MacosEditor::open(parent, width, height, on_tick)
-                } {
-                    Ok(editor) => Some(Self {
-                        backend: EmbeddedBackend::Native(editor),
-                    }),
-                    Err(error) => {
-                        eprintln!("Manifold native editor: {error}");
-                        None
-                    }
-                }
-            }
-            #[cfg(all(target_os = "windows", feature = "native-gui"))]
-            EditorBackend::Native => {
-                let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
-                let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
-                match unsafe {
-                    manifold_native_gui::win32::Win32Editor::open(parent, width, height, on_tick)
-                } {
-                    Ok(editor) => Some(Self {
-                        backend: EmbeddedBackend::Native(editor),
-                    }),
-                    Err(error) => {
-                        eprintln!("Manifold native editor: {error}");
-                        None
-                    }
-                }
-            }
-            #[cfg(not(all(
-                any(target_os = "macos", target_os = "windows"),
-                feature = "native-gui"
-            )))]
-            EditorBackend::Native => {
-                let _ = (bundle, parent, size, creator, on_tick);
-                None
-            }
+            EditorBackend::Native => unsafe {
+                Self::open_native_embedded(parent, size, None, &ctx, tick)
+            },
             EditorBackend::WebView => {
                 let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
                 let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
-                let assets = bundle.map(|b| b.assets.clone()).unwrap_or_default();
-                unsafe { Self::embed(parent, assets, width, height, creator, on_tick) }
+                let Some(bundle) = bundle else {
+                    let _outcome = crate::diagnostics::report_fault(
+                        crate::diagnostics::HostFault {
+                            fault_kind: "editor.bundle_missing".into(),
+                            category: "install".into(),
+                            severity: "blocker".into(),
+                            surface: ctx.surface.to_owned(),
+                            device_name: ctx.device_name.clone(),
+                            summary: "WebView UI assets not found next to plug-in".into(),
+                            details: "native_editor_bundle returned None".into(),
+                            probed_paths: ctx.probed_paths.clone(),
+                            ..Default::default()
+                        },
+                        ctx.assets_hint.as_deref(),
+                        ctx.module_path.as_deref(),
+                    );
+                    return unsafe {
+                        Self::open_native_embedded(parent, size, Some(_outcome.banner), &ctx, tick)
+                    };
+                };
+                #[cfg(feature = "webview-editor")]
+                {
+                    let web_tick = std::rc::Rc::clone(&tick);
+                    match unsafe {
+                        manifold_editor::NativeView::new(
+                            parent,
+                            bundle.assets.clone(),
+                            width,
+                            height,
+                            creator,
+                            move || web_tick(),
+                        )
+                    } {
+                        Ok(view) => Some(Self {
+                            backend: EmbeddedBackend::WebView(view),
+                        }),
+                        Err(error) => {
+                            let _outcome = crate::diagnostics::report_fault(
+                                crate::diagnostics::HostFault {
+                                    fault_kind: "editor.embedded_open_failed".into(),
+                                    category: "crash".into(),
+                                    severity: "blocker".into(),
+                                    surface: ctx.surface.to_owned(),
+                                    device_name: ctx.device_name.clone(),
+                                    summary: format!("Embedded WebView failed to open: {error}"),
+                                    details: format!(
+                                        "assets={} error={error}",
+                                        bundle.assets.display()
+                                    ),
+                                    probed_paths: ctx.probed_paths.clone(),
+                                    ..Default::default()
+                                },
+                                ctx.assets_hint.as_deref().or(Some(bundle.assets.as_path())),
+                                ctx.module_path.as_deref(),
+                            );
+                            unsafe {
+                                Self::open_native_embedded(
+                                    parent,
+                                    size,
+                                    Some(_outcome.banner),
+                                    &ctx,
+                                    tick,
+                                )
+                            }
+                        }
+                    }
+                }
+                #[cfg(not(feature = "webview-editor"))]
+                {
+                    let _ = (width, height, creator, bundle);
+                    let _outcome = crate::diagnostics::report_fault(
+                        crate::diagnostics::HostFault {
+                            fault_kind: "editor.embedded_open_failed".into(),
+                            category: "install".into(),
+                            severity: "blocker".into(),
+                            surface: ctx.surface.to_owned(),
+                            device_name: ctx.device_name.clone(),
+                            summary: "WebView editor support is not compiled into this build"
+                                .into(),
+                            details: "feature `webview-editor` disabled".into(),
+                            ..Default::default()
+                        },
+                        ctx.assets_hint.as_deref(),
+                        ctx.module_path.as_deref(),
+                    );
+                    unsafe {
+                        Self::open_native_embedded(parent, size, Some(_outcome.banner), &ctx, tick)
+                    }
+                }
             }
+        }
+    }
+
+    unsafe fn open_native_embedded(
+        parent: usize,
+        size: (u32, u32),
+        banner: Option<crate::diagnostics::DiagnosticBanner>,
+        ctx: &EditorOpenContext,
+        on_tick: std::rc::Rc<dyn Fn()>,
+    ) -> Option<Self> {
+        #[cfg(all(target_os = "macos", feature = "native-gui"))]
+        {
+            let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
+            let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
+            match unsafe {
+                manifold_native_gui::macos::MacosEditor::open(parent, width, height, move || {
+                    on_tick()
+                })
+            } {
+                Ok(mut editor) => {
+                    if let Some(banner) = banner {
+                        let _ = editor.send(&banner.to_protocol_line());
+                    }
+                    Some(Self {
+                        backend: EmbeddedBackend::Native(editor),
+                    })
+                }
+                Err(error) => {
+                    let _ = crate::diagnostics::report_fault(
+                        crate::diagnostics::HostFault {
+                            fault_kind: "editor.native_open_failed".into(),
+                            category: "crash".into(),
+                            severity: "blocker".into(),
+                            surface: ctx.surface.to_owned(),
+                            device_name: ctx.device_name.clone(),
+                            summary: format!("Native macOS editor failed to open: {error}"),
+                            details: error.to_string(),
+                            ..Default::default()
+                        },
+                        ctx.assets_hint.as_deref(),
+                        ctx.module_path.as_deref(),
+                    );
+                    None
+                }
+            }
+        }
+        #[cfg(all(target_os = "windows", feature = "native-gui"))]
+        {
+            let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
+            let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
+            match unsafe {
+                manifold_native_gui::win32::Win32Editor::open(parent, width, height, move || {
+                    on_tick()
+                })
+            } {
+                Ok(mut editor) => {
+                    if let Some(banner) = banner {
+                        let _ = editor.send(&banner.to_protocol_line());
+                    }
+                    Some(Self {
+                        backend: EmbeddedBackend::Native(editor),
+                    })
+                }
+                Err(error) => {
+                    let _ = crate::diagnostics::report_fault(
+                        crate::diagnostics::HostFault {
+                            fault_kind: "editor.native_open_failed".into(),
+                            category: "crash".into(),
+                            severity: "blocker".into(),
+                            surface: ctx.surface.to_owned(),
+                            device_name: ctx.device_name.clone(),
+                            summary: format!("Native Windows editor failed to open: {error}"),
+                            details: error.to_string(),
+                            ..Default::default()
+                        },
+                        ctx.assets_hint.as_deref(),
+                        ctx.module_path.as_deref(),
+                    );
+                    None
+                }
+            }
+        }
+        #[cfg(not(all(
+            any(target_os = "macos", target_os = "windows"),
+            feature = "native-gui"
+        )))]
+        {
+            let _ = (parent, size, banner, ctx, on_tick);
+            None
         }
     }
 
@@ -3390,5 +4056,154 @@ mod tests {
         assert_eq!(s2, json!({ "zoom": 1.5 }));
         let s3 = apply_editor_state_update(&mut store, json!({ "tab": "mod" }), false).unwrap();
         assert_eq!(s3, json!({ "tab": "mod" }));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_child_missing_lib_exit_captures_stderr_and_posts_fault_report() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "timed out waiting for fault report POST"
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("accept failed: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&raw[..pos]);
+                            let content_len = head
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if raw.len() >= pos + 4 + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            String::from_utf8_lossy(&raw).into_owned()
+        });
+
+        let root =
+            std::env::temp_dir().join(format!("manifold-diag-child-test-{}", std::process::id()));
+        let assets = root.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("index.html"), "<!doctype html>").unwrap();
+        std::fs::write(
+            assets.join("manifold-diagnostics.json"),
+            json!({
+                "schemaVersion": 1,
+                "enabled": true,
+                "endpoint": format!("http://{addr}/api/v1/reports"),
+                "bearerToken": "mfb_child_test",
+                "grantId": "grt_child",
+                "surface": "vst3",
+                "os": "linux",
+                "plugin": {
+                    "slug": "chimera",
+                    "name": "Chimera",
+                    "version": "0.2.0",
+                    "rev": "deadbeef",
+                    "shellVersion": "0.2.70"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let fake_editor = root.join("manifold-editor");
+        std::fs::write(
+            &fake_editor,
+            "#!/bin/sh\necho 'manifold-editor: error while loading shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file: No such file or directory' >&2\nexit 127\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake_editor).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_editor, perms).unwrap();
+
+        let bundle = EditorBundle {
+            program: fake_editor,
+            assets: assets.clone(),
+        };
+        let ctx = EditorOpenContext {
+            surface: "vst3",
+            device_name: "Chimera".into(),
+            assets_hint: Some(assets),
+            module_path: None,
+            probed_paths: vec![root.display().to_string()],
+        };
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let session = EditorSession::open_with_context(
+            EditorBackend::WebView,
+            Some(&bundle),
+            0, // parent=0 keeps X11 headless in unit tests
+            (640, 480),
+            false,
+            ctx,
+            move |output, _running| {
+                read_requests(std::io::BufReader::new(output), |_| true);
+                let _ = done_tx.send(());
+            },
+        )
+        .expect("spawn fake editor");
+
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("reader should observe EOF after exit 127");
+        session.stop();
+
+        let raw_http = server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(raw_http.contains("Authorization: Bearer mfb_child_test"));
+        let (_, body) = raw_http.split_once("\r\n\r\n").unwrap();
+        let report: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(report["diagnostics"]["faultKind"], "editor.child_exited");
+        assert_eq!(report["diagnostics"]["exitCode"], 127);
+        assert!(
+            report["diagnostics"]["stderr"]
+                .as_str()
+                .unwrap()
+                .contains("libwebkit2gtk-4.1.so.0")
+        );
+        assert!(
+            report["summary"]
+                .as_str()
+                .unwrap()
+                .contains("libwebkit2gtk-4.1.so.0")
+        );
     }
 }

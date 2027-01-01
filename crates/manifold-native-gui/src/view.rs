@@ -35,10 +35,22 @@ pub struct Frame {
     pub accesskit_update: Option<egui::accesskit::TreeUpdate>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DiagnosticBannerState {
+    title: String,
+    summary: String,
+    remediation: String,
+    details: String,
+    reported: bool,
+    collapsed: bool,
+    show_details: bool,
+}
+
 pub struct PluginView {
     context: egui::Context,
     view: ProjectView,
     face: Option<PluginFace>,
+    diagnostic_banner: Option<DiagnosticBannerState>,
     raster: Raster,
     events: Vec<Event>,
     outbound: Vec<String>,
@@ -59,6 +71,7 @@ impl PluginView {
             context,
             view: ProjectView::default(),
             face: None,
+            diagnostic_banner: None,
             raster: Raster::new(width, height),
             events: Vec::new(),
             outbound: vec![json!({"version": 1, "kind": "editor-ready"}).to_string()],
@@ -118,9 +131,12 @@ impl PluginView {
                     if !theme_val.is_null() {
                         self.view.set_theme(Theme::from_json(theme_val));
                     }
-                    match PluginFace::from_device(&document["device"]) {
-                        Ok(face) => self.face = Some(face),
-                        Err(_) => return Inbound::Ignored,
+                    match PluginFace::from_device(&document["device"])
+                        .ok()
+                        .or_else(|| PluginFace::from_document_controls(document))
+                    {
+                        Some(face) => self.face = Some(face),
+                        None => return Inbound::Ignored,
                     }
                 }
                 let Some(face) = self.face.as_mut() else {
@@ -130,6 +146,31 @@ impl PluginView {
                 if self.view.receive(&snapshot).is_err() {
                     return Inbound::Ignored;
                 }
+                self.dirty = true;
+                Inbound::Redraw
+            }
+            Some("diagnostic-banner") => {
+                let title = message["title"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("WebView UI unavailable — running in fallback mode")
+                    .to_owned();
+                let summary = message["summary"].as_str().unwrap_or_default().to_owned();
+                let remediation = message["remediation"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let details = message["details"].as_str().unwrap_or_default().to_owned();
+                let reported = message["reported"].as_bool().unwrap_or(false);
+                self.diagnostic_banner = Some(DiagnosticBannerState {
+                    title,
+                    summary,
+                    remediation,
+                    details,
+                    reported,
+                    collapsed: false,
+                    show_details: false,
+                });
                 self.dirty = true;
                 Inbound::Redraw
             }
@@ -307,6 +348,7 @@ impl PluginView {
         };
         let view = &mut self.view;
         let face = &mut self.face;
+        let diagnostic_banner = &mut self.diagnostic_banner;
         let mut chosen_preset: Option<usize> = None;
         let mut chosen_theme: Option<ThemeId> = None;
         let mut chosen_ab: Option<bool> = None;
@@ -327,6 +369,118 @@ impl PluginView {
                 egui::Theme::Dark
             });
             view.theme.apply_visuals(ui.ctx());
+            if let Some(banner) = diagnostic_banner.as_mut() {
+                let bg = if view.theme.light {
+                    egui::Color32::from_rgb(255, 241, 224)
+                } else {
+                    egui::Color32::from_rgb(64, 34, 14)
+                };
+                let border = egui::Color32::from_rgb(235, 146, 36);
+                let title_color = if view.theme.light {
+                    egui::Color32::from_rgb(138, 52, 0)
+                } else {
+                    egui::Color32::from_rgb(255, 206, 118)
+                };
+                let body_color = if view.theme.light {
+                    egui::Color32::from_rgb(48, 28, 12)
+                } else {
+                    egui::Color32::from_rgb(245, 232, 214)
+                };
+                let badge_color = if view.theme.light {
+                    egui::Color32::from_rgb(18, 116, 62)
+                } else {
+                    egui::Color32::from_rgb(122, 230, 166)
+                };
+                let banner_frame = egui::Frame::new()
+                    .fill(bg)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .stroke(egui::Stroke::new(1.5, border));
+                egui::Panel::top("manifold_diagnostic_banner")
+                    .frame(banner_frame)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("⚠ {}", banner.title))
+                                    .strong()
+                                    .color(title_color),
+                            );
+                            if banner.reported {
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new("Crash report automatically sent")
+                                        .small()
+                                        .strong()
+                                        .color(badge_color),
+                                );
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let toggle_label = if banner.collapsed {
+                                        "Show warning"
+                                    } else {
+                                        "Hide details"
+                                    };
+                                    if ui.small_button(toggle_label).clicked() {
+                                        banner.collapsed = !banner.collapsed;
+                                    }
+                                },
+                            );
+                        });
+                        if !banner.collapsed {
+                            if !banner.summary.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(&banner.summary)
+                                        .strong()
+                                        .color(body_color),
+                                );
+                            }
+                            if !banner.remediation.is_empty() {
+                                ui.add_space(4.0);
+                                egui::Frame::new()
+                                    .fill(if view.theme.light {
+                                        egui::Color32::from_rgb(248, 232, 210)
+                                    } else {
+                                        egui::Color32::from_rgb(36, 20, 10)
+                                    })
+                                    .inner_margin(egui::Margin::symmetric(8, 6))
+                                    .corner_radius(4.0)
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(&banner.remediation)
+                                                .monospace()
+                                                .small()
+                                                .color(body_color),
+                                        );
+                                    });
+                            }
+                            if !banner.details.is_empty() {
+                                ui.add_space(4.0);
+                                let details_label = if banner.show_details {
+                                    "Hide technical log"
+                                } else {
+                                    "Show technical log"
+                                };
+                                if ui.small_button(details_label).clicked() {
+                                    banner.show_details = !banner.show_details;
+                                }
+                                if banner.show_details {
+                                    egui::ScrollArea::vertical()
+                                        .max_height(96.0)
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                egui::RichText::new(&banner.details)
+                                                    .monospace()
+                                                    .small()
+                                                    .color(body_color),
+                                            );
+                                        });
+                                }
+                            }
+                        }
+                    });
+            }
             if let Some(face) = face.as_ref() {
                 let bar_frame = egui::Frame::new()
                     .fill(view.theme.panel)
@@ -595,5 +749,65 @@ impl PluginView {
     /// native GUI hosts can position optional OS child WebViews cleanly.
     pub fn web_slots(&self) -> &[manifold_ui::WebSlotRect] {
         self.view.web_slots()
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_banner_and_controls_fallback_render_for_webview_only_plugin() {
+        let mut view = PluginView::new(720, 480);
+        let banner_line = json!({
+            "version": 1,
+            "kind": "diagnostic-banner",
+            "title": "WebView UI unavailable — running in fallback mode",
+            "summary": "WebView UI failed to launch: missing libwebkit2gtk-4.1.so.0",
+            "remediation": "programs.nix-ld.libraries = with pkgs; [ webkitgtk_4_1 gtk3 libsoup_3 glib ];",
+            "details": "exitCode=127",
+            "reported": true
+        })
+        .to_string();
+        assert_eq!(view.receive_line(&banner_line), Inbound::Redraw);
+
+        // WebView-only or Studio Graph state with no declarative device.endpoints:
+        let state_line = json!({
+            "kind": "state",
+            "document": {
+                "title": "Chimera",
+                "device": {},
+                "controls": [
+                    {
+                        "id": 1,
+                        "nodeId": 10,
+                        "parameterId": 0,
+                        "name": "Cutoff",
+                        "min": 20.0,
+                        "max": 20000.0,
+                        "normalized": 0.5,
+                        "unit": "Hz",
+                        "discrete": false
+                    },
+                    {
+                        "id": 2,
+                        "nodeId": 10,
+                        "parameterId": 1,
+                        "name": "Mix",
+                        "min": 0.0,
+                        "max": 1.0,
+                        "normalized": 0.75,
+                        "unit": "",
+                        "discrete": false
+                    }
+                ]
+            }
+        })
+        .to_string();
+        assert_eq!(view.receive_line(&state_line), Inbound::Redraw);
+        assert_eq!(view.name(), Some("Chimera"));
+        let frame = view.frame(0.0);
+        assert!(frame.painted);
+        assert!(view.rgba().any(|px| px[3] > 0));
     }
 }

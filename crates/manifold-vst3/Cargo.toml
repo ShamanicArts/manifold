@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 # Official packs + optional PsychoScript JS runtime; see manifold-native.
 # `manifold export` builds pure-DSP devices with `--no-default-features` plus
 # only the packs (and optional `scripting`) the device uses.
-default = ["all-packs", "scripting", "native-gui", "webview-editor", "export-symbols"]
+default = ["all-packs", "scripting", "native-gui", "webview-editor", "host-diagnostics", "export-symbols"]
 # Export the VST3 C-ABI entry symbols directly from this crate. Disable when
 # linking `manifold-vst3` as an `rlib` into a downstream `cdylib` that calls
 # `manifold_vst3::export_vst3_plugin!()`.
@@ -36,6 +36,7 @@ pack-ydsp = ["manifold-native/pack-ydsp"]
 scripting = ["manifold-plugin-host/scripting", "manifold-project-js/scripting"]
 native-gui = ["manifold-plugin-host/native-gui"]
 webview-editor = ["manifold-plugin-host/webview-editor"]
+host-diagnostics = ["manifold-plugin-host/host-diagnostics"]
 
 [dependencies]
 base64 = "0.23"

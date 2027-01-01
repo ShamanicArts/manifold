@@ -6,6 +6,7 @@
 //! ABI glue.
 
 pub mod capture;
+pub mod diagnostics;
 pub mod editor;
 pub mod lifecycle;
 pub mod live_edits;
@@ -2364,7 +2365,7 @@ impl<E> GraphHost<E> {
         extra: E,
         validate: impl FnOnce(&NativeProject) -> bool,
     ) -> Option<Box<GraphRuntime<E>>> {
-        let runtime = prepare_runtime_with_registry(
+        let Some(runtime) = prepare_runtime_with_registry(
             bytes,
             rate,
             max_frames,
@@ -2372,7 +2373,27 @@ impl<E> GraphHost<E> {
             extra,
             validate,
             &self.registry,
-        )?;
+        ) else {
+            let reason = match NativeProject::parse_with_registry(bytes, &self.registry) {
+                Ok(_) => "Project failed host layout validation or DSP preparation".to_owned(),
+                Err(err) => format!("Project parse failed: {err:?}"),
+            };
+            let _ = diagnostics::report_fault(
+                diagnostics::HostFault {
+                    fault_kind: "host.project_load_failed".into(),
+                    category: "runtime".into(),
+                    severity: "error".into(),
+                    surface: "host".into(),
+                    device_name: self.product.name.to_owned(),
+                    summary: format!("Failed to prepare graph for {}", self.product.name),
+                    details: reason,
+                    ..Default::default()
+                },
+                None,
+                None,
+            );
+            return None;
+        };
         let catalog = network::ParamCatalog::build(
             bytes,
             &runtime.slot_descriptors,
