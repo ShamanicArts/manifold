@@ -1,0 +1,29 @@
+[package]
+name = "manifold-installer-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "MIT-clean core packaging factory, Studio Sync installer engine, preflight scanner, and lock-free audio deck port for Manifold."
+repository = "https://github.com/ShamanicArts/manifold"
+readme = "../../README.md"
+keywords = ["audio", "plugin", "installer", "packaging", "manifold"]
+categories = ["multimedia::audio", "development-tools::build-utils"]
+
+[features]
+default = []
+audio-deck = ["dep:cpal", "dep:lewton"]
+
+[dependencies]
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+cpal = { version = "0.18", optional = true }
+lewton = { version = "0.10", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Networking_WinHttp",
+] }
