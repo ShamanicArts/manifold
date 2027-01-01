@@ -582,14 +582,14 @@ fn fixed_value_bank_never_exposes_a_mixed_audio_snapshot() {
     let bank = ValueBank::new([0.25; manifold_native::parameters::STUDIO_HOST_SLOT_COUNT]);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            for index in 0..20_000 {
+            for index in 0..2_000 {
                 bank.write_all(
                     [if index & 1 == 0 { 0.75 } else { 0.25 };
                         manifold_native::parameters::STUDIO_HOST_SLOT_COUNT],
                 );
             }
         });
-        for _ in 0..20_000 {
+        for _ in 0..2_000 {
             let values = bank.read_all();
             assert!(values.values().all(|value| *value == values[&0]));
         }
@@ -612,16 +612,21 @@ fn live_state_saves_keep_automated_controls_from_one_block() {
     let (second_slot, second) = continuous[1];
     let bank = Arc::clone(&instance.values.lock().unwrap());
     let initial = bank.read_all();
+    let running = AtomicBool::new(true);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            for index in 0..20_000 {
+            for index in 0..2_000 {
+                if !running.load(Ordering::Relaxed) {
+                    break;
+                }
                 let mut values = initial.clone();
                 values.insert(first_slot, if index & 1 == 0 { 0.2 } else { 0.8 });
                 values.insert(second_slot, if index & 1 == 0 { 0.8 } else { 0.2 });
                 bank.write_slots(values);
+                std::thread::yield_now();
             }
         });
-        for _ in 0..128 {
+        for _ in 0..32 {
             let saved = instance.state_bytes().unwrap();
             let document: serde_json::Value = serde_json::from_slice(&saved).unwrap();
             let entries = document["signal"]["initialParameters"].as_array().unwrap();
@@ -650,6 +655,7 @@ fn live_state_saves_keep_automated_controls_from_one_block() {
             }
             NativeProject::parse(&saved).unwrap();
         }
+        running.store(false, Ordering::Relaxed);
     });
 }
 

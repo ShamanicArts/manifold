@@ -365,7 +365,9 @@ mod tests {
         for sample_rate in [44_100.0f32, 48_000.0, 96_000.0] {
             for hz in [41.2f32, 55.0, 82.4, 146.8, 440.0, 987.8] {
                 let mut node = PitchDetector::new(sample_rate, [40.0, 1000.0, 0.18, 2.0]);
-                let saw: Vec<f32> = (0..sample_rate as usize / 2)
+                // 120 ms (>2.5x the 48 ms YIN analysis window and 60x the 2 ms glide).
+                let frames = (sample_rate * 0.12) as usize;
+                let saw: Vec<f32> = (0..frames)
                     .map(|i| {
                         let phase = std::f32::consts::TAU * hz * i as f32 / sample_rate;
                         (1..=6)
@@ -426,8 +428,8 @@ mod tests {
         for sample_rate in [44_100.0f32, 48_000.0, 96_000.0, 192_000.0] {
             for target_hz in [40.0f32, 55.0, 82.4, 440.0] {
                 let mut pd = PitchDetector::new(sample_rate, [40.0, 1000.0, 0.18, 0.0]);
-                // 250 ms steady sinusoid at amplitude 0.5
-                let frames = (sample_rate * 0.25) as usize;
+                // 120 ms steady sinusoid at amplitude 0.5 (>2.5x the 48 ms YIN window).
+                let frames = (sample_rate * 0.12) as usize;
                 let sig: Vec<f32> = (0..frames)
                     .map(|i| {
                         (std::f32::consts::TAU * target_hz * i as f32 / sample_rate).sin() * 0.5
