@@ -109,13 +109,19 @@ export interface DualHostPlayer {
   revertModPreview(): Promise<unknown>;
   removeModRoute(id: string): Promise<unknown>;
   clearModRoutes(): Promise<unknown>;
-  setMorphBank(spec: Parameters<BrowserDeviceHost['setMorphBank']>[0]): Promise<unknown>;
-  moveMorphSite(idOrIndex: string | number, x: number, y: number): Promise<unknown>;
+  setMorphBank(
+    spec: Parameters<BrowserDeviceHost['setMorphBank']>[0],
+    options?: Parameters<BrowserDeviceHost['setMorphBank']>[1],
+  ): Promise<unknown>;
+  moveMorphSite(idOrIndex: string | number, x: number, y: number, slot?: number): Promise<unknown>;
   setMorphLocks(options: Parameters<BrowserDeviceHost['setMorphLocks']>[0]): Promise<unknown>;
-  setMorphQualityTier(tier: 'studio' | 'live' | 'eco' | number): Promise<unknown>;
-  setMorphSmoothing(ms: number, prewarm?: boolean): Promise<unknown>;
-  clearMorphBank(): Promise<unknown>;
-  readMorphWeights(): ReturnType<BrowserDeviceHost['readMorphWeights']> | null;
+  setMorphQualityTier(
+    tier: 'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | null,
+    slot?: number,
+  ): Promise<unknown>;
+  setMorphSmoothing(ms: number, prewarm?: boolean, slot?: number): Promise<unknown>;
+  clearMorphBank(slot?: number): Promise<unknown>;
+  readMorphWeights(slot?: number): ReturnType<BrowserDeviceHost['readMorphWeights']> | null;
   getMorphEditorMeta(): ReturnType<BrowserDeviceHost['getMorphEditorMeta']> | null;
   setQualityMode(mode: Parameters<BrowserDeviceHost['setQualityMode']>[0]): Promise<unknown>;
   getQualityReport(): Readonly<Record<string, unknown>>;
@@ -137,6 +143,11 @@ export interface DualHostPlayer {
   readTap(processorOrKey: unknown, frames?: number): Promise<Float32Array | null>;
   sendCommand(processorOrKey: unknown, opcode: number, args?: readonly number[]): Promise<unknown>;
   uploadResource(processorOrKey: unknown, options: Record<string, unknown>): Promise<unknown>;
+  transferStereoPcmSlice(
+    srcNode: Parameters<BrowserDeviceHost['transferStereoPcmSlice']>[0],
+    dstNode: Parameters<BrowserDeviceHost['transferStereoPcmSlice']>[1],
+    options?: Parameters<BrowserDeviceHost['transferStereoPcmSlice']>[2],
+  ): Promise<unknown>;
   replaceDevice(next: Device): Promise<unknown>;
   dispose(): Promise<void>;
   close(): Promise<void>;

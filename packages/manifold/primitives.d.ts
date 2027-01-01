@@ -165,7 +165,7 @@ export const linearBlend: AuthorPrimitive<'linear-blend'>;
 export const linkClock: AuthorPrimitive<'link-clock'>;
 /** Manifold DSP primitive `loop-capture`. Inputs: audio(audio). Outputs: out(audio). Parameters: record, play, overdub, speed, reverse, loopMix, overdubLevel. */
 export const loopCapture: AuthorPrimitive<'loop-capture'>;
-/** Manifold DSP primitive `loop-layer`. Inputs: audio(audio), commit(control), play(control), stop(control), clear(control). Outputs: out(audio), position(control), bars(control), playing(control). Parameters: tempo, overdub, overdubLengthWins, volume, speed, reverse, mute, seek. */
+/** Manifold DSP primitive `loop-layer`. Inputs: audio(audio), commit(control), play(control), stop(control), clear(control). Outputs: out(audio), position(control), bars(control), playing(control). Parameters: tempo, overdub, overdubLengthWins, volume, speed, reverse, mute, seek, …. */
 export const loopLayer: AuthorPrimitive<'loop-layer'>;
 /** Manifold DSP primitive `loudness-meter`. Inputs: audio(audio). Outputs: audio(audio). Parameters: resetIntegrated, targetLufs. */
 export const loudnessMeter: AuthorPrimitive<'loudness-meter'>;

@@ -66,6 +66,7 @@ export const GRAPH_CMD: Readonly<{
   MORPH_SET_QUALITY_TIER: 14;
   MORPH_SET_SMOOTHING: 15;
   MORPH_CLEAR: 16;
+  TRANSFER_STEREO_PCM_SLICE: 20;
 }>;
 
 export const MORPH_MODE: Readonly<{

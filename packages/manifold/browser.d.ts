@@ -93,6 +93,7 @@ export interface StartedDevice
     | 'sendCommand'
     | 'uploadResource'
     | 'replaceSample'
+    | 'transferStereoPcmSlice'
     | 'exportResource'
     | 'snapshotLoop'
     | 'captureWindow'

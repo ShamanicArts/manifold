@@ -2884,4 +2884,163 @@ mod tests {
             tel2.weights[1]
         );
     }
+
+    #[test]
+    fn multi_slot_morph_banks_evaluate_independently_and_reject_overlapping_targets() {
+        use crate::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
+        use manifold_node::{graph_cmd, resource};
+
+        let graph = GraphDescription {
+            nodes: vec![
+                // Axis controls for slots 0, 1, 2
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::ControlValue { value: 0.25 },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::ControlValue { value: 0.5 },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::ControlValue { value: 0.80 },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::ControlValue { value: 0.5 },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::ControlValue { value: 0.50 },
+                },
+                NodeSpec {
+                    id: 6,
+                    kind: NodeKind::ControlValue { value: 0.5 },
+                },
+                // Three disjoint target gain nodes
+                NodeSpec {
+                    id: 10,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 11,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 12,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 20,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 10,
+                    output_port: 0,
+                    to: 11,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 11,
+                    output_port: 0,
+                    to: 12,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 12,
+                    output_port: 0,
+                    to: 20,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph.compile(48_000.0, 64).expect("compile");
+
+        let make_bank = |x_node: f32, y_node: f32, target_node: f32, v0: f32, v1: f32| {
+            let meta = [
+                2.0, // Voronoi
+                2.0, // 2 sites
+                1.0, // 1 param
+                0.0, // 0 mod routes
+                0.0, // smoothing_ms = 0
+                0.0, // prewarm = off
+                x_node, 0.0, 0.0, 1.0, y_node, 0.0, 0.0, 1.0,
+            ];
+            let data = [
+                0.0,
+                0.5, // site 0
+                1.0,
+                0.5, // site 1
+                target_node,
+                0.0,
+                0.0,
+                0.0,
+                2.0,
+                v0,
+                v0,
+                v1,
+            ];
+            (meta, data)
+        };
+
+        let (m0, d0) = make_bank(1.0, 2.0, 10.0, 0.0, 1.0);
+        let (m1, d1) = make_bank(3.0, 4.0, 11.0, 0.0, 2.0);
+        let (m2, d2) = make_bank(5.0, 6.0, 12.0, 0.2, 1.2);
+        assert!(plan.load_node_resource(0, 0, resource::MORPH_BANK, &m0, &d0));
+        assert!(plan.load_node_resource(0, 1, resource::MORPH_BANK, &m1, &d1));
+        assert!(plan.load_node_resource(0, 2, resource::MORPH_BANK, &m2, &d2));
+
+        // Overlap preflight: attempting to target node 10 in slot 3 must be rejected
+        // while leaving slot 0 intact.
+        let (m_overlap, d_overlap) = make_bank(5.0, 6.0, 10.0, 0.5, 0.9);
+        assert!(!plan.load_node_resource(0, 3, resource::MORPH_BANK, &m_overlap, &d_overlap));
+        assert!(plan.morph_bank_at(3).is_none());
+
+        let in_l = [0.0f32; 64];
+        let in_r = [0.0f32; 64];
+        let mut out_l = [0.0f32; 64];
+        let mut out_r = [0.0f32; 64];
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+
+        assert!((plan.parameter_target(10, 0).unwrap() - 0.25).abs() < 1e-3);
+        assert!((plan.parameter_target(11, 0).unwrap() - 1.60).abs() < 1e-3);
+        assert!((plan.parameter_target(12, 0).unwrap() - 0.70).abs() < 1e-3);
+
+        // Per-slot telemetry export reflects each slot's cursor independently.
+        let mut tel_meta = [0.0f32; MORPH_TELEMETRY_META_LEN];
+        let mut tel_data = [0.0f32; MORPH_TELEMETRY_DATA_LEN];
+        assert_eq!(
+            plan.export_node_resource(
+                0,
+                1,
+                resource::MORPH_TELEMETRY,
+                0,
+                &mut tel_meta,
+                &mut tel_data
+            ),
+            Some((MORPH_TELEMETRY_META_LEN, MORPH_TELEMETRY_DATA_LEN))
+        );
+        assert_eq!(tel_meta[0], 1.0); // active
+        assert!((tel_meta[5] - 0.80).abs() < 1e-3);
+        assert!((tel_data[1] - 0.80).abs() < 1e-3);
+
+        // Trailing-slot MORPH_MOVE_SITE moves site 1 of slot 1 only.
+        assert!(plan.apply_node_command(0, graph_cmd::MORPH_MOVE_SITE, &[1.0, 0.80, 0.5, 1.0]));
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        assert!((plan.parameter_target(11, 0).unwrap() - 2.0).abs() < 1e-3);
+        assert!((plan.parameter_target(10, 0).unwrap() - 0.25).abs() < 1e-3);
+
+        // Clearing slot 1 clears only slot 1; slots 0 and 2 remain active.
+        assert!(plan.apply_node_command(0, graph_cmd::MORPH_CLEAR, &[1.0]));
+        assert!(plan.morph_bank_at(0).is_some());
+        assert!(plan.morph_bank_at(1).is_none());
+        assert!(plan.morph_bank_at(2).is_some());
+
+        // Clearing with -1 clears every slot.
+        assert!(plan.apply_node_command(0, graph_cmd::MORPH_CLEAR, &[-1.0]));
+        assert!(plan.morph_bank_at(0).is_none());
+        assert!(plan.morph_bank_at(2).is_none());
+    }
 }

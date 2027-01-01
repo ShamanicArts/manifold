@@ -286,6 +286,9 @@ export const PARAMETER_NAMES = {
     5: 'reverse',
     6: 'mute',
     7: 'seek',
+    8: 'overdubFeedback',
+    9: 'launchQuantizeBeats',
+    10: 'stretchMode',
   },
   'playback-gate': {
     0: 'mute',

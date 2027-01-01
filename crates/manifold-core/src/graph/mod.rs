@@ -1422,14 +1422,23 @@ pub struct ExecutionPlan {
     modulation: ModulationTable,
     /// Preallocated per-node additive parameter offsets (CLAP per-note modulation, zero RT allocs).
     param_offsets: NodeParamOffsetTable,
-    /// Optional RT-safe Tier-1 patch morph bank evaluated automatically when bound to graph axes.
-    morph_bank: Option<crate::morph::MorphBank>,
-    /// Optional `(morphX, morphY)` parameter binding driving `morph_bank` inside `process*()`.
-    morph_binding: Option<crate::morph::MorphAxisBinding>,
+    /// Concurrent RT-safe Tier-1 patch morph banks (`0..MAX_MORPH_BANKS`) evaluated automatically
+    /// in deterministic slot order when bound to graph axes. Slot `0` is the default bank.
+    /// Heap-allocated once at compile time so `ExecutionPlan` stays compact on the stack.
+    morph_banks: Box<[MorphBankSlot]>,
     #[cfg(test)]
     pub(crate) demand_recompute_count: usize,
     #[cfg(test)]
     pub(crate) scratch_zero_count: AtomicUsize,
+}
+
+/// Maximum number of concurrent RT morph banks per [`ExecutionPlan`].
+pub const MAX_MORPH_BANKS: usize = 8;
+
+#[derive(Default)]
+pub(super) struct MorphBankSlot {
+    pub(super) bank: Option<crate::morph::MorphBank>,
+    pub(super) binding: Option<crate::morph::MorphAxisBinding>,
 }
 
 impl ExecutionPlan {
@@ -2162,23 +2171,72 @@ impl ExecutionPlan {
         }
     }
 
-    /// Borrow the active RT [`crate::morph::MorphBank`], if any.
+    /// Borrow the active RT [`crate::morph::MorphBank`] at slot `0`, if any.
     #[inline]
     pub fn morph_bank(&self) -> Option<&crate::morph::MorphBank> {
-        self.morph_bank.as_ref()
+        self.morph_bank_at(0)
     }
 
-    /// Mutably borrow the active RT [`crate::morph::MorphBank`], if any.
+    /// Borrow the active RT [`crate::morph::MorphBank`] at `slot` (`0..MAX_MORPH_BANKS`), if any.
+    #[inline]
+    pub fn morph_bank_at(&self, slot: usize) -> Option<&crate::morph::MorphBank> {
+        self.morph_banks.get(slot).and_then(|s| s.bank.as_ref())
+    }
+
+    /// Mutably borrow the active RT [`crate::morph::MorphBank`] at slot `0`, if any.
     #[inline]
     pub fn morph_bank_mut(&mut self) -> Option<&mut crate::morph::MorphBank> {
-        self.morph_bank.as_mut()
+        self.morph_bank_mut_at(0)
+    }
+
+    /// Mutably borrow the active RT [`crate::morph::MorphBank`] at `slot`, if any.
+    #[inline]
+    pub fn morph_bank_mut_at(&mut self, slot: usize) -> Option<&mut crate::morph::MorphBank> {
+        self.morph_banks.get_mut(slot).and_then(|s| s.bank.as_mut())
+    }
+
+    /// Check whether installing `candidate` into `slot` would target any `(NodeId, ParamId)`
+    /// or modulation route slot already owned by another active morph bank slot.
+    pub fn morph_target_overlap(
+        &self,
+        slot: usize,
+        candidate: &crate::morph::MorphBank,
+    ) -> Option<(usize, NodeId, u32)> {
+        for (other_slot, entry) in self.morph_banks.iter().enumerate() {
+            if other_slot == slot {
+                continue;
+            }
+            let Some(other) = entry.bank.as_ref() else {
+                continue;
+            };
+            for p in candidate.params() {
+                if other
+                    .params()
+                    .iter()
+                    .any(|op| op.node == p.node && op.local_id == p.local_id)
+                {
+                    return Some((other_slot, p.node, p.local_id));
+                }
+            }
+            for r in candidate.mod_routes() {
+                if other
+                    .mod_routes()
+                    .iter()
+                    .any(|or| or.route_slot == r.route_slot)
+                {
+                    return Some((other_slot, 0, r.route_slot as u32));
+                }
+            }
+        }
+        None
     }
 
     /// Remove any modulation route slots owned by `previous` that are not carried over by
-    /// `next` (zero heap allocations, audio-thread safe). Permanent/live routes in other
-    /// slots are never touched.
+    /// `next` or any other active morph bank slot (zero heap allocations, audio-thread safe).
+    /// Permanent/live routes in other slots are never touched.
     fn retire_removed_morph_bank_routes(
         &mut self,
+        slot: usize,
         previous: &crate::morph::MorphBank,
         next: Option<&crate::morph::MorphBank>,
     ) {
@@ -2193,6 +2251,18 @@ impl ExecutionPlan {
                 }
             }
         }
+        for (other_slot, entry) in self.morph_banks.iter().enumerate() {
+            if other_slot == slot {
+                continue;
+            }
+            if let Some(other_bank) = entry.bank.as_ref() {
+                for route in other_bank.mod_routes() {
+                    if route.route_slot < MAX_MOD_ROUTES {
+                        keep[route.route_slot] = true;
+                    }
+                }
+            }
+        }
         for route in previous.mod_routes() {
             if route.route_slot < MAX_MOD_ROUTES && !keep[route.route_slot] {
                 self.remove_mod_route(route.route_slot);
@@ -2200,53 +2270,100 @@ impl ExecutionPlan {
         }
     }
 
-    /// Install or replace the active RT [`crate::morph::MorphBank`] (returns the previous bank
-    /// so RT callers can retire it off the audio thread without dropping on the audio thread).
+    /// Install or replace the active RT [`crate::morph::MorphBank`] at slot `0` (returns the
+    /// previous bank so RT callers can retire it off the audio thread).
     #[inline]
     pub fn replace_morph_bank(
         &mut self,
         bank: Option<crate::morph::MorphBank>,
     ) -> Option<crate::morph::MorphBank> {
-        let prev = std::mem::replace(&mut self.morph_bank, bank);
+        self.replace_morph_bank_at(0, bank)
+    }
+
+    /// Install or replace the active RT [`crate::morph::MorphBank`] at `slot` (`0..MAX_MORPH_BANKS`).
+    #[inline]
+    pub fn replace_morph_bank_at(
+        &mut self,
+        slot: usize,
+        bank: Option<crate::morph::MorphBank>,
+    ) -> Option<crate::morph::MorphBank> {
+        if slot >= MAX_MORPH_BANKS {
+            return None;
+        }
+        let prev = std::mem::replace(&mut self.morph_banks[slot].bank, bank);
         if let Some(old_bank) = &prev {
-            let next_ref = self.morph_bank.take();
-            self.retire_removed_morph_bank_routes(old_bank, next_ref.as_ref());
-            self.morph_bank = next_ref;
+            let next_ref = self.morph_banks[slot].bank.take();
+            self.retire_removed_morph_bank_routes(slot, old_bank, next_ref.as_ref());
+            self.morph_banks[slot].bank = next_ref;
         }
         self.demand_dirty.store(true, Ordering::Relaxed);
         prev
     }
 
-    /// Install or clear the active RT [`crate::morph::MorphBank`] (off-audio convenience).
+    /// Install or clear the active RT [`crate::morph::MorphBank`] at slot `0` (off-audio convenience).
     #[inline]
     pub fn set_morph_bank(&mut self, bank: Option<crate::morph::MorphBank>) {
         let _ = self.replace_morph_bank(bank);
     }
 
-    /// Temporarily take the active [`crate::morph::MorphBank`] out of the plan.
+    /// Install or clear the active RT [`crate::morph::MorphBank`] at `slot` (`0..MAX_MORPH_BANKS`).
+    #[inline]
+    pub fn set_morph_bank_at(&mut self, slot: usize, bank: Option<crate::morph::MorphBank>) {
+        let _ = self.replace_morph_bank_at(slot, bank);
+    }
+
+    /// Temporarily take the active [`crate::morph::MorphBank`] at slot `0` out of the plan.
     #[inline]
     pub fn take_morph_bank(&mut self) -> Option<crate::morph::MorphBank> {
-        self.morph_bank.take()
+        self.morph_banks[0].bank.take()
     }
 
-    /// Read the active `(morphX, morphY)` axis binding, if any.
+    /// Read the active `(morphX, morphY)` axis binding at slot `0`, if any.
     #[inline]
     pub fn morph_binding(&self) -> Option<crate::morph::MorphAxisBinding> {
-        self.morph_binding
+        self.morph_binding_at(0)
     }
 
-    /// Bind or clear `(morphX, morphY)` graph parameters for automatic per-block RT morphing.
+    /// Read the active `(morphX, morphY)` axis binding at `slot`, if any.
+    #[inline]
+    pub fn morph_binding_at(&self, slot: usize) -> Option<crate::morph::MorphAxisBinding> {
+        self.morph_banks.get(slot).and_then(|s| s.binding)
+    }
+
+    /// Bind or clear `(morphX, morphY)` graph parameters for slot `0`.
     #[inline]
     pub fn set_morph_binding(&mut self, binding: Option<crate::morph::MorphAxisBinding>) {
-        self.morph_binding = binding;
-        self.demand_dirty.store(true, Ordering::Relaxed);
+        self.set_morph_binding_at(0, binding);
     }
 
-    /// Snapshot current RT morph telemetry (zero allocations).
+    /// Bind or clear `(morphX, morphY)` graph parameters for `slot` (`0..MAX_MORPH_BANKS`).
+    #[inline]
+    pub fn set_morph_binding_at(
+        &mut self,
+        slot: usize,
+        binding: Option<crate::morph::MorphAxisBinding>,
+    ) {
+        if let Some(entry) = self.morph_banks.get_mut(slot) {
+            entry.binding = binding;
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Snapshot current RT morph telemetry for slot `0` (zero allocations).
     #[inline]
     pub fn morph_telemetry(&self) -> crate::morph::MorphTelemetrySnapshot {
-        let active = self.morph_binding.is_some_and(|bind| bind.active);
-        self.morph_bank
+        self.morph_telemetry_at(0)
+    }
+
+    /// Snapshot current RT morph telemetry for `slot` (`0..MAX_MORPH_BANKS`, zero allocations).
+    #[inline]
+    pub fn morph_telemetry_at(&self, slot: usize) -> crate::morph::MorphTelemetrySnapshot {
+        let Some(entry) = self.morph_banks.get(slot) else {
+            return crate::morph::MorphTelemetrySnapshot::default();
+        };
+        let active = entry.binding.is_some_and(|bind| bind.active);
+        entry
+            .bank
             .as_ref()
             .map_or_else(crate::morph::MorphTelemetrySnapshot::default, |bank| {
                 bank.telemetry_snapshot(active)
@@ -2273,14 +2390,18 @@ impl ExecutionPlan {
         Some(base + self.param_offsets.offset_for(index, parameter))
     }
 
-    /// Evaluate the active `MorphBank` against the bound `(morphX, morphY)` graph parameters
-    /// once per block. Zero heap allocations, zero locks.
+    /// Evaluate every active bound `MorphBank` slot (`0..MAX_MORPH_BANKS`) in deterministic
+    /// ascending slot order once per block. Zero heap allocations, zero locks.
     #[inline]
     pub(super) fn step_bound_morph(&mut self, frames: usize) -> bool {
-        let Some(binding) = self.morph_binding else {
-            return false;
-        };
-        if !binding.active || self.morph_bank.is_none() {
+        let mut any_active = false;
+        for entry in &self.morph_banks {
+            if entry.bank.is_some() && entry.binding.is_some_and(|b| b.active) {
+                any_active = true;
+                break;
+            }
+        }
+        if !any_active {
             return false;
         }
         if self.idle_sleep && self.demand_dirty.swap(false, Ordering::Relaxed) {
@@ -2292,41 +2413,76 @@ impl ExecutionPlan {
             &self.demand_active,
             &self.param_offsets,
         );
-        let Some(raw_x) = self.effective_morph_axis(binding.x_node, binding.x_param) else {
-            return false;
-        };
-        let raw_y = if binding.y_node != 0 {
-            self.effective_morph_axis(binding.y_node, binding.y_param)
-                .unwrap_or(binding.y_min)
-        } else {
-            0.0
-        };
-        let nx = binding.normalize_x(raw_x);
-        let ny = binding.normalize_y(raw_y);
         let sample_rate = self.sample_rate;
-        let Some(mut bank) = self.morph_bank.take() else {
-            return false;
-        };
-        let applied = bank.evaluate_and_apply((nx, ny), frames, sample_rate, false, self, None);
-        self.morph_bank = Some(bank);
-        applied
+        let mut any_applied = false;
+        for slot in 0..MAX_MORPH_BANKS {
+            let Some(binding) = self.morph_banks[slot].binding else {
+                continue;
+            };
+            if !binding.active || self.morph_banks[slot].bank.is_none() {
+                continue;
+            }
+            let Some(raw_x) = self.effective_morph_axis(binding.x_node, binding.x_param) else {
+                continue;
+            };
+            let raw_y = if binding.y_node != 0 {
+                self.effective_morph_axis(binding.y_node, binding.y_param)
+                    .unwrap_or(binding.y_min)
+            } else {
+                0.0
+            };
+            let nx = binding.normalize_x(raw_x);
+            let ny = binding.normalize_y(raw_y);
+            let Some(mut bank) = self.morph_banks[slot].bank.take() else {
+                continue;
+            };
+            any_applied |=
+                bank.evaluate_and_apply((nx, ny), frames, sample_rate, false, self, None);
+            self.morph_banks[slot].bank = Some(bank);
+        }
+        any_applied
     }
 
-    /// Decode and install a `resource::MORPH_BANK` payload on this plan (off-audio / Wasm worklet).
-    pub(super) fn install_morph_resource(&mut self, meta: &[f32], data: &[f32]) -> bool {
+    /// Decode and install a `resource::MORPH_BANK` payload into `slot` (`0..MAX_MORPH_BANKS`).
+    /// Rejects uploads that target any `(NodeId, ParamId)` or modulation route slot already
+    /// owned by another active concurrent morph slot.
+    pub(super) fn install_morph_resource_at(
+        &mut self,
+        slot: usize,
+        meta: &[f32],
+        data: &[f32],
+    ) -> bool {
+        if slot >= MAX_MORPH_BANKS {
+            return false;
+        }
         let Some((mut next_bank, binding)) =
             crate::morph::MorphBank::from_resource_payload(meta, data, self)
         else {
             return false;
         };
-        if let Some(prev) = &self.morph_bank {
+        if self.morph_target_overlap(slot, &next_bank).is_some() {
+            return false;
+        }
+        if let Some(prev) = &self.morph_banks[slot].bank {
             next_bank.carry_state_from(prev);
         }
-        let _ = self.replace_morph_bank(Some(next_bank));
+        let _ = self.replace_morph_bank_at(slot, Some(next_bank));
         if let Some(bind) = binding {
-            self.morph_binding = Some(bind);
+            self.morph_banks[slot].binding = Some(bind);
         }
         true
+    }
+
+    #[inline]
+    fn parse_morph_slot(raw: Option<&f32>) -> Option<usize> {
+        let Some(&v) = raw else {
+            return Some(0);
+        };
+        if !v.is_finite() || v < 0.0 {
+            return None;
+        }
+        let idx = v.round() as usize;
+        (idx < MAX_MORPH_BANKS).then_some(idx)
     }
 
     /// Handle RT-safe `graph_cmd::MORPH_*` commands dispatched to `NodeId(0)`.
@@ -2339,13 +2495,19 @@ impl ExecutionPlan {
                 }
                 let x_node = args[0].round().max(0.0) as u64;
                 if x_node == 0 {
-                    self.morph_binding = None;
+                    let Some(slot) = Self::parse_morph_slot(args.get(1)) else {
+                        return false;
+                    };
+                    self.morph_banks[slot].binding = None;
                     self.demand_dirty.store(true, Ordering::Relaxed);
                     return true;
                 }
                 if args.len() < 8 {
                     return false;
                 }
+                let Some(slot) = Self::parse_morph_slot(args.get(10)) else {
+                    return false;
+                };
                 let x_param = args[1].round().max(0.0) as u32;
                 let x_min = args[2];
                 let x_max = args[3];
@@ -2358,9 +2520,9 @@ impl ExecutionPlan {
                 ) else {
                     return false;
                 };
-                self.morph_binding = Some(binding);
+                self.morph_banks[slot].binding = Some(binding);
                 self.demand_dirty.store(true, Ordering::Relaxed);
-                if let Some(bank) = &mut self.morph_bank {
+                if let Some(bank) = &mut self.morph_banks[slot].bank {
                     if let Some(&ms) = args.get(8) {
                         bank.set_smoothing_ms(ms);
                     }
@@ -2374,23 +2536,34 @@ impl ExecutionPlan {
                 if args.len() < 3 || !args[..3].iter().all(|v| v.is_finite()) || args[0] < 0.0 {
                     return false;
                 }
+                let Some(slot) = Self::parse_morph_slot(args.get(3)) else {
+                    return false;
+                };
                 let index = args[0].round() as usize;
-                self.morph_bank
+                self.morph_banks[slot]
+                    .bank
                     .as_mut()
                     .is_some_and(|bank| bank.move_voronoi_site_at(index, args[1], args[2]))
             }
             graph_cmd::MORPH_SET_LOCK => {
-                if args.len() < 3
-                    || !args.len().is_multiple_of(3)
-                    || !args.iter().all(|v| v.is_finite())
-                {
+                if args.len() < 3 || !args.iter().all(|v| v.is_finite()) {
                     return false;
                 }
-                let Some(bank) = &mut self.morph_bank else {
+                let (triples_slice, slot) = if args.len().is_multiple_of(3) {
+                    (args, 0usize)
+                } else if args.len() >= 4 && (args.len() - 1).is_multiple_of(3) {
+                    let Some(slot) = Self::parse_morph_slot(args.last()) else {
+                        return false;
+                    };
+                    (&args[..args.len() - 1], slot)
+                } else {
+                    return false;
+                };
+                let Some(bank) = &mut self.morph_banks[slot].bank else {
                     return false;
                 };
                 let mut any = false;
-                for chunk in args.as_chunks::<3>().0 {
+                for chunk in triples_slice.as_chunks::<3>().0 {
                     if chunk[0] < 0.0 || chunk[1] < 0.0 || chunk[2] < 0.0 {
                         continue;
                     }
@@ -2405,7 +2578,10 @@ impl ExecutionPlan {
                 any
             }
             graph_cmd::MORPH_CLEAR_LOCKS => {
-                let Some(bank) = &mut self.morph_bank else {
+                let Some(slot) = Self::parse_morph_slot(args.get(2)) else {
+                    return false;
+                };
+                let Some(bank) = &mut self.morph_banks[slot].bank else {
                     return false;
                 };
                 let clear_locked = args.first().is_none_or(|&v| v >= 0.5);
@@ -2417,7 +2593,10 @@ impl ExecutionPlan {
                 if args.is_empty() || !args[0].is_finite() {
                     return false;
                 }
-                let Some(bank) = &mut self.morph_bank else {
+                let Some(slot) = Self::parse_morph_slot(args.get(1)) else {
+                    return false;
+                };
+                let Some(bank) = &mut self.morph_banks[slot].bank else {
                     return false;
                 };
                 let raw = args[0].round() as i32;
@@ -2432,7 +2611,10 @@ impl ExecutionPlan {
                 if args.is_empty() || !args[0].is_finite() {
                     return false;
                 }
-                let Some(bank) = &mut self.morph_bank else {
+                let Some(slot) = Self::parse_morph_slot(args.get(2)) else {
+                    return false;
+                };
+                let Some(bank) = &mut self.morph_banks[slot].bank else {
                     return false;
                 };
                 bank.set_smoothing_ms(args[0]);
@@ -2444,8 +2626,21 @@ impl ExecutionPlan {
                 true
             }
             graph_cmd::MORPH_CLEAR => {
-                self.morph_binding = None;
-                let _ = self.replace_morph_bank(None);
+                if let Some(&raw) = args.first()
+                    && raw.is_finite()
+                    && raw < 0.0
+                {
+                    for slot in 0..MAX_MORPH_BANKS {
+                        self.morph_banks[slot].binding = None;
+                        let _ = self.replace_morph_bank_at(slot, None);
+                    }
+                    return true;
+                }
+                let Some(slot) = Self::parse_morph_slot(args.first()) else {
+                    return false;
+                };
+                self.morph_banks[slot].binding = None;
+                let _ = self.replace_morph_bank_at(slot, None);
                 true
             }
             _ => false,

@@ -57,8 +57,8 @@ export interface NamedParameters {
   'cv-compare': 'direction' | 'threshold' | 'hysteresis';
   /** minimum [0..1, def 0], maximum [0..1, def 1], mode [int 0..1, def 0] */
   'cv-range': 'minimum' | 'maximum' | 'mode';
-  /** tempo [20..300, def 120], overdub [int 0..1, def 0], overdubLengthWins [int 0..1, def 0], volume [0..2, def 1], speed [0..4, def 1], reverse [int 0..1, def 0], mute [int 0..1, def 0], seek [0..1, def 0] */
-  'loop-layer': 'tempo' | 'overdub' | 'overdubLengthWins' | 'volume' | 'speed' | 'reverse' | 'mute' | 'seek';
+  /** tempo [20..300, def 120], overdub [int 0..1, def 0], overdubLengthWins [int 0..1, def 0], volume [0..2, def 1], speed [0..4, def 1], reverse [int 0..1, def 0], mute [int 0..1, def 0], seek [0..1, def 0], overdubFeedback [0..1, def 1], launchQuantizeBeats [0..16, def 0], stretchMode [int 0..2, def 0] */
+  'loop-layer': 'tempo' | 'overdub' | 'overdubLengthWins' | 'volume' | 'speed' | 'reverse' | 'mute' | 'seek' | 'overdubFeedback' | 'launchQuantizeBeats' | 'stretchMode';
   /** mute [int 0..1, def 0] */
   'playback-gate': 'mute';
   /** mode [int 0..3, def 0] */

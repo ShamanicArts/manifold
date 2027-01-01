@@ -1045,8 +1045,10 @@ impl ExecutionPlan {
         self.param_offsets
             .clear_all(&mut self.nodes, &mut self.modulation);
         self.modulation.reset_processing(&mut self.nodes);
-        if let Some(bank) = &mut self.morph_bank {
-            bank.reset();
+        for slot in &mut self.morph_banks {
+            if let Some(bank) = &mut slot.bank {
+                bank.reset();
+            }
         }
     }
 
@@ -1525,8 +1527,8 @@ impl ExecutionPlan {
     /// Snapshot one analyzer band after a completed block. No audio-thread allocation.
     pub fn node_meter(&self, node: NodeId, band: usize) -> Option<f32> {
         if node == 0 {
-            let active = self.morph_binding.is_some_and(|bind| bind.active);
-            if let Some(bank) = &self.morph_bank {
+            let active = self.morph_banks[0].binding.is_some_and(|bind| bind.active);
+            if let Some(bank) = &self.morph_banks[0].bank {
                 return bank.meter(band, active);
             }
             return (band < crate::morph::MORPH_METER_COUNT).then_some(0.0);

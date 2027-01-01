@@ -197,13 +197,14 @@ impl CustomNode for LoopCapturePackNode {
         meta_out: &mut [f32],
         data_out: &mut [f32],
     ) -> Option<(usize, usize)> {
-        if kind != resource::STEREO_PCM || (slot != 0 && slot != 1) {
+        if kind != resource::STEREO_PCM || slot > 2 {
             return None;
         }
-        let total_frames = if slot == 0 {
-            self.node.capture_length()?
-        } else {
-            self.node.staged_length()?
+        let total_frames = match slot {
+            0 => self.node.capture_length()?,
+            1 => self.node.staged_length()?,
+            2 => self.node.length(),
+            _ => return None,
         };
         if total_frames == 0 {
             return None;
@@ -212,12 +213,17 @@ impl CustomNode for LoopCapturePackNode {
             return Some((1, total_frames * 2));
         }
         let max_frames = data_out.len() / 2;
-        let copied = if slot == 0 {
-            self.node
-                .copy_capture_interleaved(offset as usize, &mut data_out[..max_frames * 2])
-        } else {
-            self.node
-                .copy_staged_interleaved(offset as usize, &mut data_out[..max_frames * 2])
+        let copied = match slot {
+            0 => self
+                .node
+                .copy_capture_interleaved(offset as usize, &mut data_out[..max_frames * 2]),
+            1 => self
+                .node
+                .copy_staged_interleaved(offset as usize, &mut data_out[..max_frames * 2]),
+            2 => self
+                .node
+                .copy_snapshot_interleaved(offset as usize, &mut data_out[..max_frames * 2]),
+            _ => 0,
         };
         let meta_len = if !meta_out.is_empty() {
             meta_out[0] = copied as f32;
@@ -352,6 +358,8 @@ struct LoopLayerPackNode {
 
 impl CustomNode for LoopLayerPackNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        self.node
+            .apply_transport_span(ctx.transport_span(), ctx.transport().playing);
         self.node.begin_block();
         let frames = ctx.frames().min(self.pos_buf.len());
         let Some([in_l, in_r]) = ctx.input_audio(0) else {
@@ -363,7 +371,9 @@ impl CustomNode for LoopLayerPackNode {
         let clear = ctx.input_control(4);
         if let Some([left, right]) = ctx.output_audio(0) {
             for frame in 0..frames {
-                let out = self.node.process_sample(
+                let out = self.node.process_sample_at(
+                    frame,
+                    frames,
                     [in_l[frame], in_r[frame]],
                     commit.map_or(0.0, |s| s[frame]),
                     play.map_or(0.0, |s| s[frame]),
@@ -522,12 +532,15 @@ pub fn loop_layer_factory() -> LoopLayerFactory {
         parameters: vec![
             param(0, "tempo", 20.0, 300.0, 120.0, false),
             param(1, "overdub", 0.0, 1.0, 0.0, true),
-            param(2, "mute", 0.0, 1.0, 0.0, true),
+            param(2, "overdubLengthWins", 0.0, 1.0, 0.0, true),
             param(3, "volume", 0.0, 2.0, 1.0, false),
             param(4, "speed", 0.0, 4.0, 1.0, false),
             param(5, "reverse", 0.0, 1.0, 0.0, true),
-            param(6, "play", 0.0, 1.0, 0.0, true),
+            param(6, "mute", 0.0, 1.0, 0.0, true),
             param(7, "seek", 0.0, 1.0, 0.0, false),
+            param(8, "overdubFeedback", 0.0, 1.0, 1.0, false),
+            param(9, "launchQuantizeBeats", 0.0, 16.0, 0.0, false),
+            param(10, "stretchMode", 0.0, 2.0, 0.0, true),
         ],
     })
 }

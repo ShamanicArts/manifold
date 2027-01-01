@@ -176,27 +176,33 @@ pub mod graph_cmd {
     pub const MOD_SET_TELEMETRY_ACTIVE: u32 = 6;
     /// Bind (or unbind when `x_node == 0`) two graph control parameters to automatic per-block RT
     /// morph evaluation:
-    /// `args = [x_node, x_param, x_min, x_max, y_node, y_param, y_min, y_max, smoothing_ms]`
-    /// (optional 10th arg: `prewarm_enabled` `0|1`).
+    /// `args = [x_node, x_param, x_min, x_max, y_node, y_param, y_min, y_max, smoothing_ms?, prewarm_enabled?, slot?]`
+    /// (unbind: `[0]` or `[0, slot]`; `slot` defaults to `0`, `0..8`).
     pub const MORPH_BIND_AXES: u32 = 10;
     /// Move an existing Voronoi site in place with zero allocation:
-    /// `args = [site_index, x, y]`.
+    /// `args = [site_index, x, y]` or `[site_index, x, y, slot]`.
     pub const MORPH_MOVE_SITE: u32 = 11;
     /// Set per-parameter lock/protect flags in batches of 3 floats per entry:
-    /// `args = [node_id_0, param_id_0, flags_0, ...]`
+    /// `args = [node_id_0, param_id_0, flags_0, ...]` (slot 0) or trailing `slot` when `len >= 4 && len % 3 == 1`
     /// (`flags`: bit 0 = `locked`, bit 1 = `protected`).
     pub const MORPH_SET_LOCK: u32 = 12;
     /// Clear lock/protect flags across all morph entries:
-    /// `args = [clear_locked (0|1), clear_protected (0|1)]` (empty args clears both).
+    /// `args = [clear_locked (0|1), clear_protected (0|1), slot?]` (empty args clears both on slot 0).
     pub const MORPH_CLEAR_LOCKS: u32 = 13;
-    /// Override Voronoi quality-pruning tier (`args = [tier]`: `-1` = follow engine `QualityTier`,
+    /// Override Voronoi quality-pruning tier (`args = [tier, slot?]`: `-1` = follow engine `QualityTier`,
     /// `0` = Studio, `1` = Live, `2` = Eco).
     pub const MORPH_SET_QUALITY_TIER: u32 = 14;
     /// Update morph smoothing time constant and optional pre-warm toggle:
-    /// `args = [smoothing_ms]` or `[smoothing_ms, prewarm_enabled (0|1)]`.
+    /// `args = [smoothing_ms]` or `[smoothing_ms, prewarm_enabled (0|1)]` or `[smoothing_ms, prewarm_enabled, slot]`.
     pub const MORPH_SET_SMOOTHING: u32 = 15;
-    /// Clear the active RT morph bank and axis binding (`args = []`).
+    /// Clear an active RT morph bank and axis binding:
+    /// `args = []` (clears slot 0), `[slot]` (`0..8`), or `[-1]` (clears all slots).
     pub const MORPH_CLEAR: u32 = 16;
+    /// Transfer a stereo PCM slice directly between two custom nodes in Rust memory
+    /// (zero JS/MessagePort copy — e.g. `retrospective-capture` / `loop-layer` -> `sample-slicer` / `sample-region`):
+    /// `args = [src_node_id, dst_node_id, frames_ago, length_frames, auto_slice_count?, sensitivity?]`.
+    /// `frames_ago == 0` anchors at the most recent captured frame; `length_frames == 0` copies all available frames.
+    pub const TRANSFER_STEREO_PCM_SLICE: u32 = 20;
 }
 
 pub type NodeId = u64;
