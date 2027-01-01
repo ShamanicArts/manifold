@@ -15,10 +15,7 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-  # Transitive Linux desktop accessibility D-Bus dep (accesskit_unix -> zbus 5.19.0 in manifold-ui/native-gui only).
-  { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0 via accesskit_unix in GUI crates only (no patch on 5.x yet)" },
-]
+ignore = []
 
 [licenses]
 version = 2
