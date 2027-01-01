@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   commit-attribution:
-    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
+    if: github.ref != 'refs/heads/main' || (!startsWith(github.event.head_commit.message, 'release:') && !startsWith(github.event.head_commit.message, 'release('))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +43,7 @@ jobs:
           exit "$failed"
 
   verify:
-    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
+    if: github.ref != 'refs/heads/main' || (!startsWith(github.event.head_commit.message, 'release:') && !startsWith(github.event.head_commit.message, 'release('))
     runs-on: ubuntu-latest
     env:
       CARGO_TERM_COLOR: always
@@ -62,10 +62,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust + wasm32 target
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
@@ -133,6 +132,29 @@ jobs:
       - name: Lean core builds with zero packs linked
         run: cargo check -p manifold-core --no-default-features
 
+  verify-web:
+    if: github.ref != 'refs/heads/main' || (!startsWith(github.event.head_commit.message, 'release:') && !startsWith(github.event.head_commit.message, 'release('))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          # psychoscript 0.20.0 requires Node >= 24. Its typed-array globals
+          # read globalThis.Float16Array.BYTES_PER_ELEMENT, which is absent on 22.
+          node-version: 24
+
+      - name: Install @shamanicarts/manifold JS dependencies
+        run: npm --prefix packages/manifold ci --no-audit --no-fund
+
       - name: Build WebAssembly runtime
         run: ./scripts/build-wasm.sh
 
@@ -186,7 +208,7 @@ jobs:
           kill "$PID" 2>/dev/null || true
 
   clap-validator:
-    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
+    if: github.ref != 'refs/heads/main' || (!startsWith(github.event.head_commit.message, 'release:') && !startsWith(github.event.head_commit.message, 'release('))
     runs-on: ubuntu-latest
     env:
       CLAP_VALIDATOR_VERSION: "0.4.1"
@@ -231,7 +253,7 @@ jobs:
           "$VALIDATOR" validate target/clap/Manifold.clap
 
   cargo-deny:
-    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
+    if: github.ref != 'refs/heads/main' || (!startsWith(github.event.head_commit.message, 'release:') && !startsWith(github.event.head_commit.message, 'release('))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -241,7 +263,7 @@ jobs:
         run: cargo deny --all-features check licenses sources bans advisories
 
   verify-macos:
-    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
+    if: github.ref != 'refs/heads/main' || (!startsWith(github.event.head_commit.message, 'release:') && !startsWith(github.event.head_commit.message, 'release('))
     # Standard x86_64 macOS runner (4 vCPU / 14 GB RAM) — avoids GitHub's
     # capacity-starved macOS arm64 pool (`macos-latest`) that drops jobs at 15m.
     runs-on: macos-15-intel
@@ -255,7 +277,7 @@ jobs:
           cargo test -p manifold-stream -p manifold-io -p manifold-host-clap -p manifold-blood -p manifold-native-gui -p manifold-clap -p manifold-vst3 -p manifold-auv3
 
   verify-windows:
-    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
+    if: github.ref != 'refs/heads/main' || (!startsWith(github.event.head_commit.message, 'release:') && !startsWith(github.event.head_commit.message, 'release('))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

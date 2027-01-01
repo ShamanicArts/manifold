@@ -17,7 +17,6 @@ jobs:
 
   build-release:
     name: Build Release Artifacts
-    needs: [ci]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -126,9 +125,103 @@ jobs:
           path: packages/manifold/runtime/**
           if-no-files-found: error
 
+  build-prebuilt-shells:
+    name: Build Prebuilt Plugin Shells (${{ matrix.target }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Linux WebView dev dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libasound2-dev
+
+      - name: Build WebView editor assets
+        run: |
+          npm --prefix packages/manifold ci --no-audit --no-fund
+          npm --prefix web install --no-audit --no-fund
+          npm --prefix web run build:editor
+
+      - name: Build generic CLAP & VST3 shells (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          cargo build --release -p manifold-clap -p manifold-vst3 -p manifold-editor
+          mkdir -p shell-stage/assets
+          cp target/release/libmanifold_clap.so shell-stage/manifold.clap
+          cp target/release/libmanifold_vst3.so shell-stage/manifold.vst3.so
+          cp target/release/manifold-editor shell-stage/manifold-editor
+          cp LICENSE THIRD_PARTY_NOTICES.md shell-stage/
+          cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
+          tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
+
+      - name: Build generic CLAP & VST3 shells (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          cargo build --release -p manifold-clap -p manifold-vst3
+          mkdir -p shell-stage/assets
+          cp target/release/libmanifold_clap.dylib shell-stage/manifold.clap.dylib
+          cp target/release/libmanifold_vst3.dylib shell-stage/manifold.vst3.dylib
+          cp LICENSE THIRD_PARTY_NOTICES.md shell-stage/
+          cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
+          tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
+
+      - name: Build generic CLAP & VST3 shells (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          cargo build --release -p manifold-clap -p manifold-vst3
+          mkdir -p shell-stage/assets
+          cp target/release/manifold_clap.dll shell-stage/manifold.clap.dll
+          cp target/release/manifold_vst3.dll shell-stage/manifold.vst3.dll
+          cp LICENSE THIRD_PARTY_NOTICES.md shell-stage/
+          cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
+          tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
+
+      - name: Upload prebuilt shell artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: prebuilt-shell-${{ matrix.target }}
+          path: manifold-shell-*.tar.gz
+          if-no-files-found: error
+
   publish-release:
     name: Publish (@shamanicarts/manifold + GitHub Release + crates.io)
-    needs: [build-release]
+    needs: [ci, build-release, build-prebuilt-shells]
+    if: >-
+      always() &&
+      needs.ci.result == 'success' &&
+      needs.build-release.result == 'success' &&
+      (needs.build-prebuilt-shells.result == 'success' || needs.build-prebuilt-shells.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -154,15 +247,24 @@ jobs:
           name: packages-manifold-built
           path: packages/manifold/runtime
 
+      - name: Download prebuilt plugin shells
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/download-artifact@v4
+        with:
+          pattern: prebuilt-shell-*
+          path: prebuilt-shells
+          merge-multiple: true
+
       - name: Publish @shamanicarts/manifold to JSR (OIDC, zero stored tokens)
         run: deno publish --allow-dirty
 
-      - name: Publish GitHub Release with release notes and versioned + stable manifold.tgz
+      - name: Publish GitHub Release with tarballs and prebuilt plugin shells
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
           VER="${GITHUB_REF_NAME#v}"
           IS_PRERELEASE=0
           if [[ "${VER}" == *-* ]]; then
@@ -172,21 +274,20 @@ jobs:
           if [ "${IS_PRERELEASE}" -eq 1 ]; then
             PRERELEASE_FLAGS+=(--prerelease)
           fi
+          ASSETS=(
+            "dist-release/shamanicarts-manifold-${VER}.tgz"
+            "dist-release/manifold.tgz"
+            "dist-release/SHA256SUMS.txt"
+            prebuilt-shells/manifold-shell-*.tar.gz
+          )
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release edit "${GITHUB_REF_NAME}" \
               --title "${GITHUB_REF_NAME}" \
               --notes-file dist-release/RELEASE_NOTES.md \
               "${PRERELEASE_FLAGS[@]}"
-            gh release upload "${GITHUB_REF_NAME}" \
-              "dist-release/shamanicarts-manifold-${VER}.tgz" \
-              "dist-release/manifold.tgz" \
-              "dist-release/SHA256SUMS.txt" \
-              --clobber
+            gh release upload "${GITHUB_REF_NAME}" "${ASSETS[@]}" --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" \
-              "dist-release/shamanicarts-manifold-${VER}.tgz" \
-              "dist-release/manifold.tgz" \
-              "dist-release/SHA256SUMS.txt" \
+            gh release create "${GITHUB_REF_NAME}" "${ASSETS[@]}" \
               --title "${GITHUB_REF_NAME}" \
               --notes-file dist-release/RELEASE_NOTES.md \
               "${PRERELEASE_FLAGS[@]}"
@@ -212,122 +313,3 @@ jobs:
              packages/manifold/runtime/editor/modules.json \
              web/dist/editor/
           ./scripts/publish-crates.sh --no-verify
-
-  build-prebuilt-shells:
-    name: Build Prebuilt Plugin Shells (${{ matrix.target }})
-    needs: [publish-release]
-    if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: Swatinem/rust-cache@v2
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Install Linux WebView dev dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libasound2-dev cmake ninja-build
-
-      - name: Build WebView editor assets
-        run: |
-          npm --prefix packages/manifold ci --no-audit --no-fund
-          npm --prefix web install --no-audit --no-fund
-          npm --prefix web run build:editor
-
-      - name: Checkout pinned kunitoki/yup for native YDSP JIT shells
-        shell: bash
-        run: |
-          set -euo pipefail
-          git init -q "${RUNNER_TEMP}/yup-src"
-          git -C "${RUNNER_TEMP}/yup-src" remote add origin https://github.com/kunitoki/yup.git
-          git -C "${RUNNER_TEMP}/yup-src" fetch --depth 1 origin 9397caf2e231b005dd5a1fa79bd426a089fd0f03
-          git -C "${RUNNER_TEMP}/yup-src" checkout -q FETCH_HEAD
-
-      - name: Build generic CLAP & VST3 shells (Linux)
-        if: runner.os == 'Linux'
-        env:
-          YDSP_SOURCE_DIR: ${{ runner.temp }}/yup-src
-        run: |
-          set -euo pipefail
-          VER="${GITHUB_REF_NAME#v}"
-          cargo build --release -p manifold-clap -p manifold-vst3 --features pack-ydsp
-          cargo build --release -p manifold-editor
-          mkdir -p shell-stage/assets
-          cp target/release/libmanifold_clap.so shell-stage/manifold.clap
-          cp target/release/libmanifold_vst3.so shell-stage/manifold.vst3.so
-          cp target/release/manifold-editor shell-stage/manifold-editor
-          cp LICENSE THIRD_PARTY_NOTICES.md shell-stage/
-          cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
-          tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
-
-      - name: Build generic CLAP & VST3 shells (macOS)
-        if: runner.os == 'macOS'
-        env:
-          YDSP_SOURCE_DIR: ${{ runner.temp }}/yup-src
-        run: |
-          set -euo pipefail
-          VER="${GITHUB_REF_NAME#v}"
-          cargo build --release -p manifold-clap -p manifold-vst3 --features pack-ydsp
-          mkdir -p shell-stage/assets
-          cp target/release/libmanifold_clap.dylib shell-stage/manifold.clap.dylib
-          cp target/release/libmanifold_vst3.dylib shell-stage/manifold.vst3.dylib
-          cp LICENSE THIRD_PARTY_NOTICES.md shell-stage/
-          cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
-          tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
-
-      - name: Build generic CLAP & VST3 shells (Windows)
-        if: runner.os == 'Windows'
-        env:
-          YDSP_SOURCE_DIR: ${{ runner.temp }}/yup-src
-        shell: bash
-        run: |
-          set -euo pipefail
-          VER="${GITHUB_REF_NAME#v}"
-          cargo build --release -p manifold-clap -p manifold-vst3 --features pack-ydsp
-          mkdir -p shell-stage/assets
-          cp target/release/manifold_clap.dll shell-stage/manifold.clap.dll
-          cp target/release/manifold_vst3.dll shell-stage/manifold.vst3.dll
-          cp LICENSE THIRD_PARTY_NOTICES.md shell-stage/
-          cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
-          tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
-
-      - name: Build opt-in manifold-ydsp.wasm live-JIT pack (Linux)
-        if: runner.os == 'Linux'
-        env:
-          YDSP_SOURCE_DIR: ${{ runner.temp }}/yup-src
-          YDSP_AUTO_FETCH: "1"
-          YDSP_WASM_BUILD_DIR: ${{ runner.temp }}/ydsp-wasm-build
-        run: |
-          set -euo pipefail
-          ./scripts/build-ydsp-wasm.sh manifold-ydsp.wasm
-
-      - name: Upload prebuilt shell archive to GitHub Release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          VER="${GITHUB_REF_NAME#v}"
-          gh release upload "${GITHUB_REF_NAME}" "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" --clobber
-          if [ -f manifold-ydsp.wasm ]; then
-            gh release upload "${GITHUB_REF_NAME}" manifold-ydsp.wasm THIRD_PARTY_NOTICES.md --clobber
-          fi
