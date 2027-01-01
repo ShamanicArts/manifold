@@ -454,14 +454,34 @@ mod tests {
     use super::*;
 
     fn dft_mag(samples: &[f32], freq_hz: f64, sr: f64) -> f64 {
-        let mut re = 0.0;
-        let mut im = 0.0;
         let n = samples.len();
-        for (k, &s) in samples.iter().enumerate() {
-            let w = 0.5 * (1.0 - (std::f64::consts::TAU * k as f64 / n as f64).cos());
-            let a = std::f64::consts::TAU * freq_hz * k as f64 / sr;
-            re += s as f64 * w * a.cos();
-            im -= s as f64 * w * a.sin();
+        if n == 0 {
+            return 0.0;
+        }
+        // Hann-windowed single-bin DFT using phasor recurrences (no trig calls
+        // in the inner loop; mathematically equivalent to direct evaluation).
+        let w_step = std::f64::consts::TAU / n as f64;
+        let (w_sin, w_cos) = w_step.sin_cos();
+        let mut wc = 1.0_f64;
+        let mut ws = 0.0_f64;
+
+        let a_step = std::f64::consts::TAU * freq_hz / sr;
+        let (a_sin, a_cos) = a_step.sin_cos();
+        let mut ac = 1.0_f64;
+        let mut as_ = 0.0_f64;
+
+        let mut re = 0.0_f64;
+        let mut im = 0.0_f64;
+        for &s in samples {
+            let x = s as f64 * (0.5 * (1.0 - wc));
+            re += x * ac;
+            im -= x * as_;
+            let next_wc = wc * w_cos - ws * w_sin;
+            ws = ws * w_cos + wc * w_sin;
+            wc = next_wc;
+            let next_ac = ac * a_cos - as_ * a_sin;
+            as_ = as_ * a_cos + ac * a_sin;
+            ac = next_ac;
         }
         (re * re + im * im).sqrt()
     }

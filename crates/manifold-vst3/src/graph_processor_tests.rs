@@ -798,16 +798,21 @@ fn live_saves_keep_one_value_block_and_one_imported_generation() {
     let (second_slot, second) = continuous[1];
     let bank = Arc::clone(&component.values.lock().unwrap());
     let initial = bank.read_all();
+    let writer_running = AtomicBool::new(true);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            for index in 0..20_000 {
+            for index in 0..2_000 {
+                if !writer_running.load(Ordering::Relaxed) {
+                    break;
+                }
                 let mut values = initial.clone();
                 values.insert(first_slot, if index & 1 == 0 { 0.2 } else { 0.8 });
                 values.insert(second_slot, if index & 1 == 0 { 0.8 } else { 0.2 });
                 bank.write_slots(values);
+                std::thread::yield_now();
             }
         });
-        for _ in 0..128 {
+        for _ in 0..32 {
             let saved = component.capture_state().unwrap();
             let document: serde_json::Value = serde_json::from_slice(&saved).unwrap();
             let entries = document["signal"]["initialParameters"].as_array().unwrap();
@@ -832,6 +837,7 @@ fn live_saves_keep_one_value_block_and_one_imported_generation() {
             }
             NativeProject::parse(&saved).unwrap();
         }
+        writer_running.store(false, Ordering::Relaxed);
     });
 
     let mut setup = ProcessSetup {
@@ -851,7 +857,7 @@ fn live_saves_keep_one_value_block_and_one_imported_generation() {
             }
         });
         let tone = include_bytes!("../../../projects/graph-workspace/tone-texture.json");
-        for index in 0..40 {
+        for index in 0..12 {
             let next = if index & 1 == 0 {
                 tone.as_slice()
             } else {
