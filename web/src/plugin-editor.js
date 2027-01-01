@@ -14,7 +14,11 @@ const reportEditorError = (reason, source = 'editor') => {
     send({ kind: 'editor-error', source, message, stack });
   } catch {}
 };
+function reveal() {
+  document.documentElement.removeAttribute('data-loading');
+}
 const error = (reason) => {
+  reveal();
   const el = document.getElementById('error');
   if (el) el.textContent = String(reason);
   console.error(reason);
@@ -53,7 +57,7 @@ window.manifoldEditorReceive = (message) => {
     if (!message.device) return error('Missing packaged instrument definition');
     runtime = pluginRuntime(message.device, send);
     runtime.receive(message);
-    mount(message.device).catch(error);
+    mount(message.device).then(reveal, error);
   } else runtime.receive(message);
 };
 window.manifoldResourceResult = (message) => {

@@ -7,6 +7,8 @@ pub mod assets;
 mod agent;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod embedded;
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+mod inbox;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "macos", target_os = "windows"))]

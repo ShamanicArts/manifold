@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::mpsc,
+    rc::Rc,
     thread::{self, ThreadId},
 };
 #[cfg(target_os = "macos")]
@@ -30,9 +30,25 @@ impl HasWindowHandle for Parent {
         Ok(unsafe { WindowHandle::borrow_raw(raw) })
     }
 }
+// WebView2 owns the DOM drop target. Wry initializes COM, but OLE drag/drop
+// also needs OleInitialize on the HWND thread. Balance S_FALSE as well as S_OK.
+#[cfg(target_os = "windows")]
+struct OleSession(bool);
+
+#[cfg(target_os = "windows")]
+impl Drop for OleSession {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows_sys::Win32::System::Ole::OleUninitialize() };
+        }
+    }
+}
+
 struct Embedded {
     webview: WebView,
-    receiver: mpsc::Receiver<String>,
+    receiver: Rc<RefCell<crate::inbox::Inbox>>,
+    #[cfg(target_os = "windows")]
+    _ole: OleSession,
     agent: Option<AgentBridge>,
     #[cfg(target_os = "windows")]
     _profile: BrowserProfile,
@@ -124,7 +140,12 @@ impl NativeView {
             eprintln!("Manifold creator agent endpoint: {}", agent.address);
             agent.pending.clone()
         });
-        let (sender, receiver) = mpsc::sync_channel(32);
+        let receiver = Rc::new(RefCell::new(crate::inbox::Inbox::default()));
+        let sender = Rc::clone(&receiver);
+        #[cfg(target_os = "windows")]
+        let ole = OleSession(unsafe {
+            windows_sys::Win32::System::Ole::OleInitialize(std::ptr::null()) >= 0
+        });
         #[cfg(target_os = "macos")]
         let url = "manifold://editor/index.html?editor=1";
         #[cfg(target_os = "windows")]
@@ -168,8 +189,9 @@ impl NativeView {
                 eprintln!("Manifold editor script{loc}: {}", message["message"]);
                 return;
               }
+              let chunk = matches!(message["kind"].as_str(), Some("resource-chunk" | "resource-meta-chunk" | "import-chunk"));
+              sender.borrow_mut().push(request.body(), chunk);
             }
-            let _=sender.try_send(request.body().clone());
           })
           .with_bounds(wry::Rect{position:wry::dpi::LogicalPosition::new(0,0).into(),size:wry::dpi::LogicalSize::new(width,height).into()})
           .build_as_child(&Parent(parent))?;
@@ -184,6 +206,8 @@ impl NativeView {
                 Embedded {
                     webview,
                     receiver,
+                    #[cfg(target_os = "windows")]
+                    _ole: ole,
                     agent,
                     #[cfg(target_os = "windows")]
                     _profile: profile,
@@ -220,7 +244,7 @@ impl NativeView {
                     ));
                 }
             }
-            view.receiver.try_iter().take(32).collect()
+            view.receiver.borrow_mut().poll()
         })
     }
     pub fn focus(&self) -> bool {

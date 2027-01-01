@@ -555,6 +555,9 @@ export function pluginRuntime(device, send) {
       if (!Array.isArray(dataInput) && !ArrayBuffer.isView(dataInput)) {
         throw new TypeError('resource.data must be an array or TypedArray');
       }
+      if (dataInput.length > (16 * 1024 * 1024) / Float32Array.BYTES_PER_ELEMENT) {
+        throw new RangeError('resource.data exceeds 16 MiB limit');
+      }
       const f32 = new Float32Array(dataInput.length);
       for (let i = 0; i < dataInput.length; i++) {
         const v = Number(dataInput[i]);

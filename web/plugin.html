@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-loading>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -9,11 +9,18 @@
       body {
         color-scheme: dark;
         margin: 0;
-        background: #14182b;
+        background: #0e1015;
         color: #dae1f0;
         font:
           14px system-ui,
           sans-serif;
+      }
+      html[data-loading]::after {
+        content: '';
+        position: fixed;
+        inset: 0;
+        z-index: 2147483647;
+        background: #0e1015;
       }
       h1 {
         margin: 12px;

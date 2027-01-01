@@ -1069,6 +1069,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn slicer_replaces_loaded_pcm_without_affecting_another_instance() {
+        let prepare = || {
+            sample_slicer_factory()
+                .prepare(&CustomNodeConfig::default(), 48_000.0, 128)
+                .unwrap()
+        };
+        let mut first = prepare();
+        let mut second = prepare();
+        for node in [&mut first, &mut second] {
+            assert!(node.receive_resource(0, resource::STEREO_PCM, &[48_000.0], &[0.25; 512]));
+        }
+        assert!(first.receive_resource(0, resource::STEREO_PCM, &[44_100.0], &[-0.5; 512]));
+        for (node, rate, value) in [(first, 44_100.0, -0.5), (second, 48_000.0, 0.25)] {
+            let mut meta = [0.0];
+            let mut pcm = [0.0; 512];
+            assert_eq!(
+                node.export_resource(0, resource::STEREO_PCM, 0, &mut meta, &mut pcm),
+                Some((1, pcm.len()))
+            );
+            assert_eq!(meta, [rate]);
+            assert_eq!(pcm, [value; 512]);
+        }
+    }
+
+    #[test]
     fn prepared_sampler_nodes_match_spec_defaults() {
         let region_factory = sample_region_factory();
         let region = region_factory
