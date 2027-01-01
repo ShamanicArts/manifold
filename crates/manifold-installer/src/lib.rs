@@ -10,6 +10,7 @@
 pub mod headless;
 pub mod platform;
 pub mod sprite;
+pub mod tui;
 pub mod ui;
 pub mod webview;
 
@@ -43,6 +44,17 @@ pub fn run_cli(brand: Arc<dyn BrandAdapter>, args: &[String]) -> Result<(), Stri
         return run_headless(port, brand, &filtered);
     }
 
+    if args.iter().any(|a| a == "--tui") {
+        return tui::run_tui(
+            port,
+            brand,
+            flag_value(args, "--hub"),
+            flag_value(args, "--token").or_else(|| std::env::var("MANIFOLD_HUB_TOKEN").ok()),
+            args.iter().any(|a| a == "--render-frame"),
+            args.iter().any(|a| a == "--kitty-graphics"),
+        );
+    }
+
     if let Some(preview_dir) = flag_value(args, "--render-preview") {
         let dir = PathBuf::from(preview_dir);
         let audio: Box<dyn AudioDeckPort> = Box::new(SimulatedAudioDeck::new(true));
@@ -59,6 +71,14 @@ pub fn run_cli(brand: Arc<dyn BrandAdapter>, args: &[String]) -> Result<(), Stri
             app.save_preview_png(skin_id, &out_path)?;
         }
         app.set_install_takeover_preview(true);
+        for (idx, kind) in manifold_installer_core::PortalKind::ALL.iter().enumerate() {
+            app.set_portal_kind(*kind);
+            app.save_preview_png(
+                "metal",
+                &dir.join(format!("installer-portal-{}.png", idx + 1)),
+            )?;
+        }
+        app.set_portal_kind(manifold_installer_core::PortalKind::VoidCorridor);
         app.save_preview_png("metal", &dir.join("installer-installing.png"))?;
         return Ok(());
     }

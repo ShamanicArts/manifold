@@ -9,6 +9,7 @@ fn main() {
             "Manifold Studio Sync Installer (MIT core)\n\n\
              USAGE:\n\
                manifold-installer [OPTIONS]\n\
+               manifold-installer --tui [--render-frame] [--kitty-graphics] [OPTIONS]\n\
                manifold-installer --headless <preflight|purge|manifest|inscribe|diag|package> [OPTIONS]\n\
                manifold-installer --render-preview <dir>\n\n\
              OPTIONS:\n\

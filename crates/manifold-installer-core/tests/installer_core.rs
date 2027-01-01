@@ -605,3 +605,50 @@ fn lock_free_pcm_ring_and_snare_analyzer_work_without_hardware() {
     assert!(sim_snap.waveform.iter().any(|&v| v.abs() > 0.05));
     let _ = Path::new(".");
 }
+
+#[test]
+fn ascii_portal_buffer_renders_all_six_portals_and_carves_ansi_box() {
+    use manifold_installer_core::{
+        AsciiPortalBuffer, DEFAULT_PORTAL_COLS, DEFAULT_PORTAL_ROWS, PortalKind,
+        PortalOverlayStatus,
+    };
+
+    let theme = InstallerThemeSpec::default_generic("TEST");
+    let (_, skin) = theme.skin_or_default("metal");
+    let mut buf = AsciiPortalBuffer::new(DEFAULT_PORTAL_COLS, DEFAULT_PORTAL_ROWS);
+    let overlay = PortalOverlayStatus {
+        header: "SYNC // TEST-REL".to_owned(),
+        progress: 0.75,
+        pieces_done: 48,
+        pieces_total: 64,
+        lines: vec![
+            "[OK] demo.vst3 12.1 MiB sha256:7d82b63b..".to_owned(),
+            "[SWAP] atomic -> ~/.vst3/Demo.vst3".to_owned(),
+        ],
+    };
+
+    let mut plain_outputs = Vec::new();
+    for kind in PortalKind::ALL {
+        buf.render(kind, 1.5, Some(&overlay));
+        let lines = buf.to_plain_lines();
+        assert_eq!(lines.len(), DEFAULT_PORTAL_ROWS);
+        for line in &lines {
+            assert_eq!(line.chars().count(), DEFAULT_PORTAL_COLS);
+        }
+        let joined = lines.join("\n");
+        assert!(joined.contains('┌') && joined.contains('┘'));
+        assert!(joined.contains("PIECES ["));
+        assert!(joined.contains(kind.label()));
+
+        let ansi = buf.to_ansi_24bit(skin);
+        assert!(ansi.contains("\x1b[38;2;"));
+        plain_outputs.push(joined);
+    }
+
+    // All 6 portals must produce distinct visuals
+    for i in 0..plain_outputs.len() {
+        for j in (i + 1)..plain_outputs.len() {
+            assert_ne!(plain_outputs[i], plain_outputs[j]);
+        }
+    }
+}

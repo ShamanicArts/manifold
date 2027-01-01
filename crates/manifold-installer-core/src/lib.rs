@@ -25,6 +25,7 @@ pub mod engine;
 pub mod http;
 pub mod model;
 pub mod packaging;
+pub mod portal;
 pub mod preflight;
 
 #[cfg(feature = "audio-deck")]
@@ -39,5 +40,9 @@ pub use model::*;
 pub use packaging::{
     NixPackagingOptions, PackageArtifactInput, PackagePluginSpec, PackagingFactory,
     PackagingOutputs, PackagingPlan,
+};
+pub use portal::{
+    AsciiPortalBuffer, CellTone, DEFAULT_PORTAL_COLS, DEFAULT_PORTAL_ROWS, PortalCell, PortalKind,
+    PortalOverlayStatus, tone_rgba,
 };
 pub use preflight::{default_stale_shell_names, run_preflight_scan};

@@ -198,11 +198,37 @@ fn rpc_bridge_and_headless_cli_drive_same_installer_port() {
     let brand = Arc::new(GenericBrandAdapter);
     manifold_installer::headless::run_headless(
         Arc::clone(&port),
-        brand,
+        brand.clone(),
         &["purge".to_owned(), "--json".to_owned()],
     )
     .expect("headless purge");
     assert!(port.preflight_scan().stale_shells.is_empty());
+
+    // TUI adapter renders Kitty Graphics APC G and 24-bit half-block fallback + ANSI portal
+    let rgba = vec![
+        255u8, 64, 32, 255, 16, 200, 128, 255, 32, 48, 240, 255, 220, 220, 20, 255,
+    ];
+    let kitty = manifold_installer::tui::encode_kitty_graphics_rgba(&rgba, 2, 2, 4, 2);
+    assert!(kitty.starts_with("\x1b_Ga=T,f=32,s=2,v=2"));
+    let half = manifold_installer::tui::render_rgba_halfblock(&rgba, 2, 2, 2, 1);
+    assert_eq!(half.len(), 1);
+    assert!(half[0].contains('▀'));
+
+    let selected_empty = std::collections::BTreeSet::new();
+    let tui_install =
+        manifold_installer::tui::render_tui_frame(&manifold_installer::tui::TuiFrameState {
+            brand: brand.as_ref(),
+            port: port.as_ref(),
+            skin_id: "metal",
+            portal_kind: manifold_installer_core::PortalKind::TorrentHorizon,
+            manifest: None,
+            selected: &selected_empty,
+            install_mode: true,
+            status_line: "SHA-256 VERIFIED",
+            use_kitty: false,
+        });
+    assert!(tui_install.contains("06 TORRENT HORIZON"));
+    assert!(tui_install.contains("PIECES ["));
 
     let _ = fs::remove_dir_all(&root);
 }

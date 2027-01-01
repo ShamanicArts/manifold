@@ -26,9 +26,11 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 
 use manifold_installer_core::{
-    AudioDeckPort, AudioDeckSnapshot, BoneRect, BrandAdapter, DiagSwitchStatus, InscribeProgress,
-    InscribeReport, InscribeRequest, InstallerManifest, InstallerPort, InstallerThemeSpec,
-    ManifestPlugin, PluginFormat, PreflightReport, PreflightStatus, SkinSpec, TargetOs,
+    AsciiPortalBuffer, AudioDeckPort, AudioDeckSnapshot, BoneRect, BrandAdapter,
+    DEFAULT_PORTAL_COLS, DEFAULT_PORTAL_ROWS, DiagSwitchStatus, InscribeProgress, InscribeReport,
+    InscribeRequest, InstallerManifest, InstallerPort, InstallerThemeSpec, ManifestPlugin,
+    PluginFormat, PortalKind, PortalOverlayStatus, PreflightReport, PreflightStatus, SkinSpec,
+    TargetOs, tone_rgba,
 };
 use manifold_native_gui::egui::{
     self, Align2, Color32, ColorImage, Context, CornerRadius, Event, FontFamily, FontId, Key, Pos2,
@@ -103,8 +105,10 @@ pub struct InstallerApp {
 
     install_mode: bool,
     install_cli_lines: Vec<String>,
-    ascii_frames: Vec<String>,
-    ascii_frame_idx: usize,
+    portal_kind: PortalKind,
+    portal_buf: AsciiPortalBuffer,
+    pieces_done: usize,
+    pieces_total: usize,
 
     status_line: String,
     progress_ratio: f32,
@@ -136,7 +140,10 @@ impl InstallerApp {
         let preflight = port.preflight_scan();
         let diag_status = port.diag_kill_switch_status();
         let (worker_tx, worker_rx) = mpsc::channel();
-        let ascii_frames = brand.install_ascii_frames();
+        let portal_seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
 
         let hub_origin = initial_hub_origin
             .filter(|s| !s.trim().is_empty())
@@ -192,8 +199,10 @@ impl InstallerApp {
             install_clap: true,
             install_mode: false,
             install_cli_lines: Vec::new(),
-            ascii_frames,
-            ascii_frame_idx: 0,
+            portal_kind: PortalKind::from_seed(portal_seed),
+            portal_buf: AsciiPortalBuffer::new(DEFAULT_PORTAL_COLS, DEFAULT_PORTAL_ROWS),
+            pieces_done: 0,
+            pieces_total: 0,
             status_line: "READY — PRESS SYNC TO FETCH MANIFEST OR INSPECT [2] PREFLIGHT".to_owned(),
             progress_ratio: 0.0,
             busy: false,
@@ -237,18 +246,25 @@ impl InstallerApp {
         self.manifest = Some(manifest);
     }
 
+    pub fn set_portal_kind(&mut self, kind: PortalKind) {
+        self.portal_kind = kind;
+    }
+
+    pub fn cycle_portal(&mut self) {
+        self.portal_kind = self.portal_kind.next();
+    }
+
     pub fn set_install_takeover_preview(&mut self, active: bool) {
         self.install_mode = active;
         if active {
-            self.ascii_frame_idx = 1;
-            self.progress_ratio = 0.70;
+            self.progress_ratio = 0.72;
+            self.pieces_done = 46;
+            self.pieces_total = 64;
             self.status_line = "INSCRIBING CHIMERA (VST3) — SHA-256 VERIFIED".to_owned();
             self.install_cli_lines = vec![
-                "$ manifold-sync fetch --slug chimera --os linux --format vst3".to_owned(),
-                "  [OK] X-Manifold-Sha256: 9f4c2b81e7a0... verified (18.4 MB)".to_owned(),
-                "  [OK] X-Manifold-Grant-Id: grt_node04_20270101 stamped".to_owned(),
-                "$ manifold-sync swap --atomic ~/.vst3/Chimera.vst3 --preserve-presets".to_owned(),
-                "  [OK] atomic rename committed (user presets & DAW projects untouched)".to_owned(),
+                "[OK] chimera.vst3      12.1 MiB  sha256:7d82b63b..  21.4 MB/s".to_owned(),
+                "[SWAP] atomic -> ~/.vst3/Chimera.vst3 (user presets preserved)".to_owned(),
+                "[OK] xwayland dmabuf auto-guard verified".to_owned(),
             ];
         }
     }
@@ -315,16 +331,14 @@ impl InstallerApp {
                     }
                 },
                 WorkerEvent::InscribeProgress(p) => {
+                    self.pieces_done = p.completed;
+                    self.pieces_total = p.total;
                     self.progress_ratio = if p.total > 0 {
                         (p.completed as f32 / p.total as f32).clamp(0.0, 1.0)
                     } else {
                         0.0
                     };
                     self.status_line = p.stage.clone();
-                    if !self.ascii_frames.is_empty() {
-                        self.ascii_frame_idx =
-                            (self.ascii_frame_idx + 1) % self.ascii_frames.len().max(1);
-                    }
                     self.push_cli_line(format!(
                         "$ [{}/{}] {} ({}) :: {}",
                         p.completed,
@@ -337,9 +351,7 @@ impl InstallerApp {
                 WorkerEvent::InscribeFinished(Ok(report)) => {
                     self.busy = false;
                     self.progress_ratio = 1.0;
-                    if !self.ascii_frames.is_empty() {
-                        self.ascii_frame_idx = self.ascii_frames.len() - 1;
-                    }
+                    self.pieces_done = self.pieces_total.max(report.items.len());
                     self.status_line = format!(
                         "INSCRIBED {} ARTIFACT(S) — USER PRESETS UNTOUCHED · RE-SCAN DAW",
                         report.items.len()
@@ -422,7 +434,9 @@ impl InstallerApp {
 
         self.busy = true;
         self.install_mode = true;
-        self.ascii_frame_idx = 0;
+        self.portal_kind = self.portal_kind.next();
+        self.pieces_done = 0;
+        self.pieces_total = slugs.len() * formats.len();
         self.install_cli_lines.clear();
         self.push_cli_line(format!(
             "$ manifold-sync inscribe --release {} --count {}",
@@ -562,9 +576,6 @@ impl InstallerApp {
         self.poll_worker();
         self.phase += 0.08;
         self.last_audio = self.audio.snapshot();
-        if self.busy && self.install_mode && !self.ascii_frames.is_empty() {
-            self.ascii_frame_idx = ((self.phase * 0.5) as usize) % self.ascii_frames.len();
-        }
 
         let (skin_id, skin_clone) = {
             let (id, spec) = self.theme.skin_or_default(&self.active_skin);
@@ -591,6 +602,12 @@ impl InstallerApp {
                         Key::Num2 => self.set_tab(ActiveTab::Preflight),
                         Key::Num3 => self.set_tab(ActiveTab::Terminal),
                         Key::Num4 => self.set_tab(ActiveTab::Dip),
+                        Key::P => {
+                            self.cycle_portal();
+                            if self.install_mode {
+                                self.status_line = format!("PORTAL: {}", self.portal_kind.label());
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1464,7 +1481,8 @@ impl InstallerApp {
     }
 
     /// Installing Takeover Mode inside the exact same `464x258` locked viewport:
-    /// Top `installBackroomsAscii` (`464x138`) + Bottom `installCliStream` (`464x120`).
+    /// renders the unified `AsciiPortalBuffer` (`66x21` character cells) with the
+    /// live torrent/CLI ANSI status box carved directly into the cell grid.
     fn draw_install_takeover(
         &mut self,
         ui: &mut Ui,
@@ -1473,8 +1491,6 @@ impl InstallerApp {
     ) {
         let c = &skin.colors;
         let vp_rect = bone_rect(bones.viewport);
-        let ascii_rect = bone_rect(bones.install_backrooms_ascii);
-        let cli_rect = bone_rect(bones.install_cli_stream);
 
         ui.painter()
             .rect_filled(vp_rect, CornerRadius::ZERO, rgba(c.ascii_bg));
@@ -1485,66 +1501,77 @@ impl InstallerApp {
             StrokeKind::Inside,
         );
 
-        // Top: Pulsing block-shaded monospace Unicode ASCII frame (464x138, left-aligned columns!)
-        let frame_text = self
-            .ascii_frames
-            .get(self.ascii_frame_idx)
-            .map(String::as_str)
-            .unwrap_or("simulator@manifold:~/$ inscribe --atomic");
-        let ascii_font = FontId::new(9.0, FontFamily::Monospace);
-        let line_count = frame_text.lines().count().max(1) as f32;
-        let block_h = line_count * 12.5;
-        let start_y = ascii_rect.min.y + ((ascii_rect.height() - block_h) * 0.5).max(8.0);
-        let start_x = ascii_rect.min.x + 28.0;
-        for (i, line) in frame_text.lines().enumerate() {
-            let col = if i == 0 {
-                rgba(c.ascii_dim)
-            } else {
-                rgba(c.ascii_fg)
-            };
-            ui.painter().text(
-                Pos2::new(start_x, start_y + i as f32 * 12.5),
-                Align2::LEFT_TOP,
-                line,
-                ascii_font.clone(),
-                col,
-            );
+        let header = match &self.manifest {
+            Some(m) => format!(
+                "SYNC // {} ({}) · {}",
+                m.release_id,
+                m.os.to_ascii_uppercase(),
+                self.brand.product_line()
+            ),
+            None => format!(
+                "ATOMIC SYNC // {} ({})",
+                self.brand.product_line(),
+                self.preflight.os.as_str().to_uppercase()
+            ),
+        };
+        let overlay = PortalOverlayStatus {
+            header,
+            progress: self.progress_ratio,
+            pieces_done: self.pieces_done,
+            pieces_total: self.pieces_total,
+            lines: self.install_cli_lines.clone(),
+        };
+        self.portal_buf
+            .render(self.portal_kind, self.phase * 0.75, Some(&overlay));
+
+        // Paint every (col, row) cell directly from AsciiPortalBuffer using the
+        // font's exact monospace glyph advance so box-drawing corners snap pixel-perfectly.
+        let cols = self.portal_buf.cols();
+        let rows = self.portal_buf.rows();
+        let font = FontId::new(10.0, FontFamily::Monospace);
+        let cell_w = ui.fonts_mut(|f| f.glyph_width(&font, 'M')).max(5.5);
+        let inner = vp_rect.shrink2(Vec2::new(4.0, 5.0));
+        let grid_w = cell_w * cols as f32;
+        let origin_x = inner.min.x + ((inner.width() - grid_w) * 0.5).max(0.0);
+        let cell_h = inner.height() / rows as f32;
+
+        for row in 0..rows {
+            let y = inner.min.y + row as f32 * cell_h;
+            let mut col = 0usize;
+            while col < cols {
+                let cell = self.portal_buf.get(col, row);
+                if cell.ch == ' ' {
+                    col += 1;
+                    continue;
+                }
+                let start_col = col;
+                let tone = cell.tone;
+                let mut run = String::new();
+                while col < cols {
+                    let cur = self.portal_buf.get(col, row);
+                    if cur.tone != tone || cur.ch == ' ' {
+                        break;
+                    }
+                    run.push(cur.ch);
+                    col += 1;
+                }
+                let x = origin_x + start_col as f32 * cell_w;
+                ui.painter().text(
+                    Pos2::new(x, y),
+                    Align2::LEFT_TOP,
+                    run,
+                    font.clone(),
+                    rgba(tone_rgba(tone, skin)),
+                );
+            }
         }
 
-        // Dashed divider line
-        ui.painter().line_segment(
-            [
-                Pos2::new(cli_rect.min.x + 6.0, cli_rect.min.y),
-                Pos2::new(cli_rect.max.x - 6.0, cli_rect.min.y),
-            ],
-            Stroke::new(1.0, rgba(c.ascii_dim)),
-        );
-
-        // Bottom: Live CLI payload stream (464x120)
-        ui.scope_builder(UiBuilder::new().max_rect(cli_rect.shrink(6.0)), |ui| {
-            ScrollArea::vertical()
-                .id_salt("install-cli-stream")
-                .max_height((cli_rect.height() - 12.0).max(60.0))
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for line in &self.install_cli_lines {
-                        let col = if line.starts_with('$') {
-                            rgba(c.accent_hi)
-                        } else if line.contains("[OK]") {
-                            rgba(c.ascii_fg)
-                        } else if line.contains("[ERR]") {
-                            rgba(c.warn)
-                        } else {
-                            rgba(c.ascii_dim)
-                        };
-                        ui.label(
-                            egui::RichText::new(line)
-                                .font(FontId::new(8.5, FontFamily::Monospace))
-                                .color(col),
-                        );
-                    }
-                });
-        });
+        // Clicking anywhere on the portal canvas cycles through all 6 portals (`[P]`)
+        let resp = ui.allocate_rect(vp_rect, Sense::click());
+        if resp.clicked() {
+            self.cycle_portal();
+            self.status_line = format!("PORTAL: {}", self.portal_kind.label());
+        }
     }
 
     fn draw_preflight_tab(&self, ui: &mut Ui, skin: &SkinSpec) -> (bool, bool) {
