@@ -1389,7 +1389,7 @@ export declare const PORT_CATALOG: {
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly unit?: string; readonly description?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];
     readonly capabilities: { readonly acceptsPcmAsset: true; readonly supportsSampleSharing: true; readonly transfersState: true };
   };
-  /** Multi-slice sample chopper with monophonic/group choke, per-slice reverse/pitch/gain, live cue commands, transient auto-slicing and directional end/wrap counts. (Pack: manifold-sampler · Category: Sources & voices · Meters: 0: playheadNorm (0..1), 1: activeSlice (-1 when idle), 2: activeVoices, 3: peak) */
+  /** Multi-slice sample chopper with monophonic/group choke, per-slice reverse/pitch/gain, live cue commands, transient auto-slicing and directional end/wrap counts. MIDI footprint is 2 * sliceCount notes: [baseNote .. baseNote + sliceCount - 1] trigger forward slices and [baseNote + sliceCount .. baseNote + 2 * sliceCount - 1] trigger reverse slices (space multiple slicers on a shared MIDI bus by at least 2 * sliceCount semitones). (Pack: manifold-sampler · Category: Sources & voices · Meters: 0: playheadNorm (0..1), 1: activeSlice (-1 when idle), 2: activeVoices, 3: peak) */
   readonly "sample-slicer": {
     readonly code: 160;
     readonly args: {  };

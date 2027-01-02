@@ -5,7 +5,7 @@
 
 use crate::ring::{Clock, Ring};
 use crate::splicer::{BandLimiter, Splicer};
-use crate::tail::{SleepGate, block_peak, glide, glide_coefficient, soft_ceiling};
+use crate::tail::{SleepGate, TailFlusher, block_peak, glide, glide_coefficient, soft_ceiling};
 use manifold_node::dsp_math::fast_exp2;
 
 pub const PARAM_COUNT: usize = 4;
@@ -37,6 +37,7 @@ pub struct PitchShifter {
     fb_dc_y: [f32; 2],
     gate: SleepGate,
     dormant_bypass: bool,
+    flusher: TailFlusher,
 }
 
 impl PitchShifter {
@@ -69,7 +70,13 @@ impl PitchShifter {
             fb_dc_y: [0.0; 2],
             gate: SleepGate::new(),
             dormant_bypass: false,
+            flusher: TailFlusher::new(),
         }
+    }
+
+    /// Arm a click-free ~3 ms wet fade-out followed by an atomic O(1) ring/splicer clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
     }
 
     fn clear_history(&mut self) {
@@ -96,6 +103,7 @@ impl PitchShifter {
         self.current = self.target;
         self.clear_history();
         self.dormant_bypass = false;
+        self.flusher.reset();
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -111,7 +119,8 @@ impl PitchShifter {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
         let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
-        let dormant = self.target[3] <= 1.0e-4
+        let dormant = !self.flusher.is_active()
+            && self.target[3] <= 1.0e-4
             && self.current[3] <= 1.0e-4
             && self.target[2] <= 1.0e-4
             && self.current[2] <= 1.0e-4;
@@ -125,7 +134,7 @@ impl PitchShifter {
             return;
         }
         let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
-        if self.gate.skip(input_peak) {
+        if !self.flusher.is_active() && self.gate.skip(input_peak) {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.current = self.target;
@@ -149,28 +158,36 @@ impl PitchShifter {
                 .read(&self.rings, self.clock, ratio, window, window);
             let dry = [in_l[frame], in_r[frame]];
             let mut wet_clean = [0.0f32; 2];
-            let mut mono = 0.0;
             for channel in 0..2 {
                 let fb_in = wet[channel];
                 let clean = fb_in - self.fb_dc_x[channel] + self.fb_dc_r * self.fb_dc_y[channel];
                 self.fb_dc_x[channel] = fb_in;
                 self.fb_dc_y[channel] = clean;
                 wet_clean[channel] = clean;
-                let fed = soft_ceiling(dry[channel] + clean * feedback, 1.5, 3.0);
-                let limited = self.band_limit.process(channel, fed);
-                self.rings[channel].put(self.clock, limited);
-                mono += limited;
             }
-            self.splicer.feed(mono);
-            self.clock.advance(1);
-            out_l[frame] = dry[0] + (wet_clean[0] - dry[0]) * mix;
-            out_r[frame] = dry[1] + (wet_clean[1] - dry[1]) * mix;
-            activity = activity.max(wet_clean[0].abs().max(wet_clean[1].abs()));
+            let (flush_scale, flush_done) = self.flusher.step();
+            let wet_out = [wet_clean[0] * flush_scale, wet_clean[1] * flush_scale];
+            if flush_done {
+                self.clear_history();
+            } else {
+                let mut mono = 0.0;
+                for channel in 0..2 {
+                    let fed = soft_ceiling(dry[channel] + wet_clean[channel] * feedback, 1.5, 3.0);
+                    let limited = self.band_limit.process(channel, fed);
+                    self.rings[channel].put(self.clock, limited);
+                    mono += limited;
+                }
+                self.splicer.feed(mono);
+                self.clock.advance(1);
+            }
+            out_l[frame] = dry[0] + (wet_out[0] - dry[0]) * mix;
+            out_r[frame] = dry[1] + (wet_out[1] - dry[1]) * mix;
+            activity = activity.max(wet_out[0].abs().max(wet_out[1].abs()));
         }
         self.fb_dc_y[0] = manifold_node::dsp_math::flush_denormal(self.fb_dc_y[0]);
         self.fb_dc_y[1] = manifold_node::dsp_math::flush_denormal(self.fb_dc_y[1]);
         let memory = self.rings[0].max_delay() as usize;
-        if self.gate.settle(activity, frames, memory) {
+        if !self.flusher.is_active() && self.gate.settle(activity, frames, memory) {
             self.clear_history();
         }
     }
@@ -362,5 +379,34 @@ mod tests {
         fresh.process_planar([&input[..2048], &input[..2048]], [&mut bl, &mut br]);
         assert_eq!(al, bl);
         assert_eq!(ar, br);
+    }
+
+    #[test]
+    fn clear_tail_fades_and_flushes_delay_history() {
+        let sr = 48_000.0;
+        let mut node = PitchShifter::new(sr, [7.0, 80.0, 0.88, 1.0]);
+        let hot: [f32; 256] =
+            std::array::from_fn(|i| 0.6 * (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin());
+        let quiet = [0.0f32; 256];
+        let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
+        for _ in 0..40 {
+            node.process_planar([&hot, &hot], [&mut l, &mut r]);
+        }
+        node.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        let pre_peak = l.iter().chain(&r).fold(0.0f32, |m, &x| m.max(x.abs()));
+        assert!(
+            pre_peak > 0.05,
+            "expected loud pitch-shifter feedback tail, got {pre_peak}"
+        );
+
+        node.trigger_clear_tail();
+        node.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+        node.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        let post_peak = l.iter().chain(&r).fold(0.0f32, |m, &x| m.max(x.abs()));
+        assert!(
+            post_peak <= 1e-6,
+            "expected cleared pitch-shifter tail <= 1e-6, got {post_peak}"
+        );
     }
 }

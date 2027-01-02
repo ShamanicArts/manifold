@@ -206,10 +206,10 @@ export function lintDevice(deviceOrProject, options = {}) {
     }
 
     // 3b. Look-back ring-buffer FX behind a zero-level send under idleSleep: true
+    const initParams = graph.initialParameters ?? [];
+    const initParamValue = (nodeId, paramId) =>
+      initParams.find((p) => p.nodeId === nodeId && p.id === paramId)?.value;
     if (graph.idleSleep === true) {
-      const initParams = graph.initialParameters ?? [];
-      const initParamValue = (nodeId, paramId) =>
-        initParams.find((p) => p.nodeId === nodeId && p.id === paramId)?.value;
       const nodeById = new Map(nodes.map((n) => [n.id, n]));
       for (const node of nodes) {
         if (!['reverse-delay', 'stutter', 'micro-looper'].includes(node.type)) continue;
@@ -242,6 +242,53 @@ export function lintDevice(deviceOrProject, options = {}) {
             column: 1,
             message: `Look-back FX "${node.type}" #${node.id} feeds a zero-level send under idleSleep: true without keepHistoryWarm — its ring buffer will sleep empty until the send opens`,
             suggestion: `Pass { config: { keepHistoryWarm: true } } on "${node.type}" so its input history stays warm behind muted parallel sends.`,
+          });
+        }
+      }
+    }
+
+    // 3c. Multiple sample-slicers sharing a MIDI bus with overlapping 2 * sliceCount ranges
+    const slicers = nodes
+      .filter((n) => n.type === 'sample-slicer')
+      .map((n) => {
+        const rawCount = initParamValue(n.id, 5);
+        const rawBase = initParamValue(n.id, 6);
+        const sliceCount = Math.min(32, Math.max(1, Math.round(rawCount ?? 16)));
+        const baseNote = Math.min(96, Math.max(0, Math.round(rawBase ?? 60)));
+        const midiSources = new Set(
+          conns
+            .filter((c) => c.to === n.id && (c.inputPort ?? c.toPort ?? 0) === 0)
+            .map((c) => `${c.from}:${c.outputPort ?? c.fromPort ?? 0}`),
+        );
+        return {
+          id: n.id,
+          sliceCount,
+          baseNote,
+          fwdHigh: Math.min(127, baseNote + sliceCount - 1),
+          revLow: baseNote + sliceCount,
+          revHigh: Math.min(127, baseNote + 2 * sliceCount - 1),
+          midiSources,
+        };
+      });
+    for (let i = 0; i < slicers.length; i++) {
+      for (let j = i + 1; j < slicers.length; j++) {
+        const a = slicers[i];
+        const b = slicers[j];
+        const sharesBus = [...a.midiSources].some((src) => b.midiSources.has(src));
+        if (!sharesBus) continue;
+        if (a.baseNote <= b.revHigh && b.baseNote <= a.revHigh) {
+          const reverseCollision = a.fwdHigh < b.baseNote || b.fwdHigh < a.baseNote;
+          diagnostics.push({
+            code: 'dsp.sample-slicer-midi-overlap',
+            severity: 'warning',
+            line: 1,
+            column: 1,
+            message:
+              `SampleSlicer #${a.id} (notes ${a.baseNote}..${a.revHigh}, rev ${a.revLow}..${a.revHigh}) and ` +
+              `SampleSlicer #${b.id} (notes ${b.baseNote}..${b.revHigh}, rev ${b.revLow}..${b.revHigh}) share a MIDI source with overlapping ` +
+              `${reverseCollision ? 'reverse-slice ' : ''}2 * sliceCount footprints`,
+            suggestion:
+              'Space sampleSlicer baseNote values by at least 2 * sliceCount semitones (or separate them with midiNoteFilter / distinct MIDI buses), because [baseNote + sliceCount .. baseNote + 2 * sliceCount - 1] triggers reverse slices.',
           });
         }
       }

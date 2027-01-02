@@ -13,7 +13,7 @@
 //!   sample become 32 short vector loops per chunk.
 
 use crate::ring::{Clock, FixedTap, Ring};
-use crate::tail::{SleepGate, block_peak, glide_coefficient};
+use crate::tail::{SleepGate, TailFlusher, block_peak, glide_coefficient};
 use crate::tank::{CHUNK, Row};
 
 pub const PARAM_COUNT: usize = 8;
@@ -285,6 +285,7 @@ pub struct EarlyReflections {
     clock: Clock,
     tone: [Tone; 2],
     gate: SleepGate,
+    flusher: TailFlusher,
 }
 
 impl EarlyReflections {
@@ -312,7 +313,13 @@ impl EarlyReflections {
             clock: Clock::default(),
             tone: [Tone::default(); 2],
             gate: SleepGate::new(),
+            flusher: TailFlusher::new(),
         }
+    }
+
+    /// Arm a click-free ~3 ms wet fade-out followed by an atomic O(1) ring/tone clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
     }
 
     /// Installs a custom user tap table (`[left_ms, right_ms, gain, ...]`, 1..=16 taps)
@@ -352,6 +359,7 @@ impl EarlyReflections {
     pub fn reset(&mut self) {
         self.clear_history();
         self.land_controls();
+        self.flusher.reset();
     }
 
     /// Empty the reflection memory in O(1).
@@ -391,6 +399,7 @@ impl EarlyReflections {
         self.room_xfade = previous.room_xfade;
         self.settled = None;
         self.gate = previous.gate;
+        self.flusher = previous.flusher;
         true
     }
 
@@ -498,7 +507,7 @@ impl EarlyReflections {
             .min(out_r.len());
         let input = [&input[0][..frames], &input[1][..frames]];
         let input_peak = block_peak(input);
-        if self.gate.skip(input_peak) {
+        if !self.flusher.is_active() && self.gate.skip(input_peak) {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.land_controls();
@@ -531,7 +540,7 @@ impl EarlyReflections {
             for (ring, channel) in self.rings.iter_mut().zip(input) {
                 ring.put_block(self.clock, &channel[start..end]);
             }
-            let sums = self.reflect(&before, count);
+            let mut sums = self.reflect(&before, count);
             self.clock.advance(count);
 
             let per_frame = 1.0 / count as f32;
@@ -541,20 +550,28 @@ impl EarlyReflections {
             for i in 0..count {
                 mix += mix_step;
                 width += width_step;
-                let left = self.tone[0].process(sums[0][i], damp_k, cut_k);
-                let right = self.tone[1].process(sums[1][i], damp_k, cut_k);
+                let (flush_scale, flush_done) = self.flusher.step();
+                let left = self.tone[0].process(sums[0][i], damp_k, cut_k) * flush_scale;
+                let right = self.tone[1].process(sums[1][i], damp_k, cut_k) * flush_scale;
                 let mid = 0.5 * (left + right);
                 let side = 0.5 * (left - right) * width;
                 out_l[start + i] = input[0][start + i] * (1.0 - mix) + (mid + side) * mix;
                 out_r[start + i] = input[1][start + i] * (1.0 - mix) + (mid - side) * mix;
                 activity = activity.max(left.abs()).max(right.abs());
+                if flush_done {
+                    self.clear_history();
+                    for k in (i + 1)..count {
+                        sums[0][k] = 0.0;
+                        sums[1][k] = 0.0;
+                    }
+                }
             }
             start = end;
         }
         let memory = (self.glides.pre_delay_ms + MAX_CUSTOM_TAP_MS * self.glides.size)
             * 0.001
             * self.sample_rate;
-        if self.gate.settle(activity, frames, memory as usize + 64) {
+        if !self.flusher.is_active() && self.gate.settle(activity, frames, memory as usize + 64) {
             self.clear_history();
         }
     }
@@ -648,6 +665,40 @@ mod tests {
         assert!(
             peak_l > 0.15 && peak_r > 0.15 && quiet_before < 1e-4,
             "custom tap table must hit exact L=10ms / R=15ms taps: peak_l={peak_l}, peak_r={peak_r}, before={quiet_before}"
+        );
+    }
+
+    #[test]
+    fn clear_tail_fades_and_flushes_reflections() {
+        let sr = 48_000.0;
+        let mut init = DEFAULTS;
+        init[0] = 5.0; // Cathedral
+        init[1] = 2.0; // large size (~250+ ms reflections)
+        init[2] = 40.0; // pre-delay
+        init[6] = 1.0; // full wet
+        let mut er = EarlyReflections::new(sr, init);
+        let hot: [f32; 256] =
+            std::array::from_fn(|i| 0.7 * (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin());
+        let quiet = [0.0f32; 256];
+        let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
+        for _ in 0..40 {
+            er.process_planar([&hot, &hot], [&mut l, &mut r]);
+        }
+        er.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        let pre_peak = l.iter().chain(&r).fold(0.0f32, |m, &x| m.max(x.abs()));
+        assert!(
+            pre_peak > 0.05,
+            "expected loud early-reflections tail before flush, got {pre_peak}"
+        );
+
+        er.trigger_clear_tail();
+        er.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+        er.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        let post_peak = l.iter().chain(&r).fold(0.0f32, |m, &x| m.max(x.abs()));
+        assert!(
+            post_peak <= 1e-6,
+            "expected cleared early-reflections tail <= 1e-6, got {post_peak}"
         );
     }
 }

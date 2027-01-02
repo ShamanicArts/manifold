@@ -40,7 +40,7 @@ export const NODE_METADATA = {
   'sample-slicer': {
     category: 'Sources & voices',
     description:
-      'Multi-slice sample chopper with monophonic/group choke, per-slice reverse/pitch/gain, live cue commands, transient auto-slicing and directional end/wrap counts.',
+      'Multi-slice sample chopper with monophonic/group choke, per-slice reverse/pitch/gain, live cue commands, transient auto-slicing and directional end/wrap counts. MIDI footprint is 2 * sliceCount notes: [baseNote .. baseNote + sliceCount - 1] trigger forward slices and [baseNote + sliceCount .. baseNote + 2 * sliceCount - 1] trigger reverse slices (space multiple slicers on a shared MIDI bus by at least 2 * sliceCount semitones).',
   },
   'sine-bank': {
     category: 'Sources & voices',
