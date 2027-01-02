@@ -73,7 +73,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
 }
 
 use crate::ring::{Clock, MAX_CHUNK, Ring};
-use crate::tail::{SILENCE, SleepGate, block_peak, soft_ceiling};
+use crate::tail::{SILENCE, SleepGate, TailFlusher, block_peak, soft_ceiling};
 use manifold_node::dsp_math::{QuadraturePhasor, fast_tanh, wrap_tau_f64};
 use manifold_node::simd::Simd4;
 
@@ -122,6 +122,7 @@ pub struct ModDelay {
     cached_lp_g: f32,
     host_bpm: f64,
     gate: SleepGate,
+    flusher: TailFlusher,
 }
 
 impl ModDelay {
@@ -185,6 +186,7 @@ impl ModDelay {
             cached_lp_g: lp_g,
             host_bpm: 120.0,
             gate: SleepGate::new(),
+            flusher: TailFlusher::new(),
             target,
         }
     }
@@ -194,6 +196,11 @@ impl ModDelay {
         let clamped = hz.clamp(10.0, sr * 0.45);
         let g = (std::f32::consts::PI * clamped / sr).tan();
         g / (1.0 + g)
+    }
+
+    /// Arm a click-free ~3 ms raised-cosine wet fade-out followed by O(1) line clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
     }
 
     pub fn set_host_bpm(&mut self, bpm: f64) {
@@ -218,6 +225,7 @@ impl ModDelay {
 
     pub fn reset(&mut self) {
         self.clear_history();
+        self.flusher.reset();
         self.lfo_phase = 0.0;
         self.flutter_phase = 0.0;
         self.wander1 = [0.0; 2];
@@ -282,6 +290,7 @@ impl ModDelay {
         self.freeze_mix = previous.freeze_mix;
         self.insert_mix = previous.insert_mix;
         self.drift = previous.drift;
+        self.flusher = previous.flusher;
         true
     }
 
@@ -346,7 +355,8 @@ impl ModDelay {
             input_peak = input_peak.max(block_peak([left, right]));
         }
         let frozen = self.target[13] >= 0.5 || self.freeze_mix > 1e-4;
-        if self.gate.skip(if frozen { 1.0 } else { input_peak }) {
+        let flushing = self.flusher.is_active();
+        if !flushing && self.gate.skip(if frozen { 1.0 } else { input_peak }) {
             output[0][..frames].fill(0.0);
             output[1][..frames].fill(0.0);
             if let Some(ref mut send_bus) = send {
@@ -423,6 +433,7 @@ impl ModDelay {
         let mod_amp = f64::from(self.mod_depth_ms) * sr_ms;
         let min_chunk_delay = (MAX_CHUNK + 4) as f64;
         let can_chunk_simd = !smooth_needed
+            && !flushing
             && tape_settled
             && xfade_settled
             && self.drift <= 1e-4
@@ -747,6 +758,10 @@ impl ModDelay {
                 (read_l, read_r)
             };
 
+            let (flush_scale, flush_done) = self.flusher.step();
+            let wet_l = wet_l * flush_scale;
+            let wet_r = wet_r * flush_scale;
+
             // Export 100%-wet delay tap to optional `send` port (for external feedback FX insert!)
             if let Some(ref mut send_bus) = send {
                 if i < send_bus[0].len() {
@@ -755,6 +770,17 @@ impl ModDelay {
                 if i < send_bus[1].len() {
                     send_bus[1][i] = wet_r;
                 }
+            }
+
+            if flush_done {
+                let in_l = input[0][i];
+                let in_r = input[1][i];
+                let m = self.mix;
+                output[0][i] = in_l * (1.0 - m) + wet_l * m;
+                output[1][i] = in_r * (1.0 - m) + wet_r * m;
+                self.clear_history();
+                self.gate.reset();
+                continue;
             }
 
             // Optional blend with external stereo feedback `insert` port BEFORE tone/sat/ping-pong

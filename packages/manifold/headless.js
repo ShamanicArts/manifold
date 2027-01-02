@@ -800,6 +800,16 @@ export async function renderDevice(
     if (typeof target === 'string') {
       const trimmed = target.trim();
       if (trimmed === 'graph' || trimmed === '0') return 0;
+      const normalizedPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+      const instances = project.instances ?? graph.instances ?? [];
+      const inst = instances.find(
+        (entry) =>
+          entry &&
+          (entry.path === trimmed ||
+            entry.path === normalizedPath ||
+            entry.path.endsWith(`/processors/${trimmed}`)),
+      );
+      if (inst && Number.isInteger(inst.nodeId)) return inst.nodeId;
       const found = (graph.nodes ?? []).find(
         (n) =>
           String(n.id) === trimmed ||

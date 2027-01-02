@@ -44,6 +44,7 @@ pub(super) enum ElemType {
     Bool,
     Clock,
     SleepGate,
+    TailFlusher,
     DcBlocker,
     Ring,
     F32Buf,
@@ -109,6 +110,7 @@ impl ElemType {
             "bool" => Some(Self::Bool),
             "Clock" => Some(Self::Clock),
             "SleepGate" => Some(Self::SleepGate),
+            "TailFlusher" => Some(Self::TailFlusher),
             "DcBlocker" => Some(Self::DcBlocker),
             "Ring" => Some(Self::Ring),
             "EventKind" => Some(Self::EventKind),
@@ -148,6 +150,7 @@ impl ElemType {
             Self::Bool => "bool".to_string(),
             Self::Clock => "Clock".to_string(),
             Self::SleepGate => "SleepGate".to_string(),
+            Self::TailFlusher => "TailFlusher".to_string(),
             Self::DcBlocker => "DcBlocker".to_string(),
             Self::Ring => "Ring".to_string(),
             Self::F32Buf => "F32Buf".to_string(),
@@ -190,6 +193,7 @@ impl ElemType {
             Self::Bool => Some("false".to_string()),
             Self::Clock => Some("clock_default()".to_string()),
             Self::SleepGate => Some("sleep_gate_new()".to_string()),
+            Self::TailFlusher => Some("tail_flusher_new()".to_string()),
             Self::Helper(idx) if helpers[idx].has_default => {
                 Some(format!("h_{}_default()", helpers[idx].name))
             }
@@ -1654,6 +1658,7 @@ impl ValueType {
             | ElemType::Bool
             | ElemType::Clock
             | ElemType::SleepGate
+            | ElemType::TailFlusher
             | ElemType::DcBlocker
             | ElemType::EventKind
             | ElemType::FixedTap

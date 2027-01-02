@@ -24,7 +24,7 @@ fn p14a_shimmer_presentation_binds_factory_and_labels_target_decay_honestly() {
         pres.resolve_against(spec),
         ResolvedPresentation::Validated(pres)
     );
-    assert_eq!(pres.parameters.len(), 6);
+    assert_eq!(pres.parameters.len(), 7);
     // Explicitly labeled as target decay, NOT measured RT60
     let fb = pres.parameter(2).unwrap();
     assert!(fb.help.contains("target decay"));

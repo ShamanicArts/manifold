@@ -10,7 +10,7 @@
 
 use crate::ring::{Clock, Ring};
 use crate::splicer::{BandLimiter, Splicer};
-use crate::tail::{DcBlocker, SleepGate, block_peak, glide_coefficient, soft_ceiling};
+use crate::tail::{DcBlocker, SleepGate, TailFlusher, block_peak, glide_coefficient, soft_ceiling};
 use crate::tank::{
     BlockAllpass, CHUNK, DelayBank, LEFT_SIGNS, LINES, MIN_DELAY, RIGHT_SIGNS, Row, SILENT_ROWS,
     Wander, collect, scatter_hadamard,
@@ -113,6 +113,8 @@ pub struct Shimmer {
     quality_tier: u8,
     eco_mix: f32,
     eco_smooth: f32,
+    freeze: bool,
+    flusher: TailFlusher,
 }
 
 impl Shimmer {
@@ -165,7 +167,14 @@ impl Shimmer {
             quality_tier: 0,
             eco_mix: 0.0,
             eco_smooth: glide_coefficient(rate, 0.01),
+            freeze: false,
+            flusher: TailFlusher::new(),
         }
+    }
+
+    /// Arm a click-free ~3 ms raised-cosine wet fade-out followed by O(1) tank clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
     }
 
     fn clear_history(&mut self) {
@@ -207,14 +216,25 @@ impl Shimmer {
         );
         self.eco_mix = if self.quality_tier >= 2 { 1.0 } else { 0.0 };
         self.clear_history();
+        self.flusher.reset();
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        if id == 6 {
+            return Some(f32::from(self.freeze));
+        }
         self.target.get(id as usize).copied()
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        if id == 6 {
+            self.freeze = value >= 0.5;
+            return true;
+        }
         set_value(&mut self.target, id, value)
     }
 
@@ -254,6 +274,8 @@ impl Shimmer {
         self.gate = previous.gate;
         self.quality_tier = previous.quality_tier;
         self.eco_mix = previous.eco_mix;
+        self.freeze = previous.freeze;
+        self.flusher = previous.flusher;
     }
 
     fn approach_targets(&mut self, frames: usize) {
@@ -353,25 +375,27 @@ impl Shimmer {
         self.lines.read(delays, frames, &mut rows);
 
         let alpha = self.tank.damp_alpha;
-        for (line, row) in rows.iter_mut().enumerate() {
-            let gain = self.tank.gains[line];
-            let mut lp = self.damped[line];
-            let dc = &mut self.line_dc[line];
-            for sample in &mut row[..frames] {
-                lp += (gain * *sample - lp) * alpha;
-                if lp.abs() < 1e-24 {
-                    lp = 0.0;
+        if !self.freeze {
+            for (line, row) in rows.iter_mut().enumerate() {
+                let gain = self.tank.gains[line];
+                let mut lp = self.damped[line];
+                let dc = &mut self.line_dc[line];
+                for sample in &mut row[..frames] {
+                    lp += (gain * *sample - lp) * alpha;
+                    if lp.abs() < 1e-24 {
+                        lp = 0.0;
+                    }
+                    *sample = dc.process(lp);
                 }
-                *sample = dc.process(lp);
+                self.damped[line] = lp;
             }
-            self.damped[line] = lp;
         }
 
         let tank_wet = collect(&rows);
         scatter_hadamard(&mut rows);
 
         let pitch_st = self.current[1];
-        let pitch_active = pitch_st.abs() > 0.01 && self.current[2] > 1e-4;
+        let pitch_active = !self.freeze && pitch_st.abs() > 0.01 && self.current[2] > 1e-4;
         let mut pitched = [[0.0f32; CHUNK]; 2];
 
         if pitch_active {
@@ -418,7 +442,7 @@ impl Shimmer {
                         soft_ceiling(0.72 * rows[2 * pair + 1][i] + in_r, 1.2, 2.2);
                 }
             }
-        } else {
+        } else if !self.freeze {
             for pair in 0..4 {
                 let ls = 0.5 * LEFT_SIGNS[pair];
                 let rs = 0.5 * RIGHT_SIGNS[pair];
@@ -442,6 +466,10 @@ impl Shimmer {
                         + 0.22 * diffused[side][i];
                 }
             }
+        } else if self.freeze {
+            for side in 0..2 {
+                wet[side][..frames].copy_from_slice(&tank_wet[side][..frames]);
+            }
         } else {
             for side in 0..2 {
                 for i in 0..frames {
@@ -457,10 +485,14 @@ impl Shimmer {
         let [out_l, out_r] = output;
         let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
-        let mut start = self
-            .gate
-            .wake_offset([&in_l[..frames], &in_r[..frames]], input_peak);
-        if self.gate.skip(input_peak) {
+        let flushing = self.flusher.is_active();
+        let mut start = if self.freeze || flushing {
+            0
+        } else {
+            self.gate
+                .wake_offset([&in_l[..frames], &in_r[..frames]], input_peak)
+        };
+        if !self.freeze && !flushing && self.gate.skip(input_peak) {
             start = frames;
         }
         if start > 0 {
@@ -480,14 +512,30 @@ impl Shimmer {
         }
         let mut activity = input_peak;
         while start < frames {
-            let end = (start + self.chunk).min(frames);
+            let chunk_limit = if self.flusher.is_active() {
+                self.chunk.min(self.flusher.remaining())
+            } else {
+                self.chunk
+            };
+            let end = (start + chunk_limit).min(frames);
             let n = end - start;
             let mix_before = self.current[3];
             self.approach_targets(n);
             let mix_after = self.current[3];
             let mix_step = (mix_after - mix_before) / n as f32;
             let dry = [&in_l[start..end], &in_r[start..end]];
-            let wet = self.process_chunk(dry);
+            let mut wet = self.process_chunk(dry);
+            let mut flush_done = false;
+            if self.flusher.is_active() {
+                for i in 0..n {
+                    let (scale, done) = self.flusher.step();
+                    wet[0][i] *= scale;
+                    wet[1][i] *= scale;
+                    if done {
+                        flush_done = true;
+                    }
+                }
+            }
             let mut mix = mix_before;
             for i in 0..n {
                 mix += mix_step;
@@ -497,16 +545,21 @@ impl Shimmer {
                 out_r[start + i] = dry[1][i] + (wr - dry[1][i]) * mix;
                 activity = activity.max(wl.abs()).max(wr.abs());
             }
+            if flush_done {
+                self.clear_history();
+            }
             start = end;
         }
 
-        let hidden = self
-            .damped
-            .iter()
-            .fold(activity, |peak, state| peak.max(state.abs()));
-        let memory = (0.35 * self.sample_rate) as usize;
-        if self.gate.settle(hidden, frames, memory) {
-            self.clear_history();
+        if !self.freeze {
+            let hidden = self
+                .damped
+                .iter()
+                .fold(activity, |peak, state| peak.max(state.abs()));
+            let memory = (0.35 * self.sample_rate) as usize;
+            if self.gate.settle(hidden, frames, memory) {
+                self.clear_history();
+            }
         }
     }
 }
@@ -589,5 +642,39 @@ mod tests {
             node.process_planar([&quiet, &quiet], [&mut l, &mut r]);
         }
         assert!(node.gate.skip(0.0));
+    }
+
+    #[test]
+    fn freeze_holds_and_clear_tail_flushes_shimmer_cleanly() {
+        let mut node = Shimmer::new(48_000.0, [0.7, 12.0, 0.95, 1.0, 0.2, 8000.0]);
+        let burst: Vec<f32> = (0..4800)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 330.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let (mut l, mut r) = (vec![0.0_f32; 4800], vec![0.0_f32; 4800]);
+        node.process_planar([&burst, &burst], [&mut l, &mut r]);
+
+        assert!(node.set_parameter(6, 1.0)); // freeze = On
+        let quiet = vec![0.0_f32; 4800];
+        for _ in 0..10 {
+            node.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        }
+        let frozen_rms = (l.iter().map(|s| s * s).sum::<f32>() / l.len() as f32).sqrt();
+        assert!(
+            frozen_rms > 0.01,
+            "frozen shimmer must sustain energy: rms={frozen_rms}"
+        );
+
+        node.trigger_clear_tail();
+        let silence = [0.0_f32; 512];
+        let (mut fl, mut fr) = ([0.0_f32; 512], [0.0_f32; 512]);
+        node.process_planar([&silence, &silence], [&mut fl, &mut fr]);
+        let after_4ms = fl[192..]
+            .iter()
+            .chain(&fr[192..])
+            .fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(
+            after_4ms < 1e-6,
+            "CMD_CLEAR_TAIL must flush frozen shimmer within 4 ms, got {after_4ms}"
+        );
     }
 }

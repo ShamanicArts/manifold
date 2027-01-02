@@ -135,6 +135,7 @@ export const ADDITIONAL_NODES = {
       { id: 2, label: 'Wet' },
       { id: 3, label: 'Dry' },
       { id: 4, label: 'Wet width' },
+      { id: 5, label: 'Freeze', choices: ['Off', 'On'], discrete: true },
     ],
   },
   'multitap-delay': {
@@ -227,6 +228,26 @@ export const ADDITIONAL_NODES = {
       { id: 1, label: 'Reverse window (ms)' },
       { id: 2, label: 'Feedback' },
       { id: 3, label: 'Wet mix' },
+      { id: 4, label: 'Time mode', choices: ['Free', 'Sync'], discrete: true },
+      {
+        id: 5,
+        label: 'Division',
+        choices: [
+          '1/32',
+          '1/16',
+          '1/8',
+          '1/4',
+          '1/2',
+          '1',
+          'dotted 1/8',
+          'dotted 1/4',
+          'triplet 1/16',
+          'triplet 1/8',
+          'triplet 1/4',
+        ],
+        discrete: true,
+      },
+      { id: 6, label: 'Tempo · BPM' },
     ],
   },
   stutter: {
@@ -253,6 +274,7 @@ export const ADDITIONAL_NODES = {
         choices: ['RecaptureOnResize', 'SubdivideLatched'],
         discrete: true,
       },
+      { id: 11, label: 'Pitch ramp (semitones)' },
     ],
   },
   'pitch-shifter': {
@@ -273,6 +295,7 @@ export const ADDITIONAL_NODES = {
       { id: 3, label: 'Wet mix' },
       { id: 4, label: 'Modulation' },
       { id: 5, label: 'Feedback filter (Hz)' },
+      { id: 6, label: 'Freeze', choices: ['Off', 'On'], discrete: true },
     ],
   },
   'spectrum-analyzer': {

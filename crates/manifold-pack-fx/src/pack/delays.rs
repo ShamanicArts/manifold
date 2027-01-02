@@ -27,6 +27,14 @@ impl CustomNode for MultitapDelayNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.0.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
+    }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.1)
     }
@@ -93,6 +101,10 @@ pub fn multitap_delay_factory() -> MultitapDelayFactory {
 struct ReverseDelayNode(crate::reverse_delay::ReverseDelay, u32);
 impl CustomNode for ReverseDelayNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let tr = ctx.transport();
+        if tr.valid && self.0.target_parameter(4).is_some_and(|v| v >= 0.5) {
+            self.0.set_parameter(6, tr.tempo_bpm as f32);
+        }
         let frames = ctx.frames();
         let Some(input) = ctx.input_audio(0) else {
             return;
@@ -111,6 +123,14 @@ impl CustomNode for ReverseDelayNode {
     }
     fn reset(&mut self) {
         self.0.reset();
+    }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.0.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
     }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.1)
@@ -148,6 +168,9 @@ pub fn reverse_delay_factory() -> ReverseDelayFactory {
             param(1, "windowMs", 20.0_f32, 400.0_f32, 120.0_f32, false),
             param(2, "feedback", 0.0_f32, 0.95_f32, 0.35_f32, false),
             param(3, "mix", 0.0_f32, 1.0_f32, 0.5_f32, false),
+            param(4, "tempoSync", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(5, "division", 0.0_f32, 10.0_f32, 3.0_f32, true),
+            param(6, "tempoBpm", 20.0_f32, 300.0_f32, 120.0_f32, false),
         ],
     })
 }
@@ -227,6 +250,14 @@ impl CustomNode for StereoDelayNode {
     }
     fn reset(&mut self) {
         self.inner.reset();
+    }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.inner.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
     }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.tail)
@@ -308,6 +339,14 @@ impl CustomNode for StutterNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.0.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
+    }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.1)
     }
@@ -344,7 +383,7 @@ pub fn stutter_factory() -> StutterFactory {
         ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
-            param(0, "lengthBeats", 0.0625_f32, 8.0_f32, 0.5_f32, false),
+            param(0, "lengthBeats", 0.015625_f32, 8.0_f32, 0.5_f32, false),
             param(1, "gate", 0.0_f32, 1.0_f32, 0.8_f32, false),
             param(2, "filterDecay", 0.0_f32, 1.0_f32, 0.3_f32, false),
             param(3, "pitchDecay", 0.0_f32, 1.0_f32, 0.2_f32, false),
@@ -355,6 +394,14 @@ pub fn stutter_factory() -> StutterFactory {
             param(8, "tempoSync", 0.0_f32, 1.0_f32, 0.0_f32, true),
             param(9, "triggerMode", 0.0_f32, 2.0_f32, 0.0_f32, true),
             param(10, "holdMode", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(
+                11,
+                "pitchRampSemitones",
+                -24.0_f32,
+                24.0_f32,
+                0.0_f32,
+                false,
+            ),
         ],
     })
 }
@@ -401,6 +448,14 @@ impl CustomNode for ModDelayNode {
     }
     fn reset(&mut self) {
         self.delay.reset();
+    }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.delay.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
     }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.tail)

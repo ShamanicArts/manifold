@@ -2,7 +2,7 @@
 //! echo instead of clicking.
 
 use crate::ring::{Clock, FixedTap, MAX_CHUNK as CHUNK, Ring};
-use crate::tail::{SleepGate, block_peak, glide, glide_coefficient, soft_ceiling};
+use crate::tail::{SleepGate, TailFlusher, block_peak, glide, glide_coefficient, soft_ceiling};
 
 pub const PARAM_COUNT: usize = 27;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [
@@ -71,6 +71,7 @@ pub struct MultitapDelay {
     clock: Clock,
     dormant_bypass: bool,
     gate: SleepGate,
+    flusher: TailFlusher,
 }
 
 impl MultitapDelay {
@@ -97,6 +98,7 @@ impl MultitapDelay {
             clock: Clock::default(),
             dormant_bypass: false,
             gate: SleepGate::new(),
+            flusher: TailFlusher::new(),
         };
         node.taps = node.desired_taps();
         node
@@ -111,6 +113,11 @@ impl MultitapDelay {
         set_value(&mut self.target, id, value)
     }
 
+    /// Arm a click-free ~3 ms raised-cosine wet fade-out followed by O(1) line clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
+    }
+
     pub fn reset(&mut self) {
         self.reset_to(self.target);
     }
@@ -121,6 +128,7 @@ impl MultitapDelay {
             set_value(&mut self.target, id as u32, value);
         }
         self.clear_history();
+        self.flusher.reset();
         self.dormant_bypass = false;
         self.land_controls();
     }
@@ -206,7 +214,9 @@ impl MultitapDelay {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
         let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
-        let dormant = self.target[2] <= 1e-4
+        let flushing = self.flusher.is_active();
+        let dormant = !flushing
+            && self.target[2] <= 1e-4
             && self.mix <= 1e-4
             && self.target[1] <= 1e-4
             && self.feedback <= 1e-4;
@@ -220,7 +230,7 @@ impl MultitapDelay {
             return;
         }
         let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
-        if self.gate.skip(input_peak) {
+        if !flushing && self.gate.skip(input_peak) {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.land_controls();
@@ -244,9 +254,25 @@ impl MultitapDelay {
         let mut activity = input_peak;
         let mut start = 0;
         while start < frames {
-            let end = (start + chunk).min(frames);
+            let chunk_limit = if self.flusher.is_active() {
+                chunk.min(self.flusher.remaining())
+            } else {
+                chunk
+            };
+            let end = (start + chunk_limit).min(frames);
             let count = end - start;
-            let wet = self.read_taps(&desired, sounding, count);
+            let mut wet = self.read_taps(&desired, sounding, count);
+            let mut flush_done = false;
+            if self.flusher.is_active() {
+                for i in 0..count {
+                    let (scale, done) = self.flusher.step();
+                    wet[0][i] *= scale;
+                    wet[1][i] *= scale;
+                    if done {
+                        flush_done = true;
+                    }
+                }
+            }
             let amount = 1.0 - (1.0 - self.smooth).powi(count as i32);
             glide(&mut self.feedback, self.target[1], amount, 1e-6);
             let mix_from = self.mix;
@@ -267,9 +293,15 @@ impl MultitapDelay {
                     output[start + i] = dry + (echo - dry) * mix;
                     activity = activity.max(echo.abs());
                 }
-                self.lines[channel].put_block(self.clock, &stored[..count]);
+                if !flush_done {
+                    self.lines[channel].put_block(self.clock, &stored[..count]);
+                }
             }
-            self.clock.advance(count);
+            if flush_done {
+                self.clear_history();
+            } else {
+                self.clock.advance(count);
+            }
             start = end;
         }
         let longest = desired[..sounding]

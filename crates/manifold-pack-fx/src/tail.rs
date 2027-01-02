@@ -3,6 +3,68 @@
 /// Level treated as silence: -126 dBFS, below the 20-bit noise floor.
 pub const SILENCE: f32 = 5.0e-7;
 
+/// Canonical `CustomNode::apply_command` opcode to click-freely fade out and
+/// atomically clear a reverb/delay/stutter node's wet tail (~3 ms raised cosine
+/// wet fade followed by O(1) `clear_history()`).
+pub const CMD_CLEAR_TAIL: u32 = 1;
+
+/// Zero-allocation 3 ms raised-cosine wet tail flusher.
+#[derive(Clone, Copy, Debug)]
+pub struct TailFlusher {
+    rem: usize,
+    total: usize,
+}
+
+impl Default for TailFlusher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TailFlusher {
+    pub const fn new() -> Self {
+        Self { rem: 0, total: 1 }
+    }
+
+    /// Arm a 3 ms raised-cosine wet fade-out. Idempotent while already fading.
+    #[inline]
+    pub fn arm(&mut self, sample_rate: f32) {
+        if self.rem == 0 {
+            let n = (sample_rate.max(1.0) * 0.003).round().max(1.0) as usize;
+            self.total = n;
+            self.rem = n;
+        }
+    }
+
+    #[inline]
+    pub fn reset(&mut self) {
+        self.rem = 0;
+    }
+
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.rem > 0
+    }
+
+    #[inline]
+    pub fn remaining(&self) -> usize {
+        self.rem
+    }
+
+    /// Advance one sample. Returns `(wet_scale, just_finished)`.
+    /// When `just_finished` is `true`, caller MUST call `clear_history()` immediately.
+    #[inline]
+    pub fn step(&mut self) -> (f32, bool) {
+        if self.rem == 0 {
+            return (1.0, false);
+        }
+        self.rem -= 1;
+        let frac = self.rem as f32 / self.total.max(1) as f32;
+        let gain = 0.5 - 0.5 * (std::f32::consts::PI * frac).cos();
+        (gain, self.rem == 0)
+    }
+}
+
 /// Largest absolute sample across both channels.
 #[inline]
 pub fn block_peak(block: [&[f32]; 2]) -> f32 {

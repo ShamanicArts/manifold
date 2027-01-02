@@ -2579,6 +2579,9 @@ pub(super) fn lower_call(
         }
         [ty, method] if ty == "Clock" && method == "default" => Ok("clock_default()".to_string()),
         [ty, method] if ty == "SleepGate" && method == "new" => Ok("sleep_gate_new()".to_string()),
+        [ty, method] if ty == "TailFlusher" && (method == "new" || method == "default") => {
+            Ok("tail_flusher_new()".to_string())
+        }
         [ty, method] if ty == "DcBlocker" && method == "new" && args.len() == 2 => {
             let sr = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
             let hz = lower_expr(&args[1], ctx, Some(ValueType::Elem(ElemType::F32)))?;
@@ -3199,7 +3202,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             match m.as_str() {
                 "is_finite" | "is_nan" | "contains" | "skip" | "settle" | "is_some"
                 | "is_some_and" | "is_none_or" | "all" | "any" | "is_empty" | "is_multiple_of"
-                | "same_shape" => Some(ValueType::Elem(ElemType::Bool)),
+                | "same_shape" | "is_active" => Some(ValueType::Elem(ElemType::Bool)),
                 "len" | "saturating_add" | "saturating_sub" | "next_power_of_two" => {
                     Some(ValueType::Elem(ElemType::U64))
                 }
@@ -3340,7 +3343,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                     }
                     None
                 }
-                "latency_samples" | "wake_offset" => Some(ValueType::Elem(ElemType::U64)),
+                "latency_samples" | "wake_offset" | "remaining" => {
+                    Some(ValueType::Elem(ElemType::U64))
+                }
                 "is_none" | "validate" => Some(ValueType::Elem(ElemType::Bool)),
                 "div_euclid" => infer_expr_type(&mc.receiver, ctx),
                 "step" => {
@@ -3348,6 +3353,11 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                         == Some(ValueType::Elem(ElemType::QuadraturePhasor))
                     {
                         return Some(ValueType::Tuple2(ElemType::F64, ElemType::F64));
+                    }
+                    if infer_expr_type(&mc.receiver, ctx)
+                        == Some(ValueType::Elem(ElemType::TailFlusher))
+                    {
+                        return Some(ValueType::Tuple2(ElemType::F32, ElemType::Bool));
                     }
                     None
                 }

@@ -53,7 +53,7 @@ fn p11a_shimmer_parameter_laws_edge_vectors_and_meters() {
     let factory = shimmer_factory();
     let spec = factory.spec();
     assert_eq!(spec.type_id, "manifold/shimmer");
-    assert_eq!(spec.parameters.len(), 6);
+    assert_eq!(spec.parameters.len(), 7);
 
     let mut node = factory
         .prepare(&CustomNodeConfig::default(), sr, 256)
