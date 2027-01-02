@@ -640,15 +640,79 @@ fn active_transport() -> Arc<dyn DiagnosticsTransport> {
     Arc::new(SystemDiagnosticsTransport)
 }
 
-/// Runtime env kill switch (`MANIFOLD_DIAGNOSTICS=0` / `false` / `off`).
+/// Runtime env kill switch (`MANIFOLD_DIAGNOSTICS=0` / `false` / `off`) plus
+/// the installer's persistent opt-out file (`diagnostics-killswitch.env`).
 pub fn outbound_enabled_by_env() -> bool {
-    match std::env::var("MANIFOLD_DIAGNOSTICS") {
-        Ok(v) => !matches!(
+    if let Ok(v) = std::env::var("MANIFOLD_DIAGNOSTICS")
+        && matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "off" | "no"
-        ),
-        Err(_) => true,
+        )
+    {
+        return false;
     }
+    !persistent_killswitch_disabled()
+}
+
+fn persistent_killswitch_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .map(PathBuf::from)?;
+        Some(
+            base.join("Manifold")
+                .join("installer")
+                .join("diagnostics-killswitch.env"),
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        Some(
+            home.join("Library")
+                .join("Application Support")
+                .join("Manifold")
+                .join("installer")
+                .join("diagnostics-killswitch.env"),
+        )
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let cache = std::env::var_os("XDG_CACHE_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+        Some(
+            cache
+                .join("manifold")
+                .join("installer")
+                .join("diagnostics-killswitch.env"),
+        )
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        None
+    }
+}
+
+fn persistent_killswitch_disabled() -> bool {
+    let Some(path) = persistent_killswitch_path() else {
+        return false;
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    raw.lines().any(|line| {
+        line.trim()
+            .strip_prefix("MANIFOLD_DIAGNOSTICS=")
+            .is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off" | "no"
+                )
+            })
+    })
 }
 
 /// Log a host fault locally (stderr + rotating `faults.log`), optionally queue

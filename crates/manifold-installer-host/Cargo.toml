@@ -1,0 +1,43 @@
+[package]
+name = "manifold-installer-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Generic, reusable installer host adapters for Manifold: zero-WebView native egui CPU-framebuffer window host, stock utility UI, headless CLI, and optional wry WebView JSON-RPC bridge."
+repository = "https://github.com/ShamanicArts/manifold"
+readme = "../../README.md"
+keywords = ["audio", "plugin", "installer", "egui", "manifold"]
+categories = ["multimedia::audio", "gui"]
+
+[features]
+default = []
+webview-ui = ["dep:wry", "dep:raw-window-handle", "dep:tiny_http", "dep:gtk"]
+
+[dependencies]
+manifold-installer-core = { version = "0.2.69", path = "../manifold-installer-core" }
+manifold-native-gui = { version = "0.2.69", path = "../manifold-native-gui" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+raw-window-handle = { version = "0.6", optional = true }
+tiny_http = { version = "0.12", optional = true }
+wry = { version = "0.57.0", optional = true }
+
+# Pure-Rust X11 protocol client: zero libX11, GTK, WebKitGTK, or GL in default native mode.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13.2", default-features = false }
+gtk = { version = "0.18", optional = true }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_DataExchange",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }

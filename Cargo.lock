@@ -2645,6 +2645,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-installer-core"
+version = "0.2.69"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "manifold-installer-host"
+version = "0.2.69"
+dependencies = [
+ "cc",
+ "gtk",
+ "manifold-installer-core",
+ "manifold-native-gui",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tiny_http",
+ "windows-sys 0.61.2",
+ "wry",
+ "x11rb",
+]
+
+[[package]]
 name = "manifold-io"
 version = "0.2.69"
 dependencies = [
