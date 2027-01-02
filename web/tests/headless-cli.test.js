@@ -9,6 +9,7 @@ import {
   createEffect,
   createInstrument,
   distortion,
+  limiter,
   lowPassFilter,
   modulatedSvf,
   lfo,
@@ -17,6 +18,7 @@ import {
   midiTranspose,
   voiceSynth,
 } from '@shamanicarts/manifold';
+import { inspectDeviceSource } from '@shamanicarts/manifold/ui-perception';
 import {
   renderDevice,
   analyzePitches,
@@ -543,5 +545,99 @@ test('renderDevice scales normalized (0,1] note velocities and schedules node co
         commands: [{ time: 0.01, node: 'no-such-node', opcode: 1, args: [] }],
       }),
     RangeError,
+  );
+});
+
+test('renderDevice velocityMode is strictly per-event with no sibling sniffing, and supports latency compensation', async () => {
+  const synth = createInstrument({ id: 'vel-mode-synth', name: 'VelModeSynth' });
+  const voice = synth.add('voice', voiceSynth);
+  synth.connect(synth.inputs.midi, voice.inputs.midi);
+  synth.connect(voice.outputs.out, synth.outputs.audio);
+
+  const singleOne = await renderDevice(synth, {
+    seconds: 0.15,
+    notes: [{ note: 60, velocity: 1, start: 0.01, duration: 0.08 }],
+  });
+  const mixedOneFrac = await renderDevice(synth, {
+    seconds: 0.15,
+    notes: [
+      { note: 60, velocity: 1, start: 0.01, duration: 0.08 },
+      { note: 62, velocity: 0.38, start: 0.12, duration: 0.02 },
+    ],
+  });
+  const mixedOneFracMidi = await renderDevice(synth, {
+    seconds: 0.15,
+    notes: [
+      { note: 60, velocity: 1, start: 0.01, duration: 0.08 },
+      { note: 62, velocity: 0.38, start: 0.12, duration: 0.01 },
+      { note: 64, velocity: 100, start: 0.135, duration: 0.01 },
+    ],
+  });
+  // First 0.10s (4800 frames) must be identical across all 3 schedules because note 0's velocity=1
+  // must NEVER change meaning when sibling notes are added or removed.
+  for (let i = 0; i < 4800; i++) {
+    assert.equal(singleOne.outputs[0][i], mixedOneFrac.outputs[0][i]);
+    assert.equal(singleOne.outputs[0][i], mixedOneFracMidi.outputs[0][i]);
+  }
+
+  // Explicit velocityMode: 'normalized' maps 1.0 -> MIDI 127 (much louder than MIDI 1).
+  const normOne = await renderDevice(synth, {
+    seconds: 0.15,
+    velocityMode: 'normalized',
+    notes: [{ note: 60, velocity: 1, start: 0.01, duration: 0.08 }],
+  });
+  assert.ok(normOne.stats.peak > singleOne.stats.peak * 5);
+  await assert.rejects(
+    () =>
+      renderDevice(synth, {
+        seconds: 0.1,
+        velocityMode: 'normalized',
+        notes: [{ note: 60, velocity: 100, start: 0.01, duration: 0.05 }],
+      }),
+    RangeError,
+  );
+
+  // Latency reporting & optional PDC compensation on lookahead limiter.
+  const fx = createEffect({ id: 'pdc-limiter', name: 'PdcLimiter' });
+  const lim = fx.add('lim', limiter, {
+    thresholdDb: 0,
+    softClip: 0,
+    config: { lookaheadMs: 1, truePeak: 1 },
+  });
+  fx.connect(fx.inputs.audio, lim.inputs.audio);
+  fx.connect(lim.outputs.out, fx.outputs.audio);
+
+  const raw = await renderDevice(fx, { seconds: 0.05, input: 'impulse' });
+  const comp = await renderDevice(fx, {
+    seconds: 0.05,
+    input: 'impulse',
+    compensateLatency: true,
+  });
+  assert.ok(raw.latencySamples > 0, `expected positive PDC latency, got ${raw.latencySamples}`);
+  assert.equal(comp.latencySamples, raw.latencySamples);
+  const peakIdx = (buf) => {
+    let best = 0;
+    for (let i = 1; i < buf.length; i++) {
+      if (Math.abs(buf[i]) > Math.abs(buf[best])) best = i;
+    }
+    return best;
+  };
+  assert.ok(peakIdx(raw.outputs[0]) >= raw.latencySamples - 2);
+  assert.ok(peakIdx(comp.outputs[0]) <= 2, `expected aligned peak near 0, got ${peakIdx(comp.outputs[0])}`);
+});
+
+test('inspectDeviceSource accepts executable POSIX shebangs while preserving line numbers', () => {
+  const src = `#!/usr/bin/env node
+import { createEffect, gain } from '@shamanicarts/manifold';
+export default createEffect({ id: 'shebang-fx', name: 'ShebangFX' }, (d) => {
+  const g = d.add('g', gain);
+  d.connect(d.inputs.audio, g.inputs.audio);
+  d.connect(g.outputs.out, d.outputs.audio);
+});
+`;
+  const report = inspectDeviceSource(src);
+  assert.equal(
+    report.issues.filter((i) => i.code === 'syntax-error').length,
+    0,
   );
 });

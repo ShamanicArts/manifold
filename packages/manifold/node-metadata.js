@@ -362,7 +362,8 @@ export const NODE_METADATA = {
   },
   limiter: {
     category: 'Dynamics',
-    description: 'Limits audio peaks to a threshold, with release, makeup gain and soft clipping.',
+    description:
+      'Limits audio peaks to a threshold, with release, makeup gain and soft clipping. When softClip > 0, the post-limiter tanh knee rounds peaks below thresholdDb by 20*log10(1 - 0.75*softClip*(1 - tanh(1))) (approx. -0.33 dB at default softClip=0.2, -0.51 dB at 0.32, -1.71 dB at 1.0); set softClip=0 for an exact thresholdDb brickwall ceiling.',
   },
   'stereo-delay': {
     category: 'Time & spectral',

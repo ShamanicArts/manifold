@@ -517,6 +517,8 @@ export async function renderDevice(
     automation,
     commands,
     notes = automation === undefined && commands === undefined ? null : [],
+    velocityMode = 'auto',
+    compensateLatency = false,
     wasmUrl = DEFAULT_WASM_URL,
     modules = [],
   } = {},
@@ -529,6 +531,14 @@ export async function renderDevice(
   }
   if (notes != null && !Array.isArray(notes)) {
     throw new TypeError('Expected notes to be an array');
+  }
+  if (velocityMode !== 'auto' && velocityMode !== 'midi' && velocityMode !== 'normalized') {
+    throw new RangeError(
+      `velocityMode must be 'auto', 'midi', or 'normalized', got ${String(velocityMode)}`,
+    );
+  }
+  if (typeof compensateLatency !== 'boolean') {
+    throw new TypeError('Expected compensateLatency to be a boolean');
   }
   const lowered = isDevice(deviceOrProject) ? lowerDevice(deviceOrProject) : null;
   const project = lowered
@@ -861,22 +871,23 @@ export async function renderDevice(
   const midiNode = graph.nodes.find((n) => n.type === 'midi-input');
   const events = [];
   const validateSchedule = (schedule) => {
+    const maxVelocity = velocityMode === 'normalized' ? 1 : 127;
     for (let i = 0; i < schedule.length; i++) {
       const item = schedule[i];
       if (!item || typeof item !== 'object') {
         throw new TypeError(`notes[${i}] must be an object`);
       }
       const note = item.note;
-      const velocity = item.velocity ?? 100;
+      const velocity = item.velocity ?? (velocityMode === 'normalized' ? 100 / 127 : 100);
       const channel = item.channel ?? 0;
       const start = item.start ?? 0;
       const duration = item.duration ?? 0.5;
       if (!Number.isInteger(note) || note < 0 || note > 127) {
         throw new RangeError(`notes[${i}].note must be an integer in [0, 127], got ${note}`);
       }
-      if (!Number.isFinite(velocity) || !(velocity >= 0 && velocity <= 127)) {
+      if (!Number.isFinite(velocity) || !(velocity >= 0 && velocity <= maxVelocity)) {
         throw new RangeError(
-          `notes[${i}].velocity must be a finite number in [0, 127], got ${velocity}`,
+          `notes[${i}].velocity must be a finite number in [0, ${maxVelocity}], got ${velocity}`,
         );
       }
       if (!Number.isInteger(channel) || channel < 0 || channel > 15) {
@@ -903,24 +914,24 @@ export async function renderDevice(
       { note: 63, velocity: 92, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
       { note: 67, velocity: 96, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
     ];
-    const hasFractionalUnitVel = schedule.some((item) => {
-      const v = item.velocity ?? 100;
-      return v > 0 && v < 1;
-    });
-    const allWithinUnitVel =
-      hasFractionalUnitVel && schedule.every((item) => (item.velocity ?? 1) <= 1);
     for (const item of schedule) {
       const start = item.start ?? 0;
       const duration = item.duration ?? 0.5;
       const channel = item.channel ?? 0;
-      const rawVelocity = item.velocity ?? 100;
-      const scaledVelocity =
-        rawVelocity === 0
-          ? 0
-          : (rawVelocity > 0 && rawVelocity < 1) || allWithinUnitVel
-            ? Math.max(1, Math.min(127, Math.round(rawVelocity * 127)))
-            : Math.max(1, Math.min(127, Math.round(rawVelocity)));
-      const velocity = scaledVelocity;
+      const rawVelocity = item.velocity ?? (velocityMode === 'normalized' ? 100 / 127 : 100);
+      let velocity;
+      if (rawVelocity === 0) {
+        velocity = 0;
+      } else if (velocityMode === 'normalized') {
+        velocity = Math.max(1, Math.min(127, Math.round(rawVelocity * 127)));
+      } else if (velocityMode === 'midi') {
+        velocity = Math.max(0, Math.min(127, Math.round(rawVelocity)));
+      } else if (rawVelocity > 0 && rawVelocity < 1) {
+        // Strict per-event normalized fraction (0, 1): never depends on sibling notes.
+        velocity = Math.max(1, Math.min(127, Math.round(rawVelocity * 127)));
+      } else {
+        velocity = Math.max(1, Math.min(127, Math.round(rawVelocity)));
+      }
       const onFrame = Math.max(0, Math.round(start * sampleRate));
       if (onFrame >= totalFrames) continue;
       const offFrame = Math.round((start + duration) * sampleRate);
@@ -959,6 +970,11 @@ export async function renderDevice(
     () => new Float32Array(totalFrames),
   );
 
+  const latencySamples =
+    typeof engine.manifold_latency === 'function' ? Number(engine.manifold_latency()) || 0 : 0;
+  const trimLatency = compensateLatency ? latencySamples : 0;
+  const renderFrames = totalFrames + trimLatency;
+
   let eventCursor = 0;
   let changeCursor = 0;
   let commandCursor = 0;
@@ -967,7 +983,7 @@ export async function renderDevice(
   let overBudgetBlocks = 0;
   const quantumMs = (BLOCK_FRAMES / sampleRate) * 1000;
   const dspStart = performance.now();
-  for (let frame = 0; frame < totalFrames; ) {
+  for (let frame = 0; frame < renderFrames; ) {
     // End the previous slice exactly at the control or command boundary. Keep the same
     // running plan and let each DSP node own its smoothing. Same-frame MIDI follows.
     while (changes[changeCursor]?.frame === frame) {
@@ -981,10 +997,10 @@ export async function renderDevice(
         );
       }
     }
-    const nextChange = changes[changeCursor]?.frame ?? totalFrames;
-    const nextCommand = scheduledCommands[commandCursor]?.frame ?? totalFrames;
+    const nextChange = changes[changeCursor]?.frame ?? renderFrames;
+    const nextCommand = scheduledCommands[commandCursor]?.frame ?? renderFrames;
     const boundary = Math.min(nextChange, nextCommand);
-    const count = Math.min(BLOCK_FRAMES, totalFrames - frame, boundary - frame);
+    const count = Math.min(BLOCK_FRAMES, renderFrames - frame, boundary - frame);
     if (inputChannels > 0) {
       for (let ch = 0; ch < inputChannels; ch++) {
         const src = sourceChannels[ch] ?? sourceChannels[ch % Math.max(1, sourceChannels.length)];
@@ -1016,14 +1032,24 @@ export async function renderDevice(
     blocks += 1;
     if (blockMs > maxBlockMs) maxBlockMs = blockMs;
     if (count === BLOCK_FRAMES && blockMs > quantumMs) overBudgetBlocks += 1;
-    for (let ch = 0; ch < declaredOutCount; ch++) {
-      const base = ch * CAPACITY;
-      outputs[ch].set(outputView.subarray(base, base + count), frame);
+    const copyStart = Math.max(frame, trimLatency);
+    const copyEnd = Math.min(frame + count, renderFrames);
+    if (copyEnd > copyStart) {
+      const srcOffset = copyStart - frame;
+      const copyLen = copyEnd - copyStart;
+      const dstOffset = copyStart - trimLatency;
+      for (let ch = 0; ch < declaredOutCount; ch++) {
+        const base = ch * CAPACITY;
+        outputs[ch].set(
+          outputView.subarray(base + srcOffset, base + srcOffset + copyLen),
+          dstOffset,
+        );
+      }
     }
     frame += count;
   }
   const dspMs = performance.now() - dspStart;
-  const audioSec = totalFrames / sampleRate;
+  const audioSec = renderFrames / sampleRate;
   const cpuPctOfRealtime = audioSec > 0 ? (dspMs / (audioSec * 1000)) * 100 : 0;
 
   const activeOutputs = declaredOutCount > 0 ? outputs.slice(0, declaredOutCount) : [];
@@ -1031,6 +1057,7 @@ export async function renderDevice(
     sampleRate,
     channels: declaredOutCount,
     frames: totalFrames,
+    latencySamples,
     outputs: activeOutputs,
     appliedControls,
     stats: analyzeAudio(activeOutputs, sampleRate),

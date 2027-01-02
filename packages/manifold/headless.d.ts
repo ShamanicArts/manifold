@@ -49,6 +49,15 @@ export interface HeadlessRenderOptions {
   readonly preset?: string | null;
   readonly controls?: Readonly<Record<string, number | string | boolean>>;
   readonly notes?: readonly HeadlessNoteEvent[];
+  /**
+   * How `notes[].velocity` is interpreted:
+   * - `'auto'` (default): strictly per-event; fractional `(0, 1)` scales to `1..127`, `>= 1` is MIDI `1..127` (`1` is always MIDI 1).
+   * - `'midi'`: strict `0..127` MIDI integer velocity.
+   * - `'normalized'`: strict `0..1` normalized velocity (`1` -> MIDI `127`).
+   */
+  readonly velocityMode?: 'auto' | 'midi' | 'normalized';
+  /** When true, pre-roll and trim `latencySamples` so offline renders align sample-accurately with input/MIDI. */
+  readonly compensateLatency?: boolean;
   readonly wasmUrl?: string | URL;
   readonly modules?: readonly (string | URL | WebAssembly.Module | ArrayBuffer | Uint8Array)[];
 }
@@ -112,6 +121,8 @@ export interface HeadlessRenderResult {
   readonly sampleRate: number;
   readonly channels: number;
   readonly frames: number;
+  /** Total critical-path processing latency reported by the compiled graph in samples (PDC). */
+  readonly latencySamples: number;
   readonly outputs: Float32Array[];
   /** Last requested value per path, including automation inside the rendered interval. */
   readonly appliedControls: Readonly<Record<string, number>>;
