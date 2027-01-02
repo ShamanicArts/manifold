@@ -1,0 +1,13 @@
+plan=None written=760712 tail=12s last10ms=0.000000000
+at 1s last 200ms peak=0.003133575
+at 1.58s last 200ms peak=0.000924548
+at 1.855s last 200ms peak=0.000712835
+at 2s last 200ms peak=0.000613641
+at 3s last 200ms peak=0.000239355
+at 5s last 200ms peak=0.000039839
+at 7s last 200ms peak=0.000007558
+at 9s last 200ms peak=0.000001421
+at 10s last 200ms peak=0.000000000
+at 12s last 200ms peak=0.000000000
+plan=None written=500512 tail=6.579166666666667s last10ms=0.000008565
+peak discarded=0.000009194

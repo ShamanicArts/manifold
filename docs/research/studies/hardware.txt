@@ -1,0 +1,36 @@
+v24.24.0 856e5cffa76ad1241bd1d324b3722bd2d42218de19827105148799da0b8575a5
+{
+  mode: 0,
+  factor: 1,
+  missed: 103,
+  worstCents: 5500,
+  endpoints: [ 48, 72 ]
+}
+{
+  mode: 0,
+  factor: 6,
+  missed: 0,
+  worstCents: 0.000762939453125,
+  endpoints: [ 0, 127.00000762939453 ]
+}
+{
+  mode: 1,
+  factor: 6,
+  missed: 0,
+  worstCents: 0.000762939453125,
+  endpoints: [ 0, 127.00000762939453 ]
+}
+{
+  mode: 2,
+  factor: 1,
+  missed: 115,
+  worstCents: 5500,
+  endpoints: [ 48, 72 ]
+}
+{
+  mode: 2,
+  factor: 6,
+  missed: 117,
+  worstCents: 600,
+  endpoints: [ 0, 132 ]
+}

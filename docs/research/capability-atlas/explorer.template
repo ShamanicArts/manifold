@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Manifold · Port explorer</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: #e8ebe8;
+      background: #101617;
+      font: 16px/1.45 system-ui;
+    }
+    main {
+      max-width: 1220px;
+      margin: auto;
+      padding: 3vw;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0 0 0.7em;
+    }
+    h1 {
+      font-size: clamp(24px, 4vw, 46px);
+      letter-spacing: -0.04em;
+    }
+    small,
+    a {
+      color: #8de2c6;
+    }
+    header {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    input,
+    select,
+    button {
+      font: inherit;
+      color: inherit;
+      border: 1px solid #4b5d60;
+      background: #172224;
+      border-radius: 5px;
+      padding: 9px;
+    }
+    input {
+      flex: 1;
+      min-width: 200px;
+    }
+    button {
+      text-align: left;
+      cursor: pointer;
+      width: 100%;
+      margin-bottom: 4px;
+      border-color: transparent;
+      overflow-wrap: anywhere;
+    }
+    button[aria-pressed='true'] {
+      background: #8de2c6;
+      color: #0e1d19;
+    }
+    button:hover {
+      border-color: #8de2c6;
+    }
+    :focus-visible {
+      outline: 2px solid #ffca80;
+      outline-offset: -2px;
+    }
+    section {
+      display: grid;
+      grid-template-columns: minmax(200px, 26%) 1fr;
+      gap: 2vw;
+    }
+    nav {
+      overflow: auto;
+      max-height: 70vh;
+      padding-right: 6px;
+    }
+    article {
+      min-width: 0;
+      padding: 1rem;
+      background: #1a2527;
+      border-radius: 7px;
+      overflow: auto;
+    }
+    h3 {
+      color: #ffca80;
+      font-size: 14px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      font:
+        14px/1.5 ui-monospace,
+        monospace;
+    }
+    td,
+    th {
+      text-align: left;
+      border-bottom: 1px solid #384446;
+      padding: 7px 8px;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      color: #b8d9d2;
+    }
+    #status {
+      margin: 0.9rem 0;
+      color: #b7c5c5;
+      font-size: 14px;
+    }
+    @media (max-width: 690px) {
+      section {
+        grid-template-columns: 1fr;
+      }
+      nav {
+        max-height: 23vh;
+      }
+      main {
+        padding: 16px;
+      }
+      article {
+        padding: 12px;
+      }
+    }
+  </style>
+  <main>
+    <small>Manifold / v0.2.50 · a4fb43f8</small>
+    <h1>Port explorer</h1>
+    <header>
+      <input
+        id="query"
+        type="search"
+        placeholder="Find a node, parameter or capability"
+        aria-label="Search"
+      />
+      <select id="kind" aria-label="Collection">
+        <option value="nodes">Graph types</option>
+        <option value="widgets">Widgets</option>
+        <option value="binaries">Wasm modules</option>
+      </select>
+      <select id="filter" aria-label="Port filter">
+        <option value="">Any port</option>
+      </select>
+    </header>
+    <p id="status" role="status"></p>
+    <section>
+      <nav aria-label="Results"></nav>
+      <article aria-label="Selected item"></article>
+    </section>
+  </main>
+  <script type="application/json" id="data">
+    <!--DATA-->
+  </script>
+  <script>
+    const db = JSON.parse(document.querySelector('#data').textContent);
+    const get = (selector) => document.querySelector(selector);
+    const kind = get('#kind'),
+      filter = get('#filter'),
+      input = get('#query'),
+      nav = get('nav'),
+      detail = get('article');
+    const add = (parent, tag, text) => {
+      const el = document.createElement(tag);
+      if (text !== undefined) el.textContent = text;
+      parent.append(el);
+      return el;
+    };
+    const format = (value) => JSON.stringify(value, null, 2);
+    for (const direction of ['inputs', 'outputs']) {
+      const signals = db.summary[direction === 'inputs' ? 'inputsExceptParameters' : 'outputs'];
+      for (const signal of Object.keys(signals)) {
+        add(filter, 'option', (direction === 'inputs' ? 'In · ' : 'Out · ') + signal).value =
+          direction + ' ' + signal;
+      }
+    }
+    function show(row, button) {
+      for (const item of nav.children) item.setAttribute('aria-pressed', String(item === button));
+      detail.replaceChildren();
+      add(detail, 'small', row.category ?? kind.value);
+      add(detail, 'h2', row.type ?? row.id ?? row.file);
+      if (row.description) add(detail, 'p', row.description);
+      if (!row.parameters) {
+        add(detail, 'pre', format(row));
+        return;
+      }
+      const link = add(detail, 'a', 'Source at line ' + row.line);
+      link.href =
+        'https://github.com/ShamanicArts/manifold/blob/a4fb43f8a12717906d6989b78d689845373996e7/packages/manifold/catalog.generated.js#L' +
+        row.line;
+      const table = (head, items) => {
+        const t = add(detail, 'table'),
+          h = add(t, 'tr');
+        for (const k of head) add(h, 'th', k);
+        for (const item of items) {
+          const tr = add(t, 'tr');
+          for (const v of item) add(tr, 'td', v ?? '—');
+        }
+      };
+      add(detail, 'h3', 'Signal ports');
+      table(
+        ['Direction', 'Name', 'Kind'],
+        ['inputs', 'outputs'].flatMap((k) => row[k].map((p) => [k, p.name, p.signal])),
+      );
+      if (row.parameters.length) {
+        add(detail, 'h3', 'Parameter sockets · default configuration');
+        table(
+          ['ID', 'Name', 'Min', 'Default', 'Max', 'Step / unit'],
+          row.parameters.map((p) => [
+            p.id,
+            p.name,
+            p.min,
+            p.default,
+            p.max,
+            p.choices?.join(' / ') ?? (p.discrete ? 'Discrete' : p.unit),
+          ]),
+        );
+      }
+      add(detail, 'h3', 'Factory and declared capabilities');
+      add(
+        detail,
+        'pre',
+        format({
+          exportName: row.exportName,
+          code: row.code,
+          configuration: row.configuration,
+          capabilities: row.capabilities,
+        }),
+      );
+      add(
+        detail,
+        'p',
+        'A declared socket alone does not establish per-sample processing or host support.',
+      );
+    }
+    function update() {
+      nav.replaceChildren();
+      detail.replaceChildren();
+      const [direction, signal] = filter.value.split(' ');
+      filter.hidden = kind.value !== 'nodes';
+      const words = input.value.trim().toLowerCase().split(/\s+/);
+      const matches = db[kind.value].filter((row) => {
+        if (!filter.hidden && direction && !row[direction].some((p) => p.signal === signal))
+          return false;
+        const text = JSON.stringify(row).toLowerCase();
+        return words.every((w) => text.includes(w));
+      });
+      get('#status').textContent = matches.length + ' of ' + db[kind.value].length + ' results';
+      for (const row of matches) {
+        const button = add(nav, 'button', row.type ?? row.id ?? row.file);
+        button.onclick = () => show(row, button);
+      }
+      if (matches.length) show(matches[0], nav.firstChild);
+      else add(detail, 'p', 'No matches. Clear the search or change the filter.');
+    }
+    kind.onchange = () => {
+      filter.value = '';
+      input.value = '';
+      update();
+    };
+    filter.onchange = input.oninput = update;
+    update();
+  </script>
+</html>

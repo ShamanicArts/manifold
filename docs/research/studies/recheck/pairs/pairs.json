@@ -1,0 +1,104 @@
+{
+  "Filament": {
+    "A": {
+      "initial": -29.845,
+      "gain": 4.845,
+      "lufs": -25.0,
+      "peak": 0.154,
+      "sha256": "7b43b9902a41e1134d3f0bc2f250475b722ef40f7e649ac669f132265b3a050f"
+    },
+    "B": {
+      "initial": -29.768,
+      "gain": 4.768,
+      "lufs": -25.0,
+      "peak": 0.175,
+      "sha256": "044e4404146c3f9b0ce254fac40f250ee9fa54d0cd8ae017e2bde8802a0e0d8e"
+    },
+    "difference": 0.0160719
+  },
+  "Belfry": {
+    "A": {
+      "initial": -31.576,
+      "gain": 6.576,
+      "lufs": -24.999,
+      "peak": 0.489,
+      "sha256": "013966cd8ff74aeee941001397dcb51a113aa986ba1854e5f75759e16a3f05f2"
+    },
+    "B": {
+      "initial": -33.803,
+      "gain": 8.803,
+      "lufs": -25.002,
+      "peak": 0.596,
+      "sha256": "f6a47faff51947ed25bc793bc90be25fede58954d3021f5d2c5157cee2b19b80"
+    },
+    "difference": 0.0163841
+  },
+  "Ternion": {
+    "A": {
+      "initial": -23.101,
+      "gain": -1.899,
+      "lufs": -25.001,
+      "peak": 0.13,
+      "sha256": "bea9c9ece48a13fa5f741e6c6a2639fc3b57fad152d17aaf93951436a826b840"
+    },
+    "B": {
+      "initial": -21.724,
+      "gain": -3.276,
+      "lufs": -25.001,
+      "peak": 0.111,
+      "sha256": "5b8ada188ca87cbb878188fb1ad5c448c7455f10f47b3c4dbcfabd02e3e11251"
+    },
+    "difference": 0.0520714
+  },
+  "Kiln": {
+    "A": {
+      "initial": -18.672,
+      "gain": -6.328,
+      "lufs": -25.001,
+      "peak": 0.273,
+      "sha256": "ba11a1124c9f23d967f134e79461dc55edc0512bcaad4ffdf805afe8fefcda0f"
+    },
+    "B": {
+      "initial": -21.214,
+      "gain": -3.786,
+      "lufs": -25.0,
+      "peak": 0.205,
+      "sha256": "8c1980b8f06e9bdb6cfe7932c50143f086dda110d791d4bd257b7e83ea69962d"
+    },
+    "difference": 0.0335082
+  },
+  "Lilt": {
+    "A": {
+      "initial": -13.161,
+      "gain": -11.839,
+      "lufs": -25.001,
+      "peak": 0.088,
+      "sha256": "84da0f06ea38fe9ce741439fa4c34a873bbe6b2b29a3e48eb02df8188c950200"
+    },
+    "B": {
+      "initial": -9.686,
+      "gain": -15.314,
+      "lufs": -25.0,
+      "peak": 0.12,
+      "sha256": "98d83bfd54ee5e2ffcabc0350a79e158afa8cd096e8a153fd56292376bf07375"
+    },
+    "difference": 0.0550994
+  },
+  "Parallax": {
+    "A": {
+      "initial": -25.75,
+      "gain": 0.75,
+      "lufs": -25.0,
+      "peak": 0.195,
+      "sha256": "e354d5db44ad54a7a093a2563c979f599fb46c33ccfd2a60a67ec2fd89320880"
+    },
+    "B": {
+      "initial": -27.578,
+      "gain": 2.578,
+      "lufs": -25.002,
+      "peak": 0.177,
+      "sha256": "8fefa65cd398046941231bab4302eb90b778b84dad77a3968f339a9be4bc4016"
+    },
+    "difference": 0.0093612
+  }
+}

@@ -1,0 +1,715 @@
+{
+  "totals": {
+    "programs": 88,
+    "controls": 279,
+    "original_wrong": 54,
+    "revised_cases": 792,
+    "reloads": 1584,
+    "max_control_error": 7.629394527253197e-08,
+    "legacy_saves": 792,
+    "old_bypass_refusals": 75,
+    "old_affected": 11
+  },
+  "devices": [
+    {
+      "set": "01",
+      "name": "Belfry",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Cloister",
+        "Porcelain"
+      ],
+      "sha256": "1b0a031e650a95c1c6608bca30c0227eeaf04be39dbd7025f4880bab8ced8658",
+      "peak_48k": 0.1739358901977539,
+      "rms_48k": 0.008633489324927732,
+      "callback_peak_48k": 8.545815944671631e-06,
+      "default_restore_48k": 2.735760062932968e-09,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 6,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "01",
+      "name": "Escapement",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Split escapement",
+        "Slow pendulum"
+      ],
+      "sha256": "4eeafdfe9fe5958a00bdd5b76d0b2511af85bf7b0ac611f285a3e1ed98b20728",
+      "peak_48k": 0.18928085267543793,
+      "rms_48k": 0.010443039535154724,
+      "callback_peak_48k": 7.896870374679565e-05,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 6,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "01",
+      "name": "Filament",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Pale copper",
+        "Cold weld"
+      ],
+      "sha256": "f0589837c425b8c4bc0d1978ee8f8338673b82f7a1e7045b73afabe0772dabd9",
+      "peak_48k": 0.0929461419582367,
+      "rms_48k": 0.01634519830270903,
+      "callback_peak_48k": 0.0,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 6,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "01",
+      "name": "Ternion",
+      "programs": 3,
+      "controls": 5,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Cold glass",
+        "Half light",
+        "Ember"
+      ],
+      "sha256": "c555f098f05469b0f010f99d2428b880cdf1967cbd87aa34d2c200bb274b0181",
+      "peak_48k": 0.16097362339496613,
+      "rms_48k": 0.024697162711422138,
+      "callback_peak_48k": 8.537247776985168e-05,
+      "default_restore_48k": 7.450580596923828e-09,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 9,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "02",
+      "name": "Driftwood",
+      "programs": 3,
+      "controls": 10,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Reed bed",
+        "Four states",
+        "Root pedal"
+      ],
+      "sha256": "bcd017a2c88e60c0c537ec080c674b94df975320bfe5a3d1b48bf5262205b7f2",
+      "peak_48k": 0.2925068736076355,
+      "rms_48k": 0.062169545137585804,
+      "callback_peak_48k": 1.4901161193847656e-08,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 9,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "02",
+      "name": "Hidebound",
+      "programs": 2,
+      "controls": 6,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Thumb",
+        "Cistern"
+      ],
+      "sha256": "0361186bfafeaec229578bcc27280362cbeeb234c7513e6790c3f0060008b32d",
+      "peak_48k": 0.6732240915298462,
+      "rms_48k": 0.02076440048889005,
+      "callback_peak_48k": 2.859160304069519e-07,
+      "default_restore_48k": 7.821654435247183e-10,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 6,
+      "legacy_control_error": 4.291534427824928e-08
+    },
+    {
+      "set": "02",
+      "name": "Palisade",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Stone choir",
+        "Cut crystal"
+      ],
+      "sha256": "b497fceaeeaa4998fbb1adff16cad5bd729b71f1c67797032955fe3ad0d531e7",
+      "peak_48k": 0.18339046835899353,
+      "rms_48k": 0.020168997767685985,
+      "callback_peak_48k": 4.220753908157349e-06,
+      "default_restore_48k": 5.704350769519806e-09,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 6,
+      "legacy_control_error": 1.7881393310492655e-09
+    },
+    {
+      "set": "03",
+      "name": "Turnstile",
+      "programs": 3,
+      "controls": 9,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Five steps",
+        "Seven steps",
+        "Night bus"
+      ],
+      "sha256": "c1e875ca1023cee1bd8b858e390dbcdb0027a63a7f4c4f02e55972eb71da3e83",
+      "peak_48k": 0.12427651882171631,
+      "rms_48k": 0.02265890550292534,
+      "callback_peak_48k": 7.450580596923828e-09,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 9,
+      "legacy_control_error": 4.291534427824928e-08
+    },
+    {
+      "set": "03",
+      "name": "Umbra",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Halo reed",
+        "Window shade"
+      ],
+      "sha256": "f198fd318be35f05c7d6ba8b9730c031e35714c8180f829f0575071522b1e66d",
+      "peak_48k": 0.14091899991035461,
+      "rms_48k": 0.01649533107918979,
+      "callback_peak_48k": 5.383044481277466e-06,
+      "default_restore_48k": 1.6996636986732483e-08,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 6,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "03",
+      "name": "Undertow",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Rip current",
+        "Slack water"
+      ],
+      "sha256": "6628bf9da0d071ab1c16964af6eb3628af6694db5ef077aa9891479a408974a6",
+      "peak_48k": 0.3387095630168915,
+      "rms_48k": 0.041210934862851475,
+      "callback_peak_48k": 7.450580596923828e-07,
+      "default_restore_48k": 3.789318725466728e-08,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 6,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "03",
+      "name": "Weft",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Slow loom",
+        "Wire harp"
+      ],
+      "sha256": "420da1e189e47df50dd08b581ff7cfcd2acfc6f8a6ef938c49068a11f89ccc35",
+      "peak_48k": 0.33535200357437134,
+      "rms_48k": 0.037442629832750846,
+      "callback_peak_48k": 1.0505318641662598e-06,
+      "default_restore_48k": 2.3469328880310059e-07,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "04",
+      "name": "Dovetail",
+      "programs": 3,
+      "controls": 8,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Loose grain",
+        "Mortise",
+        "Lantern hall"
+      ],
+      "sha256": "644c5bde2c0fa635cbeb01f3de00990704dd12c21ef44760a4085ec71597b084",
+      "peak_48k": 0.5619461536407471,
+      "rms_48k": 0.02369237718178687,
+      "callback_peak_48k": 1.4156103134155273e-07,
+      "default_restore_48k": 1.57160684466362e-09,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "04",
+      "name": "Quill",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Dry brush",
+        "Slow ink"
+      ],
+      "sha256": "7afc3f08f34c87655f7ee2f39d9994d58d877e391c04103aba0effd664f8271a",
+      "peak_48k": 0.20923076570034027,
+      "rms_48k": 0.025282859792742075,
+      "callback_peak_48k": 1.7136335372924805e-07,
+      "default_restore_48k": 3.259629011154175e-09,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 6,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "04",
+      "name": "Relay",
+      "programs": 3,
+      "controls": 8,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Signal box",
+        "Sucked glass",
+        "Pinwheel"
+      ],
+      "sha256": "c5fbf50ed35e1d52f18c6c5d4e586ac2a7f04880ddb140d2b813a5a22e69435d",
+      "peak_48k": 0.7678506374359131,
+      "rms_48k": 0.056708358073751707,
+      "callback_peak_48k": 1.4416873455047607e-06,
+      "default_restore_48k": 5.625770427286625e-08,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 4.291534427824928e-08
+    },
+    {
+      "set": "04",
+      "name": "Soundboard",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Felt print",
+        "Glass frame"
+      ],
+      "sha256": "22d7b8cfcd43d1b39ebce8b223da7b33b59cf97d7277e077ec1d5bc48119e70f",
+      "peak_48k": 0.4766634702682495,
+      "rms_48k": 0.06719334587454932,
+      "callback_peak_48k": 2.4586915969848633e-07,
+      "default_restore_48k": 1.6079866327345371e-09,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "05",
+      "name": "Arcflash",
+      "programs": 3,
+      "controls": 6,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Soft contact",
+        "Burnished steel",
+        "Flicker"
+      ],
+      "sha256": "ea53138bff660d0bbaa88d1abe6884b327d49dda54af97edbb835a4fb10c22e3",
+      "peak_48k": 0.11192598193883896,
+      "rms_48k": 0.007822294019115248,
+      "callback_peak_48k": 0.0005277786403894424,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 4.291534427824928e-08
+    },
+    {
+      "set": "05",
+      "name": "Rookery",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Perch",
+        "Flurry"
+      ],
+      "sha256": "d6be7cca6096f2fb1169f22d7102349395501e39c3d45654178f0fbcaef1775a",
+      "peak_48k": 0.17561234533786774,
+      "rms_48k": 0.005232085671545574,
+      "callback_peak_48k": 0.0,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "05",
+      "name": "Spindle",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Single turn",
+        "Shuttle"
+      ],
+      "sha256": "93ffd7be562a746fa69fd7bc47f1c0ef69e9f97e5549b4962d0ae4f543132ae2",
+      "peak_48k": 0.3472646176815033,
+      "rms_48k": 0.021391129721386105,
+      "callback_peak_48k": 2.3469328880310059e-07,
+      "default_restore_48k": 3.14321368932724e-09,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "05",
+      "name": "Starling",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Hedgerow",
+        "Above water"
+      ],
+      "sha256": "5ca06d104a67d693e03a7a9a8823335b61cd3d8a267aa329642308a5df616da1",
+      "peak_48k": 0.6616035103797913,
+      "rms_48k": 0.038879329666056776,
+      "callback_peak_48k": 9.462237358093262e-07,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 7.629394527253197e-08
+    },
+    {
+      "set": "06",
+      "name": "Bridle",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Taut hair",
+        "Long shadows"
+      ],
+      "sha256": "55d91e39fdf0ffb992e71dd3978dc48c6557501ac57af08325f37c356626f942",
+      "peak_48k": 0.11659542471170425,
+      "rms_48k": 0.017782997671317916,
+      "callback_peak_48k": 2.7418136596679688e-06,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "06",
+      "name": "Causeway",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Stepping stones",
+        "High water"
+      ],
+      "sha256": "fa8c4cf2c1c2271c6874414faead33b521c9af80152a995072cc99db779dc74f",
+      "peak_48k": 0.21015042066574097,
+      "rms_48k": 0.003953572682815289,
+      "callback_peak_48k": 0.0008701207116246223,
+      "default_restore_48k": 1.418811734765768e-10,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "06",
+      "name": "Cirrus",
+      "programs": 3,
+      "controls": 8,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Under ice",
+        "Dust devil",
+        "High mantle"
+      ],
+      "sha256": "1c21aa0946f2c9324b66bff5b75db550c3bb6098fce697c208edc421f35f2bea",
+      "peak_48k": 0.4301416873931885,
+      "rms_48k": 0.04664097528037384,
+      "callback_peak_48k": 1.0766088962554932e-06,
+      "default_restore_48k": 3.0919909477233887e-07,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "06",
+      "name": "Kiln",
+      "programs": 3,
+      "controls": 8,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Low fire",
+        "Crackle glaze",
+        "Slapback"
+      ],
+      "sha256": "b5c2910a9ff84cc71e955a9ea1f77a28d0267cbfb90b1f82f64f9753eedd3a24",
+      "peak_48k": 0.09889920055866241,
+      "rms_48k": 0.015192312687029096,
+      "callback_peak_48k": 7.022172212600708e-06,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "07",
+      "name": "Calamus",
+      "programs": 3,
+      "controls": 8,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Chalumeau",
+        "High whistle",
+        "Split cane"
+      ],
+      "sha256": "1e99e747f5f38a4d49665c2620c929a70dfacafe658fb7efd1ab86a5852323d4",
+      "peak_48k": 0.03857893869280815,
+      "rms_48k": 0.00958907938780355,
+      "callback_peak_48k": 6.617886327831002e-08,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 3.159046171874458e-08
+    },
+    {
+      "set": "07",
+      "name": "Flywheel",
+      "programs": 2,
+      "controls": 8,
+      "original_wrong": 1,
+      "revised_cases": 18,
+      "original_programs": [
+        "Low gear",
+        "Runout"
+      ],
+      "sha256": "779a822eea22c3a5d00e62027ce710bf23f2a1409b66bc54782e249fc8381114",
+      "peak_48k": 0.4250842034816742,
+      "rms_48k": 0.048962163324555004,
+      "callback_peak_48k": 1.6391277313232422e-07,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 18,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "07",
+      "name": "Lacuna",
+      "programs": 3,
+      "controls": 14,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Courtyard",
+        "Empty sockets",
+        "Shards"
+      ],
+      "sha256": "8f7074dd39b9be6725f123fce24ae0f6cd81dcf13f851b1e75d1de6bca7c572f",
+      "peak_48k": 0.17294342815876007,
+      "rms_48k": 0.021299548577530893,
+      "callback_peak_48k": 0.0005306350067257881,
+      "default_restore_48k": 6.05359673500061e-08,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "07",
+      "name": "Syrinx",
+      "programs": 3,
+      "controls": 12,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Antiphon",
+        "Hollow fifth",
+        "Gloss"
+      ],
+      "sha256": "a0b26a8bc1f39eeacc0580b1d759bb98509255c1fabd96a8eebc56d16c095f63",
+      "peak_48k": 0.40361300110816956,
+      "rms_48k": 0.033011841939307965,
+      "callback_peak_48k": 0.0012850761413574219,
+      "default_restore_48k": 1.257285475730896e-08,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 4.291534427824928e-08
+    },
+    {
+      "set": "08",
+      "name": "Fossil",
+      "programs": 3,
+      "controls": 8,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Chisel",
+        "Dust print",
+        "Cast iron"
+      ],
+      "sha256": "815d764da7559c2a623dbc1f43c72194401226ba4f7e76f7e8270131fe5319b8",
+      "peak_48k": 0.45086929202079773,
+      "rms_48k": 0.02582437653163622,
+      "callback_peak_48k": 2.168118953704834e-06,
+      "default_restore_48k": 4.6798959374427795e-08,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.7881393310492655e-09
+    },
+    {
+      "set": "08",
+      "name": "Lilt",
+      "programs": 3,
+      "controls": 8,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Open fifth",
+        "Low chapel",
+        "Split glass"
+      ],
+      "sha256": "d05e07b99426368ba96ecb06113636ab7ea23052f829102b9e269a41130ac00d",
+      "peak_48k": 0.2134406566619873,
+      "rms_48k": 0.028103461531629122,
+      "callback_peak_48k": 1.993030309677124e-07,
+      "default_restore_48k": 5.587935447692871e-09,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "08",
+      "name": "Prism",
+      "programs": 3,
+      "controls": 8,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Diffraction",
+        "Fault line",
+        "Halo only"
+      ],
+      "sha256": "6238946d2e420dae57e3744eaa41a9543e5d25abfa7b0ed4a5ecc3c0b31e291a",
+      "peak_48k": 0.37068450450897217,
+      "rms_48k": 0.01710310869743012,
+      "callback_peak_48k": 0.001470901072025299,
+      "default_restore_48k": 5.122274160385132e-09,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "08",
+      "name": "Reedglass",
+      "programs": 3,
+      "controls": 9,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Alternator",
+        "Felt room",
+        "High glass"
+      ],
+      "sha256": "7aa97368f4e0b0eb85cdc740944805db4f57dcb780e1b9c5237288d771895c96",
+      "peak_48k": 0.09231992810964584,
+      "rms_48k": 0.008158906576548393,
+      "callback_peak_48k": 0.0,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "08",
+      "name": "Tessera",
+      "programs": 3,
+      "controls": 8,
+      "original_wrong": 2,
+      "revised_cases": 27,
+      "original_programs": [
+        "Bare tile",
+        "Felted rim",
+        "Center bloom"
+      ],
+      "sha256": "d3b18b0ec4be883f64c9e56f0b972a8f51b206e63d626f4a26b2215060033736",
+      "peak_48k": 0.2381875216960907,
+      "rms_48k": 0.01587958929569141,
+      "callback_peak_48k": 2.5331974029541016e-07,
+      "default_restore_48k": 2.270098775625229e-09,
+      "legacy_saves": 27,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "09",
+      "name": "Keel",
+      "programs": 4,
+      "controls": 8,
+      "original_wrong": 3,
+      "revised_cases": 36,
+      "original_programs": [
+        "Bare gut",
+        "Low C fork",
+        "E string",
+        "A undercurrent"
+      ],
+      "sha256": "320b27782a0cc7eaa1c48770b7d03e346a5a9aca70cd1f65df65a083ee1a4bd6",
+      "peak_48k": 0.4169377386569977,
+      "rms_48k": 0.07037537304522495,
+      "callback_peak_48k": 2.212049565741836e-08,
+      "default_restore_48k": 0.0,
+      "legacy_saves": 36,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    },
+    {
+      "set": "09",
+      "name": "Parallax",
+      "programs": 4,
+      "controls": 8,
+      "original_wrong": 3,
+      "revised_cases": 36,
+      "original_programs": [
+        "Shadow play",
+        "Bell tower",
+        "Still point",
+        "Close orbit"
+      ],
+      "sha256": "c79d9b48ceb294e1e8c788ade50fe02f581411363505c4be60aa6813fd682798",
+      "peak_48k": 0.14381854236125946,
+      "rms_48k": 0.013820296162464444,
+      "callback_peak_48k": 2.8032809495925903e-07,
+      "default_restore_48k": 1.5308614820241928e-08,
+      "legacy_saves": 36,
+      "original_bypass_rejected": 0,
+      "legacy_control_error": 1.6689300497141346e-08
+    }
+  ]
+}

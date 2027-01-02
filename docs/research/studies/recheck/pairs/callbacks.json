@@ -1,0 +1,66 @@
+{
+  "Belfry-A": {
+    "original": {
+      "peak": 0.005178947001695633,
+      "rms": 0.00014817385392343793,
+      "max_frame": 142,
+      "uneven_sha256": "c3917ebac977fb272bd96ae71c00ef4e0a18ffb1a4e9039e77c0e647ed7bdd88",
+      "fixed_sha256": "e6af1ce5976479d6beac06fd3ccd002bd9baea763c6aad58fd28146d23267c7b"
+    },
+    "revision": {
+      "peak": 1.0348856449127197e-05,
+      "rms": 4.920026419075246e-07,
+      "max_frame": 704,
+      "uneven_sha256": "67157d69fefac37764b0ab46f11aab013294c898dce5cd2688abeab34e20cbba",
+      "fixed_sha256": "18e2d9acce038afd4c0c9cbd924c5a5db8b84e827544e4142a20256663d2857e"
+    }
+  },
+  "Belfry-B": {
+    "original": {
+      "peak": 0.005311291664838791,
+      "rms": 0.00013122319903962755,
+      "max_frame": 142,
+      "uneven_sha256": "fe74cc2c71ad7e13e6d2b709104715d0ac3e3f00750739096c7de8c426914791",
+      "fixed_sha256": "6397dce90fb34969bc75073fb4832a6c3273fd870f5387acc677ba09f9ead1e0"
+    },
+    "revision": {
+      "peak": 1.0035932064056396e-05,
+      "rms": 3.9147546062090946e-07,
+      "max_frame": 704,
+      "uneven_sha256": "78673b7d9815134cc071736a7177f61a0de5dc9bc2fae5d6898deb927169427d",
+      "fixed_sha256": "dd44caca5fc9ea64b59480d2ba997f6f62d2a7fbe77ddcb7d2dec387877c01c8"
+    }
+  },
+  "Lilt-A": {
+    "original": {
+      "peak": 0.0,
+      "rms": 0.0,
+      "max_frame": null,
+      "uneven_sha256": "311c3604914a3124bfeb77e1223dfc83258147ad6771def333a1509e89c48d21",
+      "fixed_sha256": "311c3604914a3124bfeb77e1223dfc83258147ad6771def333a1509e89c48d21"
+    },
+    "revision": {
+      "peak": 0.0,
+      "rms": 0.0,
+      "max_frame": null,
+      "uneven_sha256": "311c3604914a3124bfeb77e1223dfc83258147ad6771def333a1509e89c48d21",
+      "fixed_sha256": "311c3604914a3124bfeb77e1223dfc83258147ad6771def333a1509e89c48d21"
+    }
+  },
+  "Lilt-B": {
+    "original": {
+      "peak": 0.013024412095546722,
+      "rms": 0.0020550781998158693,
+      "max_frame": 113158,
+      "uneven_sha256": "7c075a47bcdf9848cff96c4d761ff584e68401a2e949fd3c5d2ea27184e12df2",
+      "fixed_sha256": "58ed0a896ca756e6e6d13d06b83c30cfef4b195ff43a6b8d360691cd08b25023"
+    },
+    "revision": {
+      "peak": 3.993511199951172e-06,
+      "rms": 5.571344534390088e-07,
+      "max_frame": 106033,
+      "uneven_sha256": "99c2b36f22340e475e684bd42e91334bfa3229f45ebbf826565adc18cead684c",
+      "fixed_sha256": "096ccf958a8595478c0203add4c4af2d52fbbe39e4146cfb801462b2d311071b"
+    }
+  }
+}

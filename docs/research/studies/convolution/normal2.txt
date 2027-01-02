@@ -1,0 +1,21 @@
+rate=96000, callback=128, maximum actual IR frames=65536
+two maximum true stereo nodes, stagger=false, additional live heap bytes=19082576, allocation or free events in audio=0
+pair, n=1024, microseconds p50=121.694 p95=217.218 p99=499.515 max=4302.485 above_128_frame_budget=5 checksum=0.4248315
+even, n=512, microseconds p50=114.342 p95=185.210 p99=431.182 max=2404.837 above_128_frame_budget=2 checksum=0.4248315
+odd, n=512, microseconds p50=123.717 p95=226.422 p99=709.323 max=4302.485 above_128_frame_budget=3 checksum=0.4248315
+two maximum true stereo nodes, stagger=true, additional live heap bytes=19082576, allocation or free events in audio=0
+pair, n=1024, microseconds p50=119.971 p95=167.032 p99=269.087 max=1227.156 above_128_frame_budget=0 checksum=0.4252200
+even, n=512, microseconds p50=120.623 p95=165.781 p99=337.581 max=890.837 above_128_frame_budget=0 checksum=0.4252200
+odd, n=512, microseconds p50=119.340 p95=169.456 p99=238.831 max=1227.156 above_128_frame_budget=0 checksum=0.4252200
+active swap on FFT boundary, n=128, microseconds p50=102.986 p95=159.872 p99=222.707 max=267.074 above_128_frame_budget=0 checksum=0.1568442
+steady FFT boundary, n=128, microseconds p50=60.772 p95=77.537 p99=149.206 max=1348.850 above_128_frame_budget=1 checksum=0.1568442
+old echo frame 4072, oracle=0.12981604, drained=0.12981604, hard replacement=0.00000000, maximum overlap error=0.000000005
+Analytical only. Four routes, 576000 frames, direct head 256, host callback 128.
+offsets [0, 0, 0] spread False collisions {3: 1, 0: 16, 1: 12, 2: 3} peak FFT butterflies 133632 peak complex products 2309824 total complex products 2885524 immutable tail bytes 18478592
+offsets [0, 128, 384] spread False collisions {1: 21, 0: 11} peak FFT butterflies 106496 peak complex products 2179604 total complex products 2885524 immutable tail bytes 18478592
+offsets [0, 128, 384] spread True collisions {1: 21, 0: 11} peak FFT butterflies 106496 peak complex products 112732 total complex products 2885524 immutable tail bytes 18478592
+{"ir":[0,1],"frames":1,"diff":4.76837158203125e-7,"error":0}
+{"ir":[0,1,0,0],"frames":1,"diff":4.76837158203125e-7,"error":0}
+{"ir":[0,0,1,0],"frames":1,"diff":4.76837158203125e-7,"error":0}
+{"ir":[0,0],"frames":1,"diff":4.76837158203125e-7,"error":0}
+{"ir":[1,1],"frames":1,"diff":4.76837158203125e-7,"error":0}

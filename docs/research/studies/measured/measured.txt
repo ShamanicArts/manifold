@@ -1,0 +1,8 @@
+MIT KEMAR normal pinna. Bill Gardner and Keith Martin, MIT Media Laboratory, 1994.
+SimpleFreeFieldHRIR. 710 directions, 1.4 m, 512 taps x 2, 44100 Hz, zero extra delays, positive Y left.
+Nearest training direction held out 710, normalized residual -5.852 dB, 24-sample boxcar residual -10.894 dB, mean absolute interaural level error 1.068 dB, peak-lag error 3.383 frames
+Measured FOA time-domain least squares held out 710, normalized residual -0.525 dB, 24-sample boxcar residual -1.557 dB, mean absolute interaural level error 3.701 dB, peak-lag error 17.041 frames
+Measured original front/rear normalized difference -0.378 dB
+Measured FOA full fit front/rear normalized difference -2.363 dB
+Analytic Manifold FOA default front/rear normalized difference -13.726 dB
+Impulse through reference FIR versus projected taps max abs error 0.000000000

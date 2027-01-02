@@ -1,0 +1,168 @@
+{
+  "sampleRate": 48000,
+  "frames": 24000,
+  "fundamental": 196,
+  "coarse": 12,
+  "fine": 47,
+  "lambda": 0.277185858,
+  "retained": 288,
+  "budget": 1440,
+  "measurements": {
+    "center": {
+      "strike": [
+        0.5,
+        0.5,
+        0.05
+      ],
+      "pickup": [
+        0.71,
+        0.55,
+        0.04
+      ],
+      "reciprocity": 1.17808065e-13,
+      "gridReciprocity": 7.58046686e-14,
+      "consistency": 1.83685986e-12,
+      "analytic": {
+        "coarse": 1.06482363,
+        "fine": 0.731432174,
+        "discreteModes": 0.731432157,
+        "continuousModes": 0.000354977991
+      },
+      "gridError": 1.06178446,
+      "modalError": 0.000399285159,
+      "sameStateError": 0.0154584625,
+      "referenceRms": 1.08941963,
+      "modalRms": 1.08941955
+    },
+    "strikeOnly": {
+      "strike": [
+        0.23,
+        0.38,
+        0.05
+      ],
+      "pickup": [
+        0.71,
+        0.55,
+        0.04
+      ],
+      "reciprocity": 9.5652989e-14,
+      "gridReciprocity": 6.01412314e-14,
+      "consistency": 2.8533792e-12,
+      "analytic": {
+        "coarse": 1.1459212,
+        "fine": 0.653271397,
+        "discreteModes": 0.653271223,
+        "continuousModes": 0.000420377686
+      },
+      "gridError": 1.16293021,
+      "modalError": 0.000373525292,
+      "sameStateError": 0.0135101424,
+      "referenceRms": 1.37967902,
+      "modalRms": 1.37967892
+    },
+    "pickupOnly": {
+      "strike": [
+        0.5,
+        0.5,
+        0.05
+      ],
+      "pickup": [
+        0.55,
+        0.25,
+        0.04
+      ],
+      "reciprocity": 9.01722522e-14,
+      "gridReciprocity": 8.69561928e-14,
+      "consistency": 1.77783453e-12,
+      "analytic": {
+        "coarse": 1.1471146,
+        "fine": 0.775400917,
+        "discreteModes": 0.775400855,
+        "continuousModes": 0.00032448763
+      },
+      "gridError": 1.13415905,
+      "modalError": 0.000306448039,
+      "sameStateError": 0.0145270631,
+      "referenceRms": 1.05908669,
+      "modalRms": 1.05908664
+    },
+    "both": {
+      "strike": [
+        0.23,
+        0.38,
+        0.05
+      ],
+      "pickup": [
+        0.55,
+        0.25,
+        0.04
+      ],
+      "reciprocity": 8.1982886e-14,
+      "gridReciprocity": 7.66192239e-14,
+      "consistency": 2.47816109e-12,
+      "analytic": {
+        "coarse": 1.25321027,
+        "fine": 0.739314345,
+        "discreteModes": 0.739313995,
+        "continuousModes": 0.000409528665
+      },
+      "gridError": 1.22115634,
+      "modalError": 0.000491097813,
+      "sameStateError": 0.0166556944,
+      "referenceRms": 0.986327852,
+      "modalRms": 0.986327727
+    },
+    "narrowAway": {
+      "strike": [
+        0.317,
+        0.703,
+        0.014
+      ],
+      "pickup": [
+        0.706,
+        0.345,
+        0.014
+      ],
+      "reciprocity": 4.46338364e-14,
+      "gridReciprocity": 3.80810368e-14,
+      "consistency": 1.53651747e-12,
+      "analytic": {
+        "coarse": 1.5798372,
+        "fine": 1.20896885,
+        "discreteModes": 1.16074423,
+        "continuousModes": 0.32677082
+      },
+      "gridError": 1.51506799,
+      "modalError": 0.331859885,
+      "sameStateError": 0.465524805,
+      "referenceRms": 4.17880609,
+      "modalRms": 3.95406353
+    },
+    "narrowNear": {
+      "strike": [
+        0.317,
+        0.703,
+        0.014
+      ],
+      "pickup": [
+        0.332,
+        0.726,
+        0.014
+      ],
+      "reciprocity": 3.96964828e-14,
+      "gridReciprocity": 2.7401583e-14,
+      "consistency": 1.25404192e-12,
+      "analytic": {
+        "coarse": 1.48718504,
+        "fine": 1.1595197,
+        "discreteModes": 1.12321833,
+        "continuousModes": 0.337347282
+      },
+      "gridError": 1.52121287,
+      "modalError": 0.317501186,
+      "sameStateError": 0.54299855,
+      "referenceRms": 5.16139154,
+      "modalRms": 4.8928094
+    }
+  }
+}
