@@ -84,6 +84,7 @@ fn main() {
         .arg("-DCMAKE_BUILD_TYPE=Release")
         .arg("-DDRUMFORM_BUILD_TOOLS=OFF")
         .arg("-DGGML_BACKEND_DL=OFF")
+        .arg("-DGGML_NATIVE=OFF")
         .arg("-DCMAKE_CXX_VISIBILITY_PRESET=hidden")
         .arg("-DCMAKE_C_VISIBILITY_PRESET=hidden")
         .arg("-DBUILD_SHARED_LIBS=OFF")
@@ -99,6 +100,12 @@ fn main() {
             "-DDRUMFORM_CUDA={}",
             if cuda { "ON" } else { "OFF" }
         ));
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+        configure
+            .arg("-DGGML_AVX2=ON")
+            .arg("-DGGML_FMA=ON")
+            .arg("-DGGML_F16C=ON");
+    }
 
     if target_os != "windows"
         && !build.join("CMakeCache.txt").exists()
