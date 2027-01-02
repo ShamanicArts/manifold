@@ -51,7 +51,7 @@ for (const id of ids) {
     console.log(`    readonly ${direction}: readonly [${ports.join(', ')}];`);
   }
   console.log(
-    '    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];',
+    '    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly unit?: string; readonly description?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];',
   );
   if (spec.capabilities) {
     const capFields = Object.entries(spec.capabilities)

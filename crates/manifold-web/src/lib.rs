@@ -281,6 +281,11 @@ pub extern "C" fn manifold_graph_initial_parameter(
                 (NodeKind::Oscillator { amplitude, .. }, 2) => *amplitude = value.clamp(0.0, 1.0),
                 (NodeKind::NoiseGenerator { level, .. }, 0) => *level = value.clamp(0.0, 1.0),
                 (NodeKind::NoiseGenerator { color, .. }, 1) => *color = value.clamp(0.0, 1.0),
+                (NodeKind::NoiseGenerator { .. }, 2) => {
+                    if (value - 1.0).abs() > 1e-6 {
+                        return 0;
+                    }
+                }
                 (NodeKind::Lfo { waveform, .. }, 0) => {
                     *waveform = value.round().clamp(0.0, 2.0) as u32
                 }

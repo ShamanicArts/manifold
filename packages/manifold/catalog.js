@@ -19,6 +19,8 @@ export const PORT_CATALOG = Object.freeze(
             ...param,
             name: ws.name,
             label: ws.label,
+            ...(ws.unit ? { unit: ws.unit } : {}),
+            ...(ws.description ? { description: ws.description } : {}),
             ...(ws.choices ? { choices: Object.freeze([...ws.choices]) } : {}),
             ...(ws.choiceValues ? { choiceValues: Object.freeze([...ws.choiceValues]) } : {}),
           });

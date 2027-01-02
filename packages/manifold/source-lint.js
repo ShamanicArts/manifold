@@ -161,6 +161,33 @@ function checkParamObject(objExpr, primInfo, issues, contextLabel) {
     }
 
     const numVal = readNumericLiteral(prop.value);
+    const strVal = readStringLiteral(prop.value);
+    if (primInfo.spec.type === 'ring-modulator') {
+      if (
+        key === 'enabled' &&
+        (numVal === 0 || (typeof strVal === 'string' && strVal.toLowerCase() === 'off'))
+      ) {
+        const { line, column } = locOf(prop);
+        issues.push({
+          code: 'ring-modulator-enabled-mutes',
+          severity: 'warn',
+          line,
+          column,
+          message: `${contextLabel}: ringModulator "enabled: 'Off'" hard-mutes output to 0.0 (acts as a gate, not dry bypass)`,
+          suggestion: `Automate "wetMix: 0" instead if you want dry bypass; keep "enabled: 'On'" unless intentionally muting output.`,
+        });
+      } else if (key === 'spread' && numVal !== null && numVal > 0 && numVal <= 1.0) {
+        const { line, column } = locOf(prop);
+        issues.push({
+          code: 'ring-modulator-spread-degrees',
+          severity: 'warn',
+          line,
+          column,
+          message: `${contextLabel}: ringModulator "spread: ${numVal}" is in degrees (0..180 deg), not normalized 0..1`,
+          suggestion: `Pass carrier phase offset in degrees (e.g. spread: ${Math.round(numVal * 180)} for ${Math.round(numVal * 100)}% of 180 deg).`,
+        });
+      }
+    }
     if (numVal !== null && Array.isArray(pSpec.choices) && pSpec.choices.length > 0) {
       // Pure numeric choices like octaves ['1', '2', '3', '4'] or explicit choiceValues (e.g. phaser stages [6, 12]) are canonical numeric values — skip.
       const allNumericLabels = pSpec.choices.every((c) => /^-?\d+(\.\d+)?$/.test(String(c)));

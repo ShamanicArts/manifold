@@ -19,7 +19,7 @@ export const NODE_METADATA = {
   noise: {
     category: 'Sources & voices',
     description:
-      'Generates colored noise as an audio source. Polarity: color = 0.0 is bright white noise (16 kHz lowpass), color = 1.0 is dark filtered noise (600 Hz lowpass).',
+      'Generates colored noise as an audio source. Polarity: color = 0.0 is bright white noise (16 kHz lowpass), color = 1.0 is dark filtered noise (600 Hz lowpass). stereoSpread = 0.0 outputs bit-exact mono (L == R), 1.0 (default) outputs independent stereo noise.',
   },
   'midi-input': {
     category: 'MIDI',
@@ -338,7 +338,8 @@ export const NODE_METADATA = {
   },
   'ring-modulator': {
     category: 'Shape & FX',
-    description: 'Multiplies audio by a carrier to create sidebands.',
+    description:
+      'Multiplies audio by an internal carrier or external modulator bus to create sidebands. Note: enabled = "Off" hard-mutes output to 0.0 (gate, NOT dry bypass); automate wetMix = 0 for dry bypass. spread is in degrees (0..180 deg).',
   },
   'audio-fm': {
     category: 'Shape & FX',

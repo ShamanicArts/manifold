@@ -168,8 +168,19 @@ const NODE_PRESENTATION = {
       { id: 0, label: 'Carrier Hz' },
       { id: 1, label: 'Depth' },
       { id: 2, label: 'Wet mix' },
-      { id: 3, label: 'Spread' },
-      { id: 4, label: 'Enabled', choices: ['Off', 'On'] },
+      {
+        id: 3,
+        label: 'Spread',
+        unit: 'deg',
+        description: 'Stereo carrier phase offset in degrees (0..180 deg, not normalized 0..1).',
+      },
+      {
+        id: 4,
+        label: 'Enabled',
+        choices: ['Off', 'On'],
+        description:
+          'Hard output gate (Off mutes output to 0.0; automate wetMix = 0 for dry bypass).',
+      },
     ],
   },
   'audio-fm': {
@@ -600,7 +611,16 @@ const NODE_PRESENTATION = {
     label: 'Noise',
     parameters: [
       { id: 0, label: 'Level' },
-      { id: 1, label: 'Color' },
+      {
+        id: 1,
+        label: 'Color',
+        description: '0.0 = bright white (16 kHz lowpass), 1.0 = dark filtered (600 Hz lowpass).',
+      },
+      {
+        id: 2,
+        label: 'Stereo spread',
+        description: '0.0 = bit-exact mono (L == R), 1.0 = independent stereo noise.',
+      },
     ],
   },
   lfo: {

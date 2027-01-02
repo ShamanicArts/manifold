@@ -110,9 +110,11 @@ export function cmdDescribe(positionals, flags) {
       const choices = p.choices
         ? `  choices=[${p.choices.map((c, i) => `${p.choiceValues?.[i] ?? i}:${c}`).join(', ')}]`
         : '';
+      const unit = p.unit ? ` (${p.unit})` : '';
+      const desc = p.description ? ` — ${p.description}` : '';
       const kind = p.discrete ? 'int ' : '';
       console.log(
-        `    ${(p.name ?? `#${p.id}`).padEnd(18)} [${kind}${p.min}..${p.max}, def ${p.default}]  ${p.label ?? ''}${choices}`,
+        `    ${(p.name ?? `#${p.id}`).padEnd(18)} [${kind}${p.min}..${p.max}, def ${p.default}]  ${p.label ?? ''}${unit}${choices}${desc}`,
       );
     }
   }
