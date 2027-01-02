@@ -682,13 +682,23 @@ export function inspectDeviceSource(source, options = {}) {
   if (project?.signal?.nodes) {
     const nodes = project.signal.nodes;
     const nodeCount = nodes.length;
-    const maxPolyVoices = nodes.reduce((best, n) => {
-      if (n?.type !== 'voice-allocator') return best;
-      const v = Number(n.voices ?? n.config?.voices ?? n.a ?? 0);
-      return Number.isFinite(v) ? Math.max(best, v) : best;
-    }, 0);
-    const effectiveBudget =
-      maxPolyVoices >= 4 ? Math.max(maxNodes, maxPolyVoices * 64 + 96) : maxNodes;
+    let maxPolyVoices = 0;
+    let totalVoices = 0;
+    for (const n of nodes) {
+      if (n?.type !== 'voice-allocator') continue;
+      const v = Number(n.voices ?? n.config?.voices ?? n.a ?? 1);
+      if (!Number.isFinite(v) || v <= 0) continue;
+      if (v > maxPolyVoices) maxPolyVoices = v;
+      totalVoices += v;
+    }
+    const isMultiVoice = maxPolyVoices >= 4 || totalVoices >= 4;
+    const effectiveBudget = isMultiVoice
+      ? Math.max(
+          maxNodes,
+          maxPolyVoices >= 4 ? maxPolyVoices * 64 + 96 : 0,
+          totalVoices >= 4 ? totalVoices * 40 + 96 : 0,
+        )
+      : maxNodes;
     if (nodeCount > effectiveBudget) {
       issues.push({
         code: 'graph-node-budget',
@@ -696,10 +706,9 @@ export function inspectDeviceSource(source, options = {}) {
         line: 1,
         column: 1,
         message: `Compiled graph has ${nodeCount} nodes (recommended budget <= ${effectiveBudget})`,
-        suggestion:
-          maxPolyVoices >= 4
-            ? 'Ensure idleSleep and v.level() voice sleeping are wired and run `manifold verify` to measure real RT CPU.'
-            : 'Trim redundant sub-graph chains and run `manifold verify` to confirm AudioWorklet RT CPU stays within budget.',
+        suggestion: isMultiVoice
+          ? 'Ensure idleSleep and v.level() voice sleeping are wired and run `manifold verify` to measure real RT CPU.'
+          : 'Trim redundant sub-graph chains and run `manifold verify` to confirm AudioWorklet RT CPU stays within budget.',
       });
     }
   }
