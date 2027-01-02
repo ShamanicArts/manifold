@@ -188,7 +188,15 @@ impl Stutter {
                 true
             }
             9 => {
-                self.trigger_mode = value.round().clamp(0.0, 2.0) as u8;
+                let next = value.round().clamp(0.0, 2.0) as u8;
+                if next == 2 && self.trigger_mode != 2 {
+                    self.active = false;
+                    self.elapsed = 0;
+                    self.read_phase = 0.0;
+                    self.resize_xfade_rem = 0;
+                    self.active_repeat_count = 0;
+                }
+                self.trigger_mode = next;
                 true
             }
             10 => {
@@ -281,10 +289,33 @@ impl Stutter {
             _ => trigger.is_some() || gate_cv.is_some(),
         };
 
+        let external_engaging = if use_external {
+            let gate_active =
+                gate_cv.is_some_and(|g| g.iter().take(frames).any(|&v| v.is_finite() && v > 0.5));
+            let trig_rising = trigger.is_some_and(|t| {
+                let mut prev = self.prev_trigger;
+                for &raw in t.iter().take(frames) {
+                    let v = if raw.is_finite() { raw } else { 0.0 };
+                    if v > 0.5 && prev <= 0.5 {
+                        return true;
+                    }
+                    prev = v;
+                }
+                false
+            });
+            gate_active || trig_rising || self.active
+        } else {
+            false
+        };
+
         // Fast dry pass when mix has settled at 0: still records the rolling ring so
         // engaging stutter later catches live history with zero gap, while skipping
         // segment playback, lowpass, and interpolation.
-        if self.target[7] <= 1e-6 && self.current[7] <= 1e-6 && !self.flusher.is_active() {
+        if self.target[7] <= 1e-6
+            && self.current[7] <= 1e-6
+            && !self.flusher.is_active()
+            && !external_engaging
+        {
             self.current[7] = 0.0;
             for id in [0, 1, 2, 3, 4] {
                 self.current[id] = self.target[id];
@@ -308,16 +339,29 @@ impl Stutter {
             }
             self.write_index = w;
             self.active_blend = 0.0;
-            self.elapsed = self.elapsed.saturating_add(frames);
-            while self.elapsed >= self.active_seg_len {
-                self.elapsed -= self.active_seg_len;
-                let pattern_on = ((pattern >> (self.step_counter & 7)) & 1) != 0;
-                let random_on = self.next_random_float() <= self.current[4];
-                self.active = pattern_on && random_on;
-                self.active_seg_len = seg_len;
-                self.read_start = (w + size - seg_len) % size;
+            if use_external {
+                if let Some(trig) = trigger
+                    && let Some(&last) = trig.get(frames.saturating_sub(1))
+                {
+                    self.prev_trigger = if last.is_finite() { last } else { 0.0 };
+                }
+                self.active = false;
+                self.elapsed = 0;
                 self.read_phase = 0.0;
-                self.step_counter += 1;
+                self.active_repeat_count = 0;
+                self.resize_xfade_rem = 0;
+            } else {
+                self.elapsed = self.elapsed.saturating_add(frames);
+                while self.elapsed >= self.active_seg_len {
+                    self.elapsed -= self.active_seg_len;
+                    let pattern_on = ((pattern >> (self.step_counter & 7)) & 1) != 0;
+                    let random_on = self.next_random_float() <= self.current[4];
+                    self.active = pattern_on && random_on;
+                    self.active_seg_len = seg_len;
+                    self.read_start = (w + size - seg_len) % size;
+                    self.read_phase = 0.0;
+                    self.step_counter += 1;
+                }
             }
             return;
         }
@@ -1081,5 +1125,89 @@ mod tests {
             second_hit_peak > 0.45,
             "frozen slice must repeat cleanly at expanded 0.5-beat interval: peak={second_hit_peak}"
         );
+    }
+
+    #[test]
+    fn external_subdivide_latched_after_mix_zero_idle_and_clear_tail_always_latches_live_audio() {
+        let sr = 48_000.0_f32;
+        let block = 128_usize;
+        let zero = vec![0.0_f32; block];
+        let gate_low = vec![0.0_f32; block];
+        let gate_high = vec![1.0_f32; block];
+        let tone: Vec<f32> = (0..block)
+            .map(|i| 0.7 * (std::f32::consts::TAU * 330.0 * i as f32 / sr).sin())
+            .collect();
+
+        // Sweep idle durations including Clip 13's exact 21.688 s offset, keeping default
+        // `random = 0.5` so any bogus internal PRNG coin-flip in the mix==0 fast path fails!
+        for &idle_sec in &[0.5_f64, 1.9, 5.0, 21.688] {
+            let mut node = Stutter::new(sr, block, [4.0, 1.0, 0.0, 0.0, 0.5, 255.0, 120.0, 0.0]);
+            assert!(node.set_parameter(9, 2.0)); // External
+            assert!(node.set_parameter(10, 1.0)); // SubdivideLatched
+
+            let (mut ol, mut or) = (vec![0.0_f32; block], vec![0.0_f32; block]);
+            // Trigger CLEAR_TAIL while idle, then coast at mix == 0 for `idle_sec`.
+            node.trigger_clear_tail();
+            let idle_blocks = ((idle_sec * f64::from(sr)) / block as f64).round() as usize;
+            for _ in 0..idle_blocks {
+                node.process_planar_with_cv(
+                    [&zero, &zero],
+                    None,
+                    Some(&gate_low),
+                    [&mut ol, &mut or],
+                );
+            }
+            assert!(
+                !node.active,
+                "External stutter must never self-activate during mix==0 idle (idle_sec={idle_sec})"
+            );
+
+            // Feed 0.5 s (1 beat @ 120 BPM) of live audio while mix == 0, gate == 0.
+            let phrase_blocks = ((0.5 * f64::from(sr)) / block as f64).round() as usize;
+            for _ in 0..phrase_blocks {
+                node.process_planar_with_cv(
+                    [&tone, &tone],
+                    None,
+                    Some(&gate_low),
+                    [&mut ol, &mut or],
+                );
+            }
+
+            // Now latch gate = 1 and shorten to 0.25 beats (6,000 samples) while input goes silent,
+            // testing BOTH simultaneous mix=1 and gate-before-mix (gate=1 at mix=0 for 2 blocks).
+            assert!(node.set_parameter(0, 0.25));
+            for _ in 0..2 {
+                node.process_planar_with_cv(
+                    [&zero, &zero],
+                    None,
+                    Some(&gate_high),
+                    [&mut ol, &mut or],
+                );
+            }
+            assert!(
+                node.active && node.latched_seg_len >= 5_900,
+                "gate=1 at mix==0 must still latch live phrase cleanly (idle_sec={idle_sec}, active={}, latched={})",
+                node.active,
+                node.latched_seg_len
+            );
+            assert!(node.set_parameter(7, 1.0)); // mix -> 1.0
+
+            let mut looped_peak = 0.0_f32;
+            for _ in 0..200 {
+                node.process_planar_with_cv(
+                    [&zero, &zero],
+                    None,
+                    Some(&gate_high),
+                    [&mut ol, &mut or],
+                );
+                for &s in ol.iter().chain(&or) {
+                    looped_peak = looped_peak.max(s.abs());
+                }
+            }
+            assert!(
+                looped_peak > 0.4,
+                "External SubdivideLatched stutter must deterministically loop live phrase after {idle_sec}s idle (peak={looped_peak})"
+            );
+        }
     }
 }
