@@ -402,6 +402,9 @@ pub fn stutter_factory() -> StutterFactory {
                 0.0_f32,
                 false,
             ),
+            param(12, "filterMode", 0.0_f32, 2.0_f32, 0.0_f32, true),
+            param(13, "stereoSpread", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(14, "rateRamp", 0.0_f32, 1.0_f32, 0.0_f32, false),
         ],
     })
 }

@@ -211,6 +211,7 @@ export const ADDITIONAL_NODES = {
       { id: 2, label: 'Resonance Q' },
       { id: 3, label: 'Drive' },
       { id: 4, label: 'Wet mix' },
+      { id: 5, label: 'Sub bypass (Hz)' },
     ],
   },
   resonator: {
@@ -275,6 +276,14 @@ export const ADDITIONAL_NODES = {
         discrete: true,
       },
       { id: 11, label: 'Pitch ramp (semitones)' },
+      {
+        id: 12,
+        label: 'Filter mode',
+        choices: ['Lowpass', 'Highpass', 'Bandpass'],
+        discrete: true,
+      },
+      { id: 13, label: 'Stereo spread' },
+      { id: 14, label: 'Rate ramp' },
     ],
   },
   'pitch-shifter': {

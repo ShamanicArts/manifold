@@ -47,12 +47,12 @@ export interface NamedParameters {
   'modulated-gain': 'base' | 'depth';
   /** riseSamples [0..96000, def 16], fallSamples [0..96000, def 16], timeMode [int 0..1, def 0] */
   'slew-control': 'riseSamples' | 'fallSamples' | 'timeMode';
-  /** amount [-1..1, def 1], bias [-1..1, def 0] */
-  'attenuverter-bias': 'amount' | 'bias';
+  /** amount [-1..1, def 1], bias [-1..1, def 0], clampMode [int 0..1, def 0] */
+  'attenuverter-bias': 'amount' | 'bias' | 'clampMode';
   /** mode [int 0..2, def 0] */
   'sample-hold': 'mode';
-  /** input1 [0..1, def 1], input2 [0..1, def 0.5], input3 [0..1, def 0], input4 [0..1, def 0], offset [-1..1, def 0] */
-  'cv-mix': 'input1' | 'input2' | 'input3' | 'input4' | 'offset';
+  /** input1 [0..1, def 1], input2 [0..1, def 0.5], input3 [0..1, def 0], input4 [0..1, def 0], offset [-1..1, def 0], clampMode [int 0..1, def 0] */
+  'cv-mix': 'input1' | 'input2' | 'input3' | 'input4' | 'offset' | 'clampMode';
   /** direction [int 0..2, def 0], threshold [-1..1, def 0], hysteresis [0..0.5, def 0.05] */
   'cv-compare': 'direction' | 'threshold' | 'hysteresis';
   /** minimum [0..1, def 0], maximum [0..1, def 1], mode [int 0..1, def 0] */
@@ -107,8 +107,8 @@ export interface NamedParameters {
   'allpass': 'delayMs' | 'feedback';
   /** shiftHz [-5000..5000, def 0], mix [0..1, def 1] */
   'frequency-shift': 'shiftHz' | 'mix';
-  /** bendRange [0..48, def 2], mpeMode [int 0..2, def 0], mpeBendRange [0..96, def 48], voiceMode [int 0..2, def 0] */
-  'voice-allocator': 'bendRange' | 'mpeMode' | 'mpeBendRange' | 'voiceMode';
+  /** bendRange [0..48, def 2], mpeMode [int 0..2, def 0], mpeBendRange [0..96, def 48], voiceMode [int 0..2, def 0], glideMs [0..1000, def 0] */
+  'voice-allocator': 'bendRange' | 'mpeMode' | 'mpeBendRange' | 'voiceMode' | 'glideMs';
   'cv-feedback': never;
   'partial-set': never;
   /** stretch [0..1, def 0], tilt [int 0..2, def 0], normalize [int 0..1, def 0] */
@@ -171,14 +171,14 @@ export interface NamedParameters {
   'bit-crusher': 'bits' | 'rateReduction' | 'mix' | 'output' | 'logic';
   /** lowGainDb [-24..24, def 0], lowFrequencyHz [20..400, def 120], midGainDb [-24..24, def 0], midFrequencyHz [120..8000, def 1000], midQ [0.2..12, def 0.7], highGainDb [-24..24, def 0], highFrequencyHz [2000..16000, def 8000], outputDb [-24..24, def 0], mix [0..1, def 1] */
   'three-band-eq': 'lowGainDb' | 'lowFrequencyHz' | 'midGainDb' | 'midFrequencyHz' | 'midQ' | 'highGainDb' | 'highFrequencyHz' | 'outputDb' | 'mix';
-  /** vowel [0..4, def 0], shiftSemitones [-12..12, def 0], resonance [1..20, def 6], drive [0.5..8, def 1.2], mix [0..1, def 1] */
-  'formant-filter': 'vowel' | 'shiftSemitones' | 'resonance' | 'drive' | 'mix';
+  /** vowel [0..4, def 0], shiftSemitones [-12..12, def 0], resonance [1..20, def 6], drive [0.5..8, def 1.2], mix [0..1, def 1], subBypassHz [0..300, def 0] */
+  'formant-filter': 'vowel' | 'shiftSemitones' | 'resonance' | 'drive' | 'mix' | 'subBypassHz';
   /** gain [0..4, def 1], frequencyHz [20..20000, def 1000], q [0.01..500, def 10] */
   'resonator': 'gain' | 'frequencyHz' | 'q';
   /** timeMs [50..2000, def 420], windowMs [20..400, def 120], feedback [0..0.95, def 0.35], mix [0..1, def 0.5], tempoSync [int 0..1, def 0], division [int 0..10, def 3], tempoBpm [20..300, def 120] */
   'reverse-delay': 'timeMs' | 'windowMs' | 'feedback' | 'mix' | 'tempoSync' | 'division' | 'tempoBpm';
-  /** lengthBeats [0.015625..8, def 0.5], gate [0..1, def 0.8], filterDecay [0..1, def 0.3], pitchDecay [0..1, def 0.2], probability [0..1, def 0.5], pattern [int 0..255, def 255], tempoBpm [20..300, def 120], mix [0..1, def 1], tempoSync [int 0..1, def 0], triggerMode [int 0..2, def 0], holdMode [int 0..1, def 0], pitchRampSemitones [-24..24, def 0] */
-  'stutter': 'lengthBeats' | 'gate' | 'filterDecay' | 'pitchDecay' | 'probability' | 'pattern' | 'tempoBpm' | 'mix' | 'tempoSync' | 'triggerMode' | 'holdMode' | 'pitchRampSemitones';
+  /** lengthBeats [0.015625..8, def 0.5], gate [0..1, def 0.8], filterDecay [0..1, def 0.3], pitchDecay [0..1, def 0.2], probability [0..1, def 0.5], pattern [int 0..255, def 255], tempoBpm [20..300, def 120], mix [0..1, def 1], tempoSync [int 0..1, def 0], triggerMode [int 0..2, def 0], holdMode [int 0..1, def 0], pitchRampSemitones [-24..24, def 0], filterMode [int 0..2, def 0], stereoSpread [0..1, def 0], rateRamp [0..1, def 0] */
+  'stutter': 'lengthBeats' | 'gate' | 'filterDecay' | 'pitchDecay' | 'probability' | 'pattern' | 'tempoBpm' | 'mix' | 'tempoSync' | 'triggerMode' | 'holdMode' | 'pitchRampSemitones' | 'filterMode' | 'stereoSpread' | 'rateRamp';
   /** pitchSemitones [-24..24, def 0], windowMs [20..200, def 80], feedback [0..0.95, def 0], mix [0..1, def 1] */
   'pitch-shifter': 'pitchSemitones' | 'windowMs' | 'feedback' | 'mix';
   /** size [0..1, def 0.6], pitchSemitones [-12..12, def 12], feedback [0..0.99, def 0.65], mix [0..1, def 0.45], modulation [0..1, def 0.25], cutoffHz [100..12000, def 6000], freeze [int 0..1, def 0] */

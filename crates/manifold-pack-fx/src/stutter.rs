@@ -48,7 +48,12 @@ pub struct Stutter {
     step_counter: i32,
     active_repeat_count: u32,
     pitch_ramp_semitones: f32,
+    filter_mode: u8, // 0=Lowpass, 1=Highpass, 2=Bandpass
+    stereo_spread: f32,
+    rate_ramp: f32,
     lowpass: [f32; 2],
+    highpass_lp: [f32; 2],
+    resize_xfade_hp_lp: [f32; 2],
     random_seed: u64,
     tempo_sync: bool,
     host_bpm: Option<f32>,
@@ -96,7 +101,12 @@ impl Stutter {
             step_counter: 0,
             active_repeat_count: 0,
             pitch_ramp_semitones: 0.0,
+            filter_mode: 0,
+            stereo_spread: 0.0,
+            rate_ramp: 0.0,
             lowpass: [0.0; 2],
+            highpass_lp: [0.0; 2],
+            resize_xfade_hp_lp: [0.0; 2],
             random_seed: 12345,
             tempo_sync: false,
             host_bpm: None,
@@ -134,6 +144,8 @@ impl Stutter {
         self.step_counter = 0;
         self.active_repeat_count = 0;
         self.lowpass = [0.0; 2];
+        self.highpass_lp = [0.0; 2];
+        self.resize_xfade_hp_lp = [0.0; 2];
         self.prev_trigger = 0.0;
         self.flusher.reset();
         // Preserve deterministic PRNG stream across reset().
@@ -159,6 +171,9 @@ impl Stutter {
             9 => Some(f32::from(self.trigger_mode)),
             10 => Some(f32::from(self.hold_mode)),
             11 => Some(self.pitch_ramp_semitones),
+            12 => Some(f32::from(self.filter_mode)),
+            13 => Some(self.stereo_spread),
+            14 => Some(self.rate_ramp),
             _ => self.target.get(id as usize).copied(),
         }
     }
@@ -182,6 +197,18 @@ impl Stutter {
             }
             11 => {
                 self.pitch_ramp_semitones = value.clamp(-24.0, 24.0);
+                true
+            }
+            12 => {
+                self.filter_mode = value.round().clamp(0.0, 2.0) as u8;
+                true
+            }
+            13 => {
+                self.stereo_spread = value.clamp(0.0, 1.0);
+                true
+            }
+            14 => {
+                self.rate_ramp = value.clamp(0.0, 1.0);
                 true
             }
             _ => set_value(&mut self.target, id, value),
@@ -366,10 +393,34 @@ impl Stutter {
                         } else if self.hold_mode == 1 && read_stamped {
                             // SubdivideLatched: keep `read_start` anchored to the frozen phrase
                             // and tighten/expand `active_seg_len` immediately with a 3 ms crossfade.
-                            let target_seg =
-                                ((beat_sec * self.target[0] * self.sample_rate).round() as usize)
+                            let base_seg = f64::from(beat_sec)
+                                * f64::from(self.target[0])
+                                * f64::from(self.sample_rate);
+                            let accel = if self.rate_ramp > 1e-5 {
+                                1.0 + f64::from(self.rate_ramp)
+                                    * 0.5
+                                    * f64::from(self.active_repeat_count)
+                            } else {
+                                1.0
+                            };
+                            let target_seg = ((base_seg / accel).round() as usize)
+                                .clamp(MIN_SEG_LEN, self.latched_seg_len.max(MIN_SEG_LEN));
+                            if self.elapsed >= self.active_seg_len {
+                                self.elapsed = 0;
+                                self.read_phase = 0.0;
+                                self.active_repeat_count =
+                                    self.active_repeat_count.saturating_add(1);
+                                self.step_counter += 1;
+                                let next_accel = if self.rate_ramp > 1e-5 {
+                                    1.0 + f64::from(self.rate_ramp)
+                                        * 0.5
+                                        * f64::from(self.active_repeat_count)
+                                } else {
+                                    1.0
+                                };
+                                self.active_seg_len = ((base_seg / next_accel).round() as usize)
                                     .clamp(MIN_SEG_LEN, self.latched_seg_len.max(MIN_SEG_LEN));
-                            if target_seg != self.active_seg_len {
+                            } else if target_seg != self.active_seg_len {
                                 let old_phase = self
                                     .read_phase
                                     .min((self.active_seg_len.saturating_sub(1)) as f64);
@@ -378,17 +429,12 @@ impl Stutter {
                                 self.resize_xfade_from_seg_len =
                                     self.active_seg_len.max(MIN_SEG_LEN);
                                 self.resize_xfade_lowpass = self.lowpass;
+                                self.resize_xfade_hp_lp = self.highpass_lp;
                                 self.resize_xfade_total = max_fade;
                                 self.resize_xfade_rem = max_fade;
                                 self.active_seg_len = target_seg;
                                 self.elapsed %= target_seg;
                                 self.read_phase %= target_seg as f64;
-                            } else if self.elapsed >= self.active_seg_len {
-                                self.elapsed = 0;
-                                self.read_phase = 0.0;
-                                self.active_repeat_count =
-                                    self.active_repeat_count.saturating_add(1);
-                                self.step_counter += 1;
                             }
                         } else if self.elapsed >= self.active_seg_len {
                             if !read_stamped || next_seg != self.active_seg_len {
@@ -490,20 +536,59 @@ impl Stutter {
                     let env = env_in * env_out;
                     let decay = 1.0 - self.current[2] * progress * 0.5;
                     let lp_alpha = (1.0 - self.current[2] * progress * 0.85).clamp(0.08, 1.0);
+                    let hp_alpha =
+                        (self.current[2] * (0.12 + 0.88 * progress) * 0.45).clamp(0.005, 0.65);
                     let read_pos = if pitch_factor > 1.0 {
                         self.read_phase.rem_euclid(seg_len as f64)
                     } else {
                         self.read_phase.min((seg_len.saturating_sub(1)) as f64)
                     };
+                    let spread_off = if self.stereo_spread > 1e-5 {
+                        seg_len as f64 * 0.25 * f64::from(self.stereo_spread)
+                    } else {
+                        0.0
+                    };
+                    let pan_sign = if (self.active_repeat_count & 1) == 0 {
+                        1.0_f32
+                    } else {
+                        -1.0_f32
+                    };
                     for ch in 0..2 {
-                        let raw = self.read_ring(ch, read_pos) * decay;
-                        self.lowpass[ch] += lp_alpha * (raw - self.lowpass[ch]);
-                        new_out[ch] = self.lowpass[ch] * env;
+                        let ch_pos = if ch == 1 && spread_off > 0.0 {
+                            (read_pos + spread_off).rem_euclid(seg_len as f64)
+                        } else {
+                            read_pos
+                        };
+                        let pan_gain = if self.stereo_spread > 1e-5 {
+                            let tilt = 0.35 * self.stereo_spread * pan_sign;
+                            if ch == 0 { 1.0 + tilt } else { 1.0 - tilt }
+                        } else {
+                            1.0
+                        };
+                        let raw = self.read_ring(ch, ch_pos) * decay * pan_gain;
+                        let filtered = match self.filter_mode {
+                            1 => {
+                                self.highpass_lp[ch] += hp_alpha * (raw - self.highpass_lp[ch]);
+                                raw - self.highpass_lp[ch]
+                            }
+                            2 => {
+                                self.lowpass[ch] += lp_alpha * (raw - self.lowpass[ch]);
+                                let lp = self.lowpass[ch];
+                                self.highpass_lp[ch] += hp_alpha * (lp - self.highpass_lp[ch]);
+                                lp - self.highpass_lp[ch]
+                            }
+                            _ => {
+                                self.lowpass[ch] += lp_alpha * (raw - self.lowpass[ch]);
+                                self.lowpass[ch]
+                            }
+                        };
+                        new_out[ch] = filtered * env;
                     }
                     self.read_phase += f64::from(pitch_factor);
                 } else {
                     for ch in 0..2 {
                         self.lowpass[ch] *= 0.94;
+                        self.highpass_lp[ch] *= 0.94;
                     }
                 }
 
@@ -870,6 +955,42 @@ mod tests {
         assert!(
             buzz_peak > 0.2,
             "1/256 beat stutter must buzz audibly: peak={buzz_peak}"
+        );
+
+        // RIVET-20: filterMode (Highpass/Bandpass), stereoSpread, and rateRamp acceleration.
+        assert!(node.set_parameter(0, 0.25)); // 1/4 beat start
+        assert!(node.set_parameter(2, 0.8)); // strong filter decay
+        assert!(node.set_parameter(12, 1.0)); // Highpass
+        assert!(node.set_parameter(13, 0.75)); // stereoSpread
+        assert!(node.set_parameter(14, 0.8)); // rateRamp acceleration
+        node.process_planar_with_cv(
+            [&sine, &sine],
+            None,
+            Some(&gate_low),
+            [&mut out_l, &mut out_r],
+        );
+        let mut riser_l = vec![0.0_f32; n_hold];
+        let mut riser_r = vec![0.0_f32; n_hold];
+        node.process_planar_with_cv(
+            [&silence, &silence],
+            None,
+            Some(&gate_high),
+            [&mut riser_l, &mut riser_r],
+        );
+        assert!(
+            node.active_seg_len < node.latched_seg_len,
+            "rateRamp must accelerate active_seg_len below latched_seg_len across repeats: latched={}, end={}",
+            node.latched_seg_len,
+            node.active_seg_len
+        );
+        let stereo_diff = riser_l
+            .iter()
+            .zip(&riser_r)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            stereo_diff > 0.05,
+            "stereoSpread must widen L/R channels on mono source: max_diff={stereo_diff}"
         );
     }
 }

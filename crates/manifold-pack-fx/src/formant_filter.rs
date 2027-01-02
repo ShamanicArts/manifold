@@ -78,10 +78,119 @@ impl Band {
     }
 }
 
+/// 2nd-order Direct Form II Transposed biquad in `f64` for sub-bass LR4 crossover precision.
+#[derive(Clone, Copy, Default)]
+struct LrBiquadCoeffs {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct LrBiquad {
+    z1: f64,
+    z2: f64,
+}
+
+impl LrBiquad {
+    #[inline(always)]
+    fn tick(&mut self, x: f64, c: &LrBiquadCoeffs) -> f64 {
+        let y = c.b0 * x + self.z1;
+        self.z1 = c.b1 * x - c.a1 * y + self.z2;
+        self.z2 = c.b2 * x - c.a2 * y;
+        if self.z1.abs() < 1e-24 {
+            self.z1 = 0.0;
+        }
+        if self.z2.abs() < 1e-24 {
+            self.z2 = 0.0;
+        }
+        y
+    }
+
+    fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+}
+
+fn butterworth_lp2(freq_hz: f64, sr: f64) -> LrBiquadCoeffs {
+    let f = freq_hz.clamp(20.0, sr * 0.45);
+    let w = std::f64::consts::TAU * f / sr;
+    let cos_w = w.cos();
+    let alpha = w.sin() / std::f64::consts::SQRT_2;
+    let a0 = 1.0 + alpha;
+    LrBiquadCoeffs {
+        b0: ((1.0 - cos_w) * 0.5) / a0,
+        b1: (1.0 - cos_w) / a0,
+        b2: ((1.0 - cos_w) * 0.5) / a0,
+        a1: (-2.0 * cos_w) / a0,
+        a2: (1.0 - alpha) / a0,
+    }
+}
+
+fn butterworth_hp2(freq_hz: f64, sr: f64) -> LrBiquadCoeffs {
+    let f = freq_hz.clamp(20.0, sr * 0.45);
+    let w = std::f64::consts::TAU * f / sr;
+    let cos_w = w.cos();
+    let alpha = w.sin() / std::f64::consts::SQRT_2;
+    let a0 = 1.0 + alpha;
+    LrBiquadCoeffs {
+        b0: ((1.0 + cos_w) * 0.5) / a0,
+        b1: -(1.0 + cos_w) / a0,
+        b2: ((1.0 + cos_w) * 0.5) / a0,
+        a1: (-2.0 * cos_w) / a0,
+        a2: (1.0 - alpha) / a0,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct SubCrossoverState {
+    lp: [LrBiquad; 2],
+    hp: [LrBiquad; 2],
+}
+
+impl SubCrossoverState {
+    fn reset(&mut self) {
+        self.lp[0].reset();
+        self.lp[1].reset();
+        self.hp[0].reset();
+        self.hp[1].reset();
+    }
+
+    #[inline(always)]
+    fn split(&mut self, x: f32, lp_c: &LrBiquadCoeffs, hp_c: &LrBiquadCoeffs) -> (f32, f32) {
+        let xd = f64::from(x);
+        let l1 = self.lp[0].tick(xd, lp_c);
+        let sub = self.lp[1].tick(l1, lp_c) as f32;
+        let h1 = self.hp[0].tick(xd, hp_c);
+        let high = self.hp[1].tick(h1, hp_c) as f32;
+        (sub, high)
+    }
+
+    fn max_state(&self) -> f32 {
+        let mut m = 0.0_f64;
+        for b in self.lp.iter().chain(&self.hp) {
+            m = m.max(b.z1.abs()).max(b.z2.abs());
+        }
+        m as f32
+    }
+}
+
 pub struct FormantFilter {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
     current: [f32; PARAM_COUNT],
+    /// Optional trailing `param 5: subBypassHz` (`0.0..=300.0`, default `0.0` = disabled).
+    target_sub_bypass_hz: f32,
+    current_sub_bypass_hz: f32,
+    sub_bypass_mix: f32,
+    sub_mix_ramp: f32,
+    sub_mix_step: f32,
+    sub_lp_c: LrBiquadCoeffs,
+    sub_hp_c: LrBiquadCoeffs,
+    sub_state: [SubCrossoverState; 2],
     smooth_16: f32,
     bands: [Band; 3],
     states: [[[f32; 2]; 3]; 2],
@@ -122,6 +231,14 @@ impl FormantFilter {
             sample_rate: rate,
             target,
             current: target,
+            target_sub_bypass_hz: 0.0,
+            current_sub_bypass_hz: 120.0,
+            sub_bypass_mix: 0.0,
+            sub_mix_ramp: 0.0,
+            sub_mix_step: 0.0,
+            sub_lp_c: butterworth_lp2(120.0, f64::from(rate)),
+            sub_hp_c: butterworth_hp2(120.0, f64::from(rate)),
+            sub_state: [SubCrossoverState::default(); 2],
             smooth_16,
             bands: [Band::default(); 3],
             states: [[[0.0; 2]; 3]; 2],
@@ -159,6 +276,16 @@ impl FormantFilter {
     fn rest(&mut self) {
         self.current = self.target;
         self.retune();
+        if self.target_sub_bypass_hz > 0.0 {
+            self.current_sub_bypass_hz = self.target_sub_bypass_hz.clamp(20.0, 300.0);
+            self.sub_bypass_mix = 1.0;
+        } else {
+            self.sub_bypass_mix = 0.0;
+        }
+        self.sub_mix_ramp = self.sub_bypass_mix;
+        self.sub_mix_step = 0.0;
+        self.retune_sub();
+        self.sub_state.iter_mut().for_each(SubCrossoverState::reset);
         self.states = [[[0.0; 2]; 3]; 2];
         self.shapers.iter_mut().for_each(Shaper::reset);
         self.level_in = 0.0;
@@ -173,12 +300,36 @@ impl FormantFilter {
         self.gate.reset();
     }
 
+    fn retune_sub(&mut self) {
+        let hz = f64::from(self.current_sub_bypass_hz.clamp(20.0, 300.0));
+        let sr = f64::from(self.sample_rate);
+        self.sub_lp_c = butterworth_lp2(hz, sr);
+        self.sub_hp_c = butterworth_hp2(hz, sr);
+    }
+
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        if id == 5 {
+            return Some(self.target_sub_bypass_hz);
+        }
         self.target.get(id as usize).copied()
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if id == 5 {
+            if !value.is_finite() {
+                return false;
+            }
+            let clamped = value.clamp(0.0, 300.0);
+            if clamped > 0.0 && self.sub_bypass_mix <= 1e-5 {
+                // Snap crossover frequency before fading in so enabling doesn't sweep from an old Hz.
+                self.current_sub_bypass_hz = clamped.clamp(20.0, 300.0);
+                self.retune_sub();
+                self.sub_state.iter_mut().for_each(SubCrossoverState::reset);
+            }
+            self.target_sub_bypass_hz = clamped;
+            return true;
+        }
         set_value(&mut self.target, id, value)
     }
 
@@ -189,6 +340,14 @@ impl FormantFilter {
         }
         self.target = previous.target;
         self.current = previous.current;
+        self.target_sub_bypass_hz = previous.target_sub_bypass_hz;
+        self.current_sub_bypass_hz = previous.current_sub_bypass_hz;
+        self.sub_bypass_mix = previous.sub_bypass_mix;
+        self.sub_mix_ramp = previous.sub_mix_ramp;
+        self.sub_mix_step = previous.sub_mix_step;
+        self.sub_lp_c = previous.sub_lp_c;
+        self.sub_hp_c = previous.sub_hp_c;
+        self.sub_state = previous.sub_state;
         self.bands = previous.bands;
         self.states = previous.states;
         self.shapers = previous.shapers;
@@ -243,20 +402,36 @@ impl FormantFilter {
             self.rest();
             return;
         }
+        let target_sub_mix = if self.target_sub_bypass_hz > 0.0 {
+            1.0_f32
+        } else {
+            0.0_f32
+        };
+        let target_sub_hz = if self.target_sub_bypass_hz > 0.0 {
+            self.target_sub_bypass_hz.clamp(20.0, 300.0)
+        } else {
+            self.current_sub_bypass_hz
+        };
+        let sub_active = target_sub_mix > 1e-5 || self.sub_bypass_mix > 1e-5;
         let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
         if self.gate.skip(input_peak) {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
-            if self.current != self.target {
+            if self.current != self.target
+                || (target_sub_mix - self.sub_bypass_mix).abs() > 1e-5
+                || (target_sub_hz - self.current_sub_bypass_hz).abs() > 1e-4
+            {
                 self.rest();
             }
             return;
         }
-        let mut settled = true;
-        for idx in 0..PARAM_COUNT {
-            if (self.target[idx] - self.current[idx]).abs() >= 1e-4 {
-                settled = false;
-                break;
+        let mut settled = !sub_active;
+        if settled {
+            for idx in 0..PARAM_COUNT {
+                if (self.target[idx] - self.current[idx]).abs() >= 1e-4 {
+                    settled = false;
+                    break;
+                }
             }
         }
         if settled {
@@ -348,6 +523,7 @@ impl FormantFilter {
             while start < frames {
                 if self.ctrl_count == 0 {
                     let mix_from = self.current[4];
+                    let sub_mix_from = self.sub_bypass_mix;
                     if self.current != self.target {
                         let prev_vowel = self.current[0];
                         let prev_shift = self.current[1];
@@ -368,9 +544,28 @@ impl FormantFilter {
                             self.retune();
                         }
                     }
+                    if sub_active {
+                        let d_mix = target_sub_mix - self.sub_bypass_mix;
+                        if d_mix.abs() < 1e-4 {
+                            self.sub_bypass_mix = target_sub_mix;
+                        } else {
+                            self.sub_bypass_mix += d_mix * self.smooth_16;
+                        }
+                        let d_hz = target_sub_hz - self.current_sub_bypass_hz;
+                        if d_hz.abs() >= 1e-4 {
+                            if d_hz.abs() < 0.05 {
+                                self.current_sub_bypass_hz = target_sub_hz;
+                            } else {
+                                self.current_sub_bypass_hz += d_hz * self.smooth_16;
+                            }
+                            self.retune_sub();
+                        }
+                    }
                     let inv_interval = 1.0 / CONTROL_INTERVAL as f32;
                     self.mix_ramp = mix_from;
                     self.mix_step = (self.current[4] - mix_from) * inv_interval;
+                    self.sub_mix_ramp = sub_mix_from;
+                    self.sub_mix_step = (self.sub_bypass_mix - sub_mix_from) * inv_interval;
                     self.gain_step = (self.wanted_gain() - self.gain) * inv_interval;
                     self.in_pow_acc = [0.0; 2];
                     self.out_pow_acc = [0.0; 2];
@@ -384,36 +579,65 @@ impl FormantFilter {
                 let drive = self.current[3];
                 let gain_step = self.gain_step;
                 let mix_step = self.mix_step;
+                let sub_mix_step = self.sub_mix_step;
+                let sub_lp_c = self.sub_lp_c;
+                let sub_hp_c = self.sub_hp_c;
                 let mut end_gain = self.gain;
                 let mut end_mix = self.mix_ramp;
+                let mut end_sub_mix = self.sub_mix_ramp;
                 for (channel, (input, output)) in [(in_l, &mut *out_l), (in_r, &mut *out_r)]
                     .into_iter()
                     .enumerate()
                 {
                     let mut gain = self.gain;
                     let mut mix = self.mix_ramp;
+                    let mut sub_mix = self.sub_mix_ramp;
                     let mut in_pow = self.in_pow_acc[channel];
                     let mut out_pow = self.out_pow_acc[channel];
                     let states = &mut self.states[channel];
-                    for (out, &dry) in output[start..end].iter_mut().zip(&input[start..end]) {
-                        let driven = self.shapers[channel].process(Curve::Tanh, dry, drive, 0.0);
-                        let voiced = b0.process(driven, &mut states[0]) * GAINS[0]
-                            + b1.process(driven, &mut states[1]) * GAINS[1]
-                            + b2.process(driven, &mut states[2]) * GAINS[2];
-                        in_pow += dry * dry;
-                        out_pow += voiced * voiced;
-                        gain += gain_step;
-                        mix += mix_step;
-                        let wet = soft_ceiling(voiced * gain, 0.6, 1.1);
-                        *out = dry + (wet - dry) * mix;
+                    if sub_active {
+                        let sub_st = &mut self.sub_state[channel];
+                        for (out, &dry) in output[start..end].iter_mut().zip(&input[start..end]) {
+                            sub_mix += sub_mix_step;
+                            let (sub, high) = sub_st.split(dry, &sub_lp_c, &sub_hp_c);
+                            let formant_in = dry + (high - dry) * sub_mix;
+                            let driven =
+                                self.shapers[channel].process(Curve::Tanh, formant_in, drive, 0.0);
+                            let voiced = b0.process(driven, &mut states[0]) * GAINS[0]
+                                + b1.process(driven, &mut states[1]) * GAINS[1]
+                                + b2.process(driven, &mut states[2]) * GAINS[2];
+                            in_pow += formant_in * formant_in;
+                            out_pow += voiced * voiced;
+                            gain += gain_step;
+                            mix += mix_step;
+                            let wet = soft_ceiling(voiced * gain, 0.6, 1.1) + sub * sub_mix;
+                            let dry_aligned = dry + (sub + high - dry) * sub_mix;
+                            *out = dry_aligned + (wet - dry_aligned) * mix;
+                        }
+                    } else {
+                        for (out, &dry) in output[start..end].iter_mut().zip(&input[start..end]) {
+                            let driven =
+                                self.shapers[channel].process(Curve::Tanh, dry, drive, 0.0);
+                            let voiced = b0.process(driven, &mut states[0]) * GAINS[0]
+                                + b1.process(driven, &mut states[1]) * GAINS[1]
+                                + b2.process(driven, &mut states[2]) * GAINS[2];
+                            in_pow += dry * dry;
+                            out_pow += voiced * voiced;
+                            gain += gain_step;
+                            mix += mix_step;
+                            let wet = soft_ceiling(voiced * gain, 0.6, 1.1);
+                            *out = dry + (wet - dry) * mix;
+                        }
                     }
                     self.in_pow_acc[channel] = in_pow;
                     self.out_pow_acc[channel] = out_pow;
                     end_gain = gain;
                     end_mix = mix;
+                    end_sub_mix = sub_mix;
                 }
                 self.gain = end_gain;
                 self.mix_ramp = end_mix;
+                self.sub_mix_ramp = end_sub_mix;
                 self.ctrl_count += chunk;
                 if self.ctrl_count >= CONTROL_INTERVAL {
                     let inv_n = 1.0 / (2.0 * CONTROL_INTERVAL as f32);
@@ -428,12 +652,21 @@ impl FormantFilter {
                 start = end;
             }
         }
+        let sub_hidden = if sub_active {
+            self.sub_state[0]
+                .max_state()
+                .max(self.sub_state[1].max_state())
+        } else {
+            0.0
+        };
         let hidden = self
             .states
             .iter()
             .flatten()
             .flatten()
-            .fold(input_peak, |peak, state| peak.max(state.abs()));
+            .fold(input_peak.max(sub_hidden), |peak, state| {
+                peak.max(state.abs())
+            });
         if self.gate.settle(hidden, frames, 0) {
             self.rest();
         }
@@ -589,5 +822,67 @@ mod tests {
         assert!(m_l.iter().all(|s| s.is_finite() && s.abs() <= 1.15));
         assert!(m_r.iter().all(|s| s.is_finite() && s.abs() <= 1.15));
         assert!((moving.current[0] - 4.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn sub_bypass_preserves_55hz_sub_weight_while_filtering_formants() {
+        let sr = 48_000.0;
+        let n = 16_384;
+        // 55 Hz pure sub sine
+        let sub_in: Vec<f32> = (0..n)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 55.0 * i as f32 / sr).sin())
+            .collect();
+
+        // Disabled (default 0.0): legacy formant filter heavily attenuates 55 Hz.
+        let mut legacy = FormantFilter::new(sr, [0.0, 0.0, 8.0, 1.0, 1.0]);
+        let (mut leg_l, mut leg_r) = (vec![0.0; n], vec![0.0; n]);
+        legacy.process_planar([&sub_in, &sub_in], [&mut leg_l, &mut leg_r]);
+
+        // Enabled (140 Hz LR4 sub bypass): 55 Hz sub passes at ~unity (within 1 dB)!
+        let mut bypassed = FormantFilter::new(sr, [0.0, 0.0, 8.0, 1.0, 1.0]);
+        assert!(bypassed.set_parameter(5, 140.0));
+        bypassed.reset();
+        let (mut bp_l, mut bp_r) = (vec![0.0; n], vec![0.0; n]);
+        bypassed.process_planar([&sub_in, &sub_in], [&mut bp_l, &mut bp_r]);
+
+        let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+        let in_rms = rms(&sub_in[n / 2..]);
+        let leg_db = 20.0 * (rms(&leg_l[n / 2..]) / in_rms).log10();
+        let bp_db = 20.0 * (rms(&bp_l[n / 2..]) / in_rms).log10();
+        assert!(
+            leg_db < -8.0,
+            "expected legacy formant filter to attenuate 55 Hz sub, got {leg_db:.2} dB"
+        );
+        assert!(
+            bp_db.abs() < 1.0,
+            "subBypassHz=140 must preserve 55 Hz sub within 1 dB, got {bp_db:.2} dB"
+        );
+
+        // Verify block-size partition invariance with subBypassHz active.
+        let mut part = FormantFilter::new(sr, [0.0, 0.0, 8.0, 1.0, 1.0]);
+        assert!(part.set_parameter(5, 140.0));
+        part.reset();
+        let (mut pl, mut pr) = (vec![0.0; n], vec![0.0; n]);
+        let mut off = 0;
+        let sizes = [17, 63, 128, 257, 512];
+        let mut k = 0;
+        while off < n {
+            let len = sizes[k % sizes.len()].min(n - off);
+            part.process_planar(
+                [&sub_in[off..off + len], &sub_in[off..off + len]],
+                [&mut pl[off..off + len], &mut pr[off..off + len]],
+            );
+            off += len;
+            k += 1;
+        }
+        let max_diff = bp_l
+            .iter()
+            .zip(&pl)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_diff < 1e-6,
+            "subBypassHz broke block-size partition invariance: max_diff={max_diff}"
+        );
     }
 }

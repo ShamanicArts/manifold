@@ -167,15 +167,19 @@ const SLEW_CONTROL: [ParameterSpec; 3] = [
     p(1, 0.0, 96000.0, 16.0, false),
     p(2, 0.0, 1.0, 0.0, true),
 ];
-const ATTENUVERTER_BIAS: [ParameterSpec; 2] =
-    [p(0, -1.0, 1.0, 1.0, false), p(1, -1.0, 1.0, 0.0, false)];
+const ATTENUVERTER_BIAS: [ParameterSpec; 3] = [
+    p(0, -1.0, 1.0, 1.0, false),
+    p(1, -1.0, 1.0, 0.0, false),
+    p(2, 0.0, 1.0, 0.0, true),
+];
 const SAMPLE_HOLD: [ParameterSpec; 1] = [p(0, 0.0, 2.0, 0.0, true)];
-const CV_MIX: [ParameterSpec; 5] = [
+const CV_MIX: [ParameterSpec; 6] = [
     p(0, 0.0, 1.0, 1.0, false),
     p(1, 0.0, 1.0, 0.5, false),
     p(2, 0.0, 1.0, 0.0, false),
     p(3, 0.0, 1.0, 0.0, false),
     p(4, -1.0, 1.0, 0.0, false),
+    p(5, 0.0, 1.0, 0.0, true),
 ];
 const CV_COMPARE: [ParameterSpec; 3] = [
     p(0, 0.0, 2.0, 0.0, true),
@@ -234,11 +238,12 @@ const SIGNAL_ANALYSIS: [ParameterSpec; 4] = [
     p(2, 20.0, 5000.0, 60.0, false),
     p(3, 20.0, 8000.0, 2000.0, false),
 ];
-const VOICE_ALLOCATOR: [ParameterSpec; 4] = [
+const VOICE_ALLOCATOR: [ParameterSpec; 5] = [
     p(0, 0.0, 48.0, 2.0, false),
     p(1, 0.0, 2.0, 0.0, true),
     p(2, 0.0, 96.0, 48.0, false),
     p(3, 0.0, 2.0, 0.0, true),
+    p(4, 0.0, 1000.0, 0.0, false),
 ];
 const KEYTRACK: [ParameterSpec; 3] = [
     p(0, 0.0, 127.0, 60.0, false),

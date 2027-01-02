@@ -44,6 +44,10 @@ pub struct VoiceLane {
     pub note_pressure: f32,
     /// Per-note timbre / Y-axis slide (`0..=1`) from MPE CC74 or NoteExpression::BRIGHTNESS.
     pub note_slide: f32,
+    /// Smoothed semitone value for portamento/glide when `glideMs > 0`.
+    pub glide_note: f64,
+    /// True once this lane has received at least one note since reset.
+    pub glide_initialized: bool,
     /// Latest fed-back envelope level, or `None` when the port is unplugged.
     pub level: Option<f32>,
     pub stamp: u64,
@@ -69,6 +73,8 @@ pub struct VoiceAllocator {
     mpe_bend_range: f32,
     /// Allocation mode: `0 = Poly`, `1 = Mono` (retrigger), `2 = Legato` (glide without retrigger).
     voice_mode: u8,
+    /// Portamento / glide time constant in milliseconds (`0..=1000`, default `0` = instant step).
+    glide_ms: f32,
     /// Fixed-capacity zero-alloc last-note-priority held stack used in `Mono` / `Legato` modes.
     mono_stack: [MonoStackEntry; MONO_STACK_CAPACITY],
     mono_stack_len: usize,
@@ -89,6 +95,7 @@ impl VoiceAllocator {
             mpe_mode: 0,
             mpe_bend_range: 48.0,
             voice_mode: VOICE_MODE_POLY,
+            glide_ms: 0.0,
             mono_stack: [MonoStackEntry::default(); MONO_STACK_CAPACITY],
             mono_stack_len: 0,
             overload_tier: 0,
@@ -144,6 +151,8 @@ impl VoiceAllocator {
         }
         let ch_idx = usize::from(ch);
         let was_gated = self.lanes[0].active && self.lanes[0].gate;
+        let prev_glide = self.lanes[0].glide_note;
+        let prev_init = self.lanes[0].glide_initialized;
         self.push_mono_stack(MonoStackEntry {
             channel: ch,
             note,
@@ -164,6 +173,15 @@ impl VoiceAllocator {
         } else {
             vel
         };
+        let should_glide = self.glide_ms > 0.0
+            && prev_init
+            && (self.voice_mode == VOICE_MODE_MONO
+                || (self.voice_mode == VOICE_MODE_LEGATO && was_gated));
+        let glide_note = if should_glide {
+            prev_glide
+        } else {
+            f64::from(note)
+        };
         self.lanes[0] = VoiceLane {
             active: true,
             gate: true,
@@ -176,6 +194,8 @@ impl VoiceAllocator {
             note_tuning_semitones: 0.0,
             note_pressure: init_pressure,
             note_slide: self.channel_slide[ch_idx],
+            glide_note,
+            glide_initialized: true,
             level,
             stamp: self.stamp,
         };
@@ -206,6 +226,10 @@ impl VoiceAllocator {
             || lane.note_id != top.note_id;
         if changed {
             let was_gated = lane.active && lane.gate;
+            let should_glide = self.glide_ms > 0.0
+                && lane.glide_initialized
+                && (self.voice_mode == VOICE_MODE_MONO
+                    || (self.voice_mode == VOICE_MODE_LEGATO && was_gated));
             self.stamp = self.stamp.wrapping_add(1);
             lane.active = true;
             lane.gate = true;
@@ -214,6 +238,10 @@ impl VoiceAllocator {
             lane.channel = top.channel;
             lane.note = top.note;
             lane.note_id = top.note_id;
+            if !should_glide {
+                lane.glide_note = f64::from(top.note);
+            }
+            lane.glide_initialized = true;
             if self.voice_mode != VOICE_MODE_LEGATO || !was_gated {
                 lane.velocity = top.velocity;
             }
@@ -452,6 +480,8 @@ impl VoiceAllocator {
             note_tuning_semitones: 0.0,
             note_pressure: init_pressure,
             note_slide: self.channel_slide[ch_idx],
+            glide_note: f64::from(note),
+            glide_initialized: true,
             level,
             stamp: self.stamp,
         };
@@ -534,6 +564,7 @@ impl VoiceAllocator {
             1 => Some(f32::from(self.mpe_mode)),
             2 => Some(self.mpe_bend_range),
             3 => Some(f32::from(self.voice_mode)),
+            4 => Some(self.glide_ms),
             _ => None,
         }
     }
@@ -578,6 +609,16 @@ impl VoiceAllocator {
                                 note_id: lane0.note_id,
                                 sustained: lane0.sustained,
                             });
+                        }
+                    }
+                }
+            }
+            4 => {
+                self.glide_ms = value.clamp(0.0, 1000.0);
+                if self.glide_ms <= 0.0 {
+                    for lane in &mut self.lanes {
+                        if lane.glide_initialized {
+                            lane.glide_note = f64::from(lane.note);
                         }
                     }
                 }
@@ -771,6 +812,8 @@ impl VoiceAllocator {
                     note_tuning_semitones: 0.0,
                     note_pressure: init_pressure,
                     note_slide: self.channel_slide[ch_idx],
+                    glide_note: f64::from(note),
+                    glide_initialized: true,
                     level,
                     stamp: self.stamp,
                 };
@@ -1047,23 +1090,69 @@ impl VoiceAllocator {
         }
     }
 
-    /// Current control values of one lane: gate, MIDI note, pitch in Hz with
-    /// the channel's (and in MPE mode, master channel's) bend applied, and
-    /// velocity 0–1. A free lane holds its last note so a releasing envelope
-    /// keeps its pitch.
-    pub fn outputs(&self, index: usize) -> [f32; 4] {
+    /// True when voice `index` is currently portamento-gliding toward its target note.
+    #[inline]
+    pub fn is_gliding(&self, index: usize) -> bool {
+        let Some(lane) = self.lanes.get(index) else {
+            return false;
+        };
+        self.glide_ms > 0.0
+            && lane.glide_initialized
+            && (lane.glide_note - f64::from(lane.note)).abs() > 1e-6
+    }
+
+    /// Advance portamento by one audio sample and return `(glided_note, pitch_hz)`.
+    #[inline]
+    pub fn step_glide_sample(&mut self, index: usize, sample_rate: f32) -> (f32, f32) {
+        let target = f64::from(self.lanes[index].note);
+        let coeff = if self.glide_ms > 0.0 {
+            1.0 - (-1.0 / (f64::from(self.glide_ms) * 0.001 * f64::from(sample_rate.max(1.0))))
+                .exp()
+        } else {
+            1.0
+        };
+        let cur = &mut self.lanes[index].glide_note;
+        let diff = target - *cur;
+        if diff.abs() <= 1e-5 || coeff >= 1.0 {
+            *cur = target;
+        } else {
+            *cur += diff * coeff;
+        }
+        let eff_note = *cur;
         let lane = self.lanes[index];
         let master_ratio = match self.master_channel() {
             Some(master) if lane.channel != master => self.bend_ratio[usize::from(master)],
             _ => 1.0,
         };
         let pitch = 440.0
-            * 2f64.powf((f64::from(lane.note) + lane.note_tuning_semitones - 69.0) / 12.0)
+            * 2f64.powf((eff_note + lane.note_tuning_semitones - 69.0) / 12.0)
+            * self.bend_ratio[usize::from(lane.channel)]
+            * master_ratio;
+        (eff_note as f32, pitch as f32)
+    }
+
+    /// Current control values of one lane: gate, MIDI note, pitch in Hz with
+    /// the channel's (and in MPE mode, master channel's) bend applied, and
+    /// velocity 0–1. A free lane holds its last note so a releasing envelope
+    /// keeps its pitch.
+    pub fn outputs(&self, index: usize) -> [f32; 4] {
+        let lane = self.lanes[index];
+        let eff_note = if lane.glide_initialized {
+            lane.glide_note
+        } else {
+            f64::from(lane.note)
+        };
+        let master_ratio = match self.master_channel() {
+            Some(master) if lane.channel != master => self.bend_ratio[usize::from(master)],
+            _ => 1.0,
+        };
+        let pitch = 440.0
+            * 2f64.powf((eff_note + lane.note_tuning_semitones - 69.0) / 12.0)
             * self.bend_ratio[usize::from(lane.channel)]
             * master_ratio;
         [
             if lane.gate { 1.0 } else { 0.0 },
-            f32::from(lane.note),
+            eff_note as f32,
             pitch as f32,
             lane.velocity,
         ]
@@ -1692,5 +1781,49 @@ mod tests {
             (legato_peak - 0.2).abs() < 0.03,
             "Legato overlap must stay at sustain ~0.2 without retrigger, peak={legato_peak}"
         );
+    }
+
+    #[test]
+    fn legato_glide_ms_slides_pitch_on_overlapping_notes_and_snaps_on_fresh_attack() {
+        let mut alloc = VoiceAllocator::new(4);
+        assert!(alloc.set_parameter(3, f32::from(VOICE_MODE_LEGATO)));
+        assert!(alloc.set_parameter(4, 50.0)); // 50 ms glide
+        assert_eq!(alloc.target_parameter(4), Some(50.0));
+
+        // First fresh note 48 (C3) must snap immediately with zero startup slide.
+        alloc.event(on(48, 100));
+        assert!(!alloc.is_gliding(0));
+        assert!((alloc.outputs(0)[1] - 48.0).abs() < 1e-4);
+
+        // Overlapping legato note 60 (C4): must start gliding from 48 toward 60.
+        alloc.event(on(60, 100));
+        assert!(alloc.is_gliding(0));
+        assert!((alloc.outputs(0)[1] - 48.0).abs() < 1e-4);
+
+        // Advance 25 ms @ 48 kHz (1200 samples): should be midway (~52..56).
+        let mut mid_note = 48.0_f32;
+        for _ in 0..1200 {
+            mid_note = alloc.step_glide_sample(0, 48_000.0).0;
+        }
+        assert!(
+            mid_note > 51.0 && mid_note < 57.5,
+            "expected smooth mid-glide note after 25 ms, got {mid_note}"
+        );
+
+        // Advance another 300 ms: must converge cleanly to 60.
+        for _ in 0..14_400 {
+            mid_note = alloc.step_glide_sample(0, 48_000.0).0;
+        }
+        assert!(
+            (mid_note - 60.0).abs() < 0.05,
+            "glide should converge to 60, got {mid_note}"
+        );
+
+        // Release both notes, then fresh non-legato attack on note 36: must snap immediately!
+        alloc.event(off(60));
+        alloc.event(off(48));
+        alloc.event(on(36, 100));
+        assert!(!alloc.is_gliding(0));
+        assert!((alloc.outputs(0)[1] - 36.0).abs() < 1e-4);
     }
 }

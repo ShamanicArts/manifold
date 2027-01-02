@@ -13,7 +13,7 @@ export const adsr: AuthorPrimitive<'adsr'>;
 export const allpass: AuthorPrimitive<'allpass'>;
 /** Manifold DSP primitive `analog-filter`. Inputs: audio(audio), fm(audio). Outputs: out(audio). Parameters: topology, cutoffHz, resonance, driveDb, bassComp, morph, fmDepth, mix. */
 export const analogFilter: AuthorPrimitive<'analog-filter'>;
-/** Manifold DSP primitive `attenuverter-bias`. Inputs: cv(control). Outputs: out(control). Parameters: amount, bias. */
+/** Manifold DSP primitive `attenuverter-bias`. Inputs: cv(control). Outputs: out(control). Parameters: amount, bias, clampMode. */
 export const attenuverterBias: AuthorPrimitive<'attenuverter-bias'>;
 /** Manifold DSP primitive `audio-fm`. Inputs: carrier(audio), modulator(audio). Outputs: out(audio). Parameters: amount, wetMix. */
 export const audioFm: AuthorPrimitive<'audio-fm'>;
@@ -71,7 +71,7 @@ export const cvCurve: AuthorPrimitive<'cv-curve'>;
 export const cvFeedback: AuthorPrimitive<'cv-feedback'>;
 /** Manifold DSP primitive `cv-math`. Inputs: a(control), b(control). Outputs: out(control). Parameters: operation, constant. */
 export const cvMath: AuthorPrimitive<'cv-math'>;
-/** Manifold DSP primitive `cv-mix`. Inputs: in-1(control), in-2(control), in-3(control), in-4(control). Outputs: out(control). Parameters: input1, input2, input3, input4, offset. */
+/** Manifold DSP primitive `cv-mix`. Inputs: in-1(control), in-2(control), in-3(control), in-4(control). Outputs: out(control). Parameters: input1, input2, input3, input4, offset, clampMode. */
 export const cvMix: AuthorPrimitive<'cv-mix'>;
 /** Manifold DSP primitive `cv-quantizer`. Inputs: in(control), trigger(control). Outputs: out(control), changed(control). Parameters: scale, root, mode, scaleMask, enabled. */
 export const cvQuantizer: AuthorPrimitive<'cv-quantizer'>;
@@ -133,7 +133,7 @@ export const foaMixer: AuthorPrimitive<'foa-mixer'>;
 export const foaReverb: AuthorPrimitive<'foa-reverb'>;
 /** Manifold DSP primitive `foa-rotator`. Inputs: foa(ambisonics). Outputs: foa(ambisonics). Parameters: yaw, pitch, roll, smoothingMs. */
 export const foaRotator: AuthorPrimitive<'foa-rotator'>;
-/** Manifold DSP primitive `formant-filter`. Inputs: audio(audio). Outputs: out(audio). Parameters: vowel, shiftSemitones, resonance, drive, mix. */
+/** Manifold DSP primitive `formant-filter`. Inputs: audio(audio). Outputs: out(audio). Parameters: vowel, shiftSemitones, resonance, drive, mix, subBypassHz. */
 export const formantFilter: AuthorPrimitive<'formant-filter'>;
 /** Manifold DSP primitive `forward-commit-scheduler`. Inputs: arm(control), clear(control), tempo(control). Outputs: armed(control), fire(control), progress(control). Parameters: tempo. */
 export const forwardCommitScheduler: AuthorPrimitive<'forward-commit-scheduler'>;
@@ -367,7 +367,7 @@ export const turingMachine: AuthorPrimitive<'turing-machine'>;
 export const ventedReed: AuthorPrimitive<'vented-reed'>;
 /** Manifold DSP primitive `vocoder`. Inputs: carrier(audio), modulator(audio). Outputs: out(audio). Parameters: formantShift, attackMs, releaseMs, bandwidth, sibilance, level, mix. */
 export const vocoder: AuthorPrimitive<'vocoder'>;
-/** Manifold DSP primitive `voice-allocator`. Inputs: midi(midi), level-1(control), level-2(control), level-3(control), level-4(control), level-5(control), level-6(control), level-7(control), level-8(control). Outputs: gate-1(control), note-1(control), pitch-1(control), velocity-1(control), gate-2(control), note-2(control), pitch-2(control), velocity-2(control), gate-3(control), note-3(control), pitch-3(control), velocity-3(control), gate-4(control), note-4(control), pitch-4(control), velocity-4(control), gate-5(control), note-5(control), pitch-5(control), velocity-5(control), gate-6(control), note-6(control), pitch-6(control), velocity-6(control), gate-7(control), note-7(control), pitch-7(control), velocity-7(control), gate-8(control), note-8(control), pitch-8(control), velocity-8(control), pressure-1(control), slide-1(control), pressure-2(control), slide-2(control), pressure-3(control), slide-3(control), pressure-4(control), slide-4(control), pressure-5(control), slide-5(control), pressure-6(control), slide-6(control), pressure-7(control), slide-7(control), pressure-8(control), slide-8(control). Parameters: bendRange, mpeMode, mpeBendRange, voiceMode. */
+/** Manifold DSP primitive `voice-allocator`. Inputs: midi(midi), level-1(control), level-2(control), level-3(control), level-4(control), level-5(control), level-6(control), level-7(control), level-8(control). Outputs: gate-1(control), note-1(control), pitch-1(control), velocity-1(control), gate-2(control), note-2(control), pitch-2(control), velocity-2(control), gate-3(control), note-3(control), pitch-3(control), velocity-3(control), gate-4(control), note-4(control), pitch-4(control), velocity-4(control), gate-5(control), note-5(control), pitch-5(control), velocity-5(control), gate-6(control), note-6(control), pitch-6(control), velocity-6(control), gate-7(control), note-7(control), pitch-7(control), velocity-7(control), gate-8(control), note-8(control), pitch-8(control), velocity-8(control), pressure-1(control), slide-1(control), pressure-2(control), slide-2(control), pressure-3(control), slide-3(control), pressure-4(control), slide-4(control), pressure-5(control), slide-5(control), pressure-6(control), slide-6(control), pressure-7(control), slide-7(control), pressure-8(control), slide-8(control). Parameters: bendRange, mpeMode, mpeBendRange, voiceMode, glideMs. */
 export const voiceAllocator: AuthorPrimitive<'voice-allocator'>;
 /** Manifold DSP primitive `voice-synth`. Inputs: midi(midi). Outputs: out(audio). Parameters: waveform, attack, decay, sustain, release, level. */
 export const voiceSynth: AuthorPrimitive<'voice-synth'>;

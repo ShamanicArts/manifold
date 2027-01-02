@@ -43,6 +43,7 @@ export interface TimedPatternEvent {
 
 export interface MidiClipResourceOverlay {
   readonly slot: 1 | 2;
+  readonly kind: 10;
   readonly meta: Float32Array;
   readonly data: Float32Array;
 }
@@ -59,6 +60,7 @@ export interface CompiledMidiClipBank {
 
 export interface CompiledMidiClipAB {
   readonly slot: 0;
+  readonly kind: 10;
   readonly meta: Float32Array;
   readonly data: Float32Array;
   readonly bankA: CompiledMidiClipBank;
@@ -83,6 +85,7 @@ export interface CompiledAutomationLane {
 
 export interface CompiledAutomationLaneAB {
   readonly slot: 0;
+  readonly kind: 10;
   readonly meta: Float32Array;
   readonly data: Float32Array;
 }
@@ -222,6 +225,7 @@ export interface EventPatternOptions {
 
 export interface CompiledMidiClipBankV3 {
   readonly slot: 0;
+  readonly kind: 10;
   readonly version: 3;
   readonly quantum: number;
   readonly slotCount: number;

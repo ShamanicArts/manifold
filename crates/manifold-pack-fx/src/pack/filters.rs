@@ -172,6 +172,7 @@ pub fn formant_filter_factory() -> FormantFilterFactory {
             param(2, "resonance", 1.0_f32, 20.0_f32, 6.0_f32, false),
             param(3, "drive", 0.5_f32, 8.0_f32, 1.2_f32, false),
             param(4, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(5, "subBypassHz", 0.0_f32, 300.0_f32, 0.0_f32, false),
         ],
     })
 }

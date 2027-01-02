@@ -1131,8 +1131,11 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 let voice_count = node.voices();
                 for voice in 0..voice_count {
                     let retrigger = node.take_retrigger(voice);
+                    let gliding = node.is_gliding(voice);
                     let values = node.outputs(voice);
-                    for (lane, &value) in values.iter().enumerate().take(4) {
+                    // Lanes 0 (gate) and 3 (velocity) are constant across the span (with optional 1-sample retrigger dip).
+                    for lane in [0usize, 3usize] {
+                        let value = values[lane];
                         let port = voice * 4 + lane;
                         let (lane_left, lane_right) = if port == 0 {
                             (&mut *left, &mut *right)
@@ -1151,6 +1154,34 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         } else {
                             lane_left.fill(value);
                             lane_right.fill(value);
+                        }
+                    }
+                    // Lanes 1 (note) and 2 (pitch Hz): per-sample portamento when gliding, else fast fill.
+                    let note_port = voice * 4 + 1;
+                    let pitch_port = voice * 4 + 2;
+                    if gliding {
+                        let (note_buf, pitch_buf) = {
+                            let (before, after) =
+                                current.additional_outputs.split_at_mut(pitch_port - 1);
+                            (&mut before[note_port - 1], &mut after[0])
+                        };
+                        let (note_l, note_r) = note_buf.split_at_mut(max_frames);
+                        let (pitch_l, pitch_r) = pitch_buf.split_at_mut(max_frames);
+                        for f in 0..frames {
+                            let (n_val, p_val) = node.step_glide_sample(voice, span.sample_rate);
+                            note_l[f] = n_val;
+                            note_r[f] = n_val;
+                            pitch_l[f] = p_val;
+                            pitch_r[f] = p_val;
+                        }
+                    } else {
+                        for lane in [1usize, 2usize] {
+                            let value = values[lane];
+                            let port = voice * 4 + lane;
+                            let (l, r) =
+                                current.additional_outputs[port - 1].split_at_mut(max_frames);
+                            l[..frames].fill(value);
+                            r[..frames].fill(value);
                         }
                     }
                     let expr = node.expression_outputs(voice);

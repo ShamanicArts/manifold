@@ -310,11 +310,26 @@ pub extern "C" fn manifold_graph_initial_parameter(
                 }
                 (NodeKind::AttenuverterBias { amount, .. }, 0) => *amount = value.clamp(-1.0, 1.0),
                 (NodeKind::AttenuverterBias { bias, .. }, 1) => *bias = value.clamp(-1.0, 1.0),
+                (NodeKind::AttenuverterBias { .. }, 2) => {
+                    if value >= 0.5 {
+                        return 0;
+                    }
+                }
                 (NodeKind::SampleHold { mode }, 0) => *mode = value.round().clamp(0.0, 2.0) as u32,
                 (NodeKind::CvMix { levels, .. }, id @ 0..=3) => {
                     levels[id as usize] = value.clamp(0.0, 1.0)
                 }
                 (NodeKind::CvMix { offset, .. }, 4) => *offset = value.clamp(-1.0, 1.0),
+                (NodeKind::CvMix { .. }, 5) => {
+                    if value >= 0.5 {
+                        return 0;
+                    }
+                }
+                (NodeKind::VoiceAllocator { .. }, 4) => {
+                    if value > 0.0 {
+                        return 0;
+                    }
+                }
                 (NodeKind::CvCompare, id @ 0..=2) | (NodeKind::CvRange, id @ 0..=2) => {
                     let _ = id;
                     let _ = value;

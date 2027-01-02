@@ -18,7 +18,8 @@ export const NODE_METADATA = {
   },
   noise: {
     category: 'Sources & voices',
-    description: 'Generates colored noise as an audio source.',
+    description:
+      'Generates colored noise as an audio source. Polarity: color = 0.0 is bright white noise (16 kHz lowpass), color = 1.0 is dark filtered noise (600 Hz lowpass).',
   },
   'midi-input': {
     category: 'MIDI',
@@ -363,7 +364,7 @@ export const NODE_METADATA = {
   limiter: {
     category: 'Dynamics',
     description:
-      'Limits audio peaks to a threshold, with release, makeup gain and soft clipping. When softClip > 0, the post-limiter tanh knee rounds peaks below thresholdDb by 20*log10(1 - 0.75*softClip*(1 - tanh(1))) (approx. -0.33 dB at default softClip=0.2, -0.51 dB at 0.32, -1.71 dB at 1.0); set softClip=0 for an exact thresholdDb brickwall ceiling.',
+      'Limits audio peaks to a threshold, with release, makeup gain and soft clipping. When softClip > 0, the post-limiter tanh knee rounds peaks below thresholdDb by 20*log10(1 - 0.75*softClip*(1 - tanh(1))) (approx. -0.33 dB at default softClip=0.2, -0.51 dB at 0.32, -1.71 dB at 1.0); set softClip=0 for an exact thresholdDb brickwall ceiling. Place any dcBlocker BEFORE a brickwall limiter (never after), as IIR phase rotation on hard-clipped sub buses can cause >+1 dB peak overshoot.',
   },
   'stereo-delay': {
     category: 'Time & spectral',
