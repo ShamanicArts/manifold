@@ -85,3 +85,48 @@ test('all 21 workbench presets compile cleanly and pass inspectDeviceSource with
     );
   }
 });
+
+test('RIVET-40: graph-node-budget scales with totalVoices across multiple voice-allocators while still catching single-voice bloat', () => {
+  const cleanSrc = `
+import { createInstrument } from '@shamanicarts/manifold';
+export default createInstrument({ id: 'rig', name: 'Rig' });
+`;
+
+  // 8 separate mono voice-allocators (e.g. 7 synthesized drums + 1 legato bass = 8 totalVoices)
+  // -> effectiveBudget = 8 * 40 + 96 = 416; 244 nodes passes cleanly, 450 nodes still warns.
+  const makeRigNodes = (allocatorCount, voicesEach, totalNodes) => [
+    ...Array.from({ length: allocatorCount }, (_, i) => ({
+      id: i + 1,
+      type: 'voice-allocator',
+      a: voicesEach,
+    })),
+    ...Array.from({ length: totalNodes - allocatorCount }, (_, i) => ({
+      id: allocatorCount + i + 1,
+      type: 'gain',
+    })),
+  ];
+
+  const multiMonoPass = inspectDeviceSource(cleanSrc, {
+    project: { signal: { nodes: makeRigNodes(8, 1, 244) } },
+  });
+  assert.equal(
+    multiMonoPass.issues.filter((i) => i.code === 'graph-node-budget').length,
+    0,
+    '8 mono voice-allocators at 244 nodes should fit within scaled multi-voice budget (416)',
+  );
+
+  const multiMonoOver = inspectDeviceSource(cleanSrc, {
+    project: { signal: { nodes: makeRigNodes(8, 1, 450) } },
+  });
+  const overIssue = multiMonoOver.issues.find((i) => i.code === 'graph-node-budget');
+  assert.ok(overIssue, '8 mono voice-allocators at 450 nodes should still trigger budget warning');
+  assert.match(overIssue.message, /<= 416/);
+
+  // Single mono voice-allocator with 244 nodes still fails default 180 budget.
+  const singleMonoOver = inspectDeviceSource(cleanSrc, {
+    project: { signal: { nodes: makeRigNodes(1, 1, 244) } },
+  });
+  const singleIssue = singleMonoOver.issues.find((i) => i.code === 'graph-node-budget');
+  assert.ok(singleIssue, '1 mono voice-allocator at 244 nodes must still warn against <= 180');
+  assert.match(singleIssue.message, /<= 180/);
+});
