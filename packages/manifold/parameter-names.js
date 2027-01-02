@@ -257,6 +257,7 @@ export const PARAMETER_NAMES = {
   'attenuverter-bias': {
     0: 'amount',
     1: 'bias',
+    2: 'clampMode',
   },
   'sample-hold': {
     0: 'mode',
@@ -267,6 +268,7 @@ export const PARAMETER_NAMES = {
     2: 'input3',
     3: 'input4',
     4: 'offset',
+    5: 'clampMode',
   },
   'cv-compare': {
     0: 'direction',
@@ -391,6 +393,7 @@ export const PARAMETER_NAMES = {
     1: 'mpeMode',
     2: 'mpeBendRange',
     3: 'voiceMode',
+    4: 'glideMs',
   },
   'cv-feedback': {},
   'partial-set': {},
@@ -694,6 +697,7 @@ export const PARAMETER_NAMES = {
     2: 'resonance',
     3: 'drive',
     4: 'mix',
+    5: 'subBypassHz',
   },
   resonator: {
     0: 'gain',
@@ -722,6 +726,9 @@ export const PARAMETER_NAMES = {
     9: 'triggerMode',
     10: 'holdMode',
     11: 'pitchRampSemitones',
+    12: 'filterMode',
+    13: 'stereoSpread',
+    14: 'rateRamp',
   },
   'pitch-shifter': {
     0: 'pitchSemitones',

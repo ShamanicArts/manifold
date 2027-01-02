@@ -420,6 +420,7 @@ const NODE_PRESENTATION = {
       { id: 1, label: 'MPE mode', choices: ['Off', 'Lower Zone', 'Upper Zone'] },
       { id: 2, label: 'MPE bend range (semitones)' },
       { id: 3, label: 'Voice mode', choices: ['Poly', 'Mono', 'Legato'] },
+      { id: 4, label: 'Glide (ms)' },
     ],
   },
   'cv-feedback': { label: 'CV feedback' },
@@ -644,6 +645,7 @@ const NODE_PRESENTATION = {
     parameters: [
       { id: 0, label: 'Amount' },
       { id: 1, label: 'Bias' },
+      { id: 2, label: 'Clamp mode', choices: ['Bipolar', 'Unclamped'] },
     ],
   },
   'sample-hold': {
@@ -658,6 +660,7 @@ const NODE_PRESENTATION = {
       { id: 2, label: 'Input 3' },
       { id: 3, label: 'Input 4' },
       { id: 4, label: 'Offset' },
+      { id: 5, label: 'Clamp mode', choices: ['Bipolar', 'Unclamped'] },
     ],
   },
   'cv-compare': {

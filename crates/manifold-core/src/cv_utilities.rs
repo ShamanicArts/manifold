@@ -8,9 +8,14 @@ fn bipolar(value: f32) -> f32 {
     }
 }
 
+fn sanitize_cv(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
 pub struct AttenuverterBias {
     amount: f32,
     bias: f32,
+    unclamped: bool,
     output: f32,
 }
 
@@ -19,6 +24,7 @@ impl AttenuverterBias {
         Self {
             amount: bipolar(amount),
             bias: bipolar(bias),
+            unclamped: false,
             output: 0.0,
         }
     }
@@ -27,6 +33,7 @@ impl AttenuverterBias {
         match id {
             0 => Some(self.amount),
             1 => Some(self.bias),
+            2 => Some(if self.unclamped { 1.0 } else { 0.0 }),
             _ => None,
         }
     }
@@ -38,6 +45,7 @@ impl AttenuverterBias {
         match id {
             0 => self.amount = bipolar(value),
             1 => self.bias = bipolar(value),
+            2 => self.unclamped = value >= 0.5,
             _ => return false,
         }
         true
@@ -48,7 +56,11 @@ impl AttenuverterBias {
     }
 
     pub fn process_sample(&mut self, input: f32) -> f32 {
-        self.output = bipolar(bipolar(input) * self.amount + self.bias);
+        self.output = if self.unclamped {
+            sanitize_cv(sanitize_cv(input) * self.amount + self.bias)
+        } else {
+            bipolar(bipolar(input) * self.amount + self.bias)
+        };
         self.output
     }
 
@@ -133,6 +145,7 @@ impl SampleHold {
 pub struct CvMix {
     levels: [f32; 4],
     offset: f32,
+    unclamped: bool,
     output: f32,
 }
 
@@ -141,6 +154,7 @@ impl CvMix {
         Self {
             levels: levels.map(|value| value.clamp(0.0, 1.0)),
             offset: bipolar(offset),
+            unclamped: false,
             output: 0.0,
         }
     }
@@ -149,6 +163,7 @@ impl CvMix {
         match id {
             0..=3 => Some(self.levels[id as usize]),
             4 => Some(self.offset),
+            5 => Some(if self.unclamped { 1.0 } else { 0.0 }),
             _ => None,
         }
     }
@@ -160,6 +175,7 @@ impl CvMix {
         match id {
             0..=3 => self.levels[id as usize] = value.clamp(0.0, 1.0),
             4 => self.offset = bipolar(value),
+            5 => self.unclamped = value >= 0.5,
             _ => return false,
         }
         true
@@ -171,10 +187,17 @@ impl CvMix {
 
     pub fn process_sample(&mut self, input: [f32; 4]) -> f32 {
         let mut sum = self.offset;
-        for (index, source) in input.into_iter().enumerate() {
-            sum += bipolar(source) * self.levels[index];
+        if self.unclamped {
+            for (index, source) in input.into_iter().enumerate() {
+                sum += sanitize_cv(source) * self.levels[index];
+            }
+            self.output = sanitize_cv(sum);
+        } else {
+            for (index, source) in input.into_iter().enumerate() {
+                sum += bipolar(source) * self.levels[index];
+            }
+            self.output = bipolar(sum);
         }
-        self.output = bipolar(sum);
         self.output
     }
 
@@ -194,7 +217,13 @@ mod tests {
         assert_eq!(control.process_sample(-1.0), 0.75);
         control.set_parameter(1, 1.0);
         assert_eq!(control.process_sample(-1.0), 1.0);
-        assert!(!control.set_parameter(2, 0.0));
+        assert!(!control.set_parameter(3, 0.0));
+        // Unclamped mode passes physical-unit CV (e.g. Hz) without [-1, +1] crushing.
+        assert!(control.set_parameter(2, 1.0));
+        assert!(control.set_parameter(0, 0.5));
+        assert!(control.set_parameter(1, 0.0));
+        assert_eq!(control.process_sample(2000.0), 1000.0);
+        assert_eq!(control.process_sample(f32::NAN), 0.0);
     }
 
     #[test]
@@ -215,6 +244,10 @@ mod tests {
         let mut mixer = CvMix::new([1.0, 0.5, 0.0, 1.0], -0.25);
         assert_eq!(mixer.process_sample([0.5, -0.5, 0.9, 0.25]), 0.25);
         assert_eq!(mixer.process_sample([1.0, 1.0, 1.0, 1.0]), 1.0);
-        assert!(!mixer.set_parameter(5, 1.0));
+        assert!(!mixer.set_parameter(6, 1.0));
+        // Unclamped mode preserves physical-unit CV sums (e.g. Hz).
+        assert!(mixer.set_parameter(5, 1.0));
+        assert!(mixer.set_parameter(4, 0.0));
+        assert_eq!(mixer.process_sample([2000.0, 400.0, 0.0, 100.0]), 2300.0);
     }
 }

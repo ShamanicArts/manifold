@@ -851,10 +851,11 @@ impl NativeProject {
                     && !(kind == "midi-scale-quantizer" && (3..=4).contains(&id))
                     && !(kind == "cv-quantizer" && (3..=4).contains(&id))
                     && !(kind == "granulator" && id == 11)
-                    && !(kind == "stutter" && (8..=11).contains(&id))
+                    && !(kind == "stutter" && (8..=14).contains(&id))
                     && !(kind == "reverse-delay" && (4..=6).contains(&id))
                     && !(kind == "reverb" && id == 5)
                     && !(kind == "shimmer" && id == 6)
+                    && !(kind == "formant-filter" && id == 5)
                     && !(kind == "chorus" && (7..=8).contains(&id))
                     && !(kind == "phaser" && (5..=6).contains(&id))
                     && !(kind == "harmonic-fm-shifter" && id == 4)
@@ -862,6 +863,9 @@ impl NativeProject {
                     && !(kind == "sample-instrument" && id == 14)
                     && !(kind == "slew-control" && id == 2)
                     && !(kind == "slew-audio" && id == 2)
+                    && !(kind == "attenuverter-bias" && id == 2)
+                    && !(kind == "cv-mix" && id == 5)
+                    && !(kind == "voice-allocator" && id == 4)
                     && !(kind == "membrane-drum" && id == 10)
             }) {
                 return Err(ProjectError::Invalid("missing parameter"));

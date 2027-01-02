@@ -482,6 +482,7 @@ function makePattern(spec) {
         const idx = slot ? 1 : 0;
         return {
           slot: idx === 0 ? 1 : 2,
+          kind: 10,
           meta: new Float32Array([2, idx, lengthBeats]),
           data: words,
         };
@@ -707,6 +708,7 @@ export function toMidiClipAB(patternA, patternB, opts = {}) {
   data.set(bankB.words, bankA.words.length);
   return {
     slot: 0,
+    kind: 10,
     meta: new Float32Array([1, quantum, bankA.lengthBeats, bankB.lengthBeats, bankA.notes.length]),
     data,
     bankA,
@@ -753,6 +755,7 @@ export function toMidiClipBankV3(patterns, opts = {}) {
   }
   return {
     slot: 0,
+    kind: 10,
     version: 3,
     quantum,
     slotCount: count,
@@ -770,6 +773,7 @@ export function toAutomationLaneAB(laneA, laneB, opts = {}) {
   data.set(laneB.words, laneA.words.length);
   return {
     slot: 0,
+    kind: 10,
     meta: new Float32Array([1, quantum, laneA.lengthBeats, laneB.lengthBeats, laneA.points.length]),
     data,
   };

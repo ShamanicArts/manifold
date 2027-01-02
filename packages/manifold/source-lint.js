@@ -262,8 +262,10 @@ export function inspectDeviceSource(source, options = {}) {
     }
   }
 
-  // 2. Track local variable -> primitive spec from `const x = dev.add('x', prim, opts)`.
+  // 2. Track local variable -> primitive spec & initial numeric parameters from `const x = dev.add('x', prim, opts)`.
   const nodeBindings = new Map();
+  const nodeInitParams = new Map();
+  const nodeInitStrings = new Map();
   const controlArrayVars = new Set();
   const declaredGroupTitles = new Set();
 
@@ -281,6 +283,21 @@ export function inspectDeviceSource(source, options = {}) {
         const defArg = node.init.arguments[1];
         if (defArg?.type === 'Identifier' && localPrimitives.has(defArg.name)) {
           nodeBindings.set(node.id.name, localPrimitives.get(defArg.name));
+          const optArg = node.init.arguments[2];
+          if (optArg?.type === 'ObjectExpression') {
+            const numMap = new Map();
+            const strMap = new Map();
+            for (const prop of optArg.properties) {
+              const pk = readPropKey(prop);
+              if (!pk) continue;
+              const nv = readNumericLiteral(prop.value);
+              if (nv !== null) numMap.set(pk, nv);
+              const sv = readStringLiteral(prop.value);
+              if (sv !== null) strMap.set(pk, sv);
+            }
+            nodeInitParams.set(node.id.name, numMap);
+            nodeInitStrings.set(node.id.name, strMap);
+          }
         }
       }
     }
@@ -329,18 +346,24 @@ export function inspectDeviceSource(source, options = {}) {
       }
     }
 
-    // Rule C: dev.control('key', node.parameters.param, { ... })
-    if (isMemberNamed(callee, 'control') && node.arguments.length >= 2) {
+    // Rule C: dev.control('key', node.parameters.param, { ... }) / dev.expose('key', node.parameters.param, { ... })
+    if (
+      (isMemberNamed(callee, 'control') || isMemberNamed(callee, 'expose')) &&
+      node.arguments.length >= 2
+    ) {
+      const isExpose = isMemberNamed(callee, 'expose');
       // Check if inside a loop or Object.entries(...).map/forEach
-      const inLoop = ancestors.some(
-        (a) =>
-          a.type === 'ForStatement' ||
-          a.type === 'ForOfStatement' ||
-          a.type === 'ForInStatement' ||
-          (a.type === 'CallExpression' &&
-            (isMemberNamed(a.callee, 'map') || isMemberNamed(a.callee, 'forEach')) &&
-            referencesControlsObject(a.callee.object, controlArrayVars)),
-      );
+      const inLoop =
+        !isExpose &&
+        ancestors.some(
+          (a) =>
+            a.type === 'ForStatement' ||
+            a.type === 'ForOfStatement' ||
+            a.type === 'ForInStatement' ||
+            (a.type === 'CallExpression' &&
+              (isMemberNamed(a.callee, 'map') || isMemberNamed(a.callee, 'forEach')) &&
+              referencesControlsObject(a.callee.object, controlArrayVars)),
+        );
       if (inLoop) {
         const { line, column } = locOf(node);
         issues.push({
@@ -371,10 +394,22 @@ export function inspectDeviceSource(source, options = {}) {
         const pSpec = primInfo?.params?.[paramName];
         if (pSpec) {
           const ctrlName = readStringLiteral(node.arguments[0]) ?? paramName;
+          const initNum = nodeInitParams.get(nodeVar)?.get(paramName);
           for (const prop of optArg.properties) {
             const pk = readPropKey(prop);
             if (pk === 'default') {
               const numVal = readNumericLiteral(prop.value);
+              if (numVal !== null && initNum !== undefined && Math.abs(numVal - initNum) > 1e-6) {
+                const { line, column } = locOf(prop);
+                issues.push({
+                  code: 'exposed-default-overrides-node',
+                  severity: 'warn',
+                  line,
+                  column,
+                  message: `${isExpose ? 'expose' : 'control'}('${ctrlName}') default ${numVal} differs from ${nodeVar}.${paramName} initial value ${initNum} and will overwrite it at t=0`,
+                  suggestion: `Align the ${isExpose ? 'expose' : 'control'} default with ${initNum} (or omit default to inherit the node's initial value).`,
+                });
+              }
               if (numVal !== null && Array.isArray(pSpec.choices) && pSpec.choices.length > 0) {
                 const allNumeric = pSpec.choices.every((c) => /^-?\d+(\.\d+)?$/.test(String(c)));
                 const matchesChoiceValue =
@@ -417,6 +452,68 @@ export function inspectDeviceSource(source, options = {}) {
               }
             }
           }
+        }
+      }
+    }
+
+    // Rule C2: dev.connect(src, dst) DX footgun checks
+    if (isMemberNamed(callee, 'connect') && node.arguments.length >= 2) {
+      const srcArg = node.arguments[0];
+      const dstArg = node.arguments[1];
+      const srcVar =
+        srcArg?.type === 'MemberExpression' &&
+        srcArg.object?.type === 'MemberExpression' &&
+        srcArg.object.object?.type === 'Identifier'
+          ? srcArg.object.object.name
+          : null;
+      const dstVar =
+        dstArg?.type === 'MemberExpression' &&
+        dstArg.object?.type === 'MemberExpression' &&
+        dstArg.object.object?.type === 'Identifier'
+          ? dstArg.object.object.name
+          : null;
+      const srcPrim = srcVar ? nodeBindings.get(srcVar) : null;
+      const dstPrim = dstVar ? nodeBindings.get(dstVar) : null;
+
+      // Warn when dcBlocker is placed directly after limiter (IIR phase rotation causes >+1 dB peak overshoot).
+      if (srcPrim?.spec?.type === 'limiter' && dstPrim?.spec?.type === 'dc-blocker') {
+        const { line, column } = locOf(node);
+        issues.push({
+          code: 'dc-blocker-after-limiter',
+          severity: 'warn',
+          line,
+          column,
+          message: `Connecting limiter (${srcVar}) -> dcBlocker (${dstVar}) can cause >+1 dB IIR phase-rotation peak overshoot past the brickwall ceiling`,
+          suggestion: 'Place dcBlocker BEFORE the brickwall limiter.',
+        });
+      }
+
+      // Warn when bipolar-clamped cvMix / attenuverterBias drives a physical-unit parameter (max > 10, e.g. Hz).
+      if (
+        (srcPrim?.spec?.type === 'cv-mix' || srcPrim?.spec?.type === 'attenuverter-bias') &&
+        dstPrim &&
+        dstArg?.type === 'MemberExpression' &&
+        !dstArg.computed &&
+        dstArg.property?.type === 'Identifier' &&
+        isMemberNamed(dstArg.object, 'parameters')
+      ) {
+        const dstParam = dstArg.property.name;
+        const pSpec = dstPrim.params?.[dstParam];
+        const cmNum = nodeInitParams.get(srcVar)?.get('clampMode');
+        const cmStr = nodeInitStrings.get(srcVar)?.get('clampMode');
+        const isUnclamped =
+          (cmNum !== undefined && cmNum >= 0.5) ||
+          (typeof cmStr === 'string' && cmStr.toLowerCase() === 'unclamped');
+        if (!isUnclamped && pSpec && Number.isFinite(pSpec.max) && pSpec.max > 10) {
+          const { line, column } = locOf(node);
+          issues.push({
+            code: 'bipolar-cv-clamps-physical-param',
+            severity: 'warn',
+            line,
+            column,
+            message: `${srcPrim.exportName} (${srcVar}) defaults to Bipolar [-1, +1] clamping, which crushes physical-unit CV wired to ${dstPrim.exportName}.${dstParam} (range ${pSpec.min}..${pSpec.max})`,
+            suggestion: `Pass { clampMode: 'Unclamped' } on ${srcVar} (or use cvMath) when routing Hz/ms CV.`,
+          });
         }
       }
     }
