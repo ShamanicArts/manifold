@@ -55,7 +55,7 @@ jobs:
       # shell need GTK/WebKit dev headers on Linux; manifold-ui library is tested
       # with --no-default-features, and macOS/Windows jobs check editor too).
       RUST_PACKAGES: >-
-        -p manifold-node -p manifold-stream -p manifold-io -p manifold-host-clap
+        -p manifold-node -p manifold-neural-rt -p manifold-stream -p manifold-io -p manifold-host-clap
         -p manifold-faust -p manifold-ydsp -p manifold-blood -p manifold-core -p manifold-audio
         -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-looper
         -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral

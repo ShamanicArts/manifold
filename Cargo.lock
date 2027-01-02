@@ -2723,6 +2723,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-neural-rt"
+version = "0.2.70"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "manifold-node"
 version = "0.2.70"
 dependencies = [
