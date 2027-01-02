@@ -392,21 +392,33 @@ export class BrowserDeviceHost {
     readonly cpu?: Partial<RemoteCpuTelemetrySnapshot> | null;
   }): boolean;
   /** Compile and install a low-level RT `MorphBank` on `NodeId(0)` for audio-thread Voronoi/1D/2D morphing. */
-  setMorphBank(spec: RtMorphBankSpec): Promise<boolean>;
+  setMorphBank(spec: RtMorphBankSpec, options?: { readonly slot?: number }): Promise<boolean>;
   /** Move an existing Voronoi morph site `(x, y)` in place on the audio thread (zero alloc). */
-  moveMorphSite(idOrIndex: string | number, x: number, y: number): Promise<boolean>;
+  moveMorphSite(idOrIndex: string | number, x: number, y: number, slot?: number): Promise<boolean>;
   /** Update per-parameter morph lock/protect flags live on the audio thread. */
-  setMorphLocks(options?: RtMorphLockOptions): Promise<boolean>;
+  setMorphLocks(options?: RtMorphLockOptions & { readonly slot?: number }): Promise<boolean>;
   /** Override Voronoi quality pruning tier (`'auto' | null` = follow engine, `'studio' | 'live' | 'eco'`). */
   setMorphQualityTier(
     tier: 'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | null,
+    slot?: number,
   ): Promise<boolean>;
   /** Update RT morph smoothing time constant (ms) and optional silent pre-warm toggle. */
-  setMorphSmoothing(ms: number, prewarm?: boolean): Promise<boolean>;
-  /** Clear the active RT morph bank and axis binding. */
-  clearMorphBank(): Promise<boolean>;
+  setMorphSmoothing(ms: number, prewarm?: boolean, slot?: number): Promise<boolean>;
+  /** Clear an active RT morph bank and axis binding (`slot = 0..7`, or `-1` for all slots). */
+  clearMorphBank(slot?: number): Promise<boolean>;
+  /** Transfer a stereo PCM slice directly between two nodes in Rust/Wasm memory (zero JS copy). */
+  transferStereoPcmSlice(
+    srcNode: string | number | { readonly name: string },
+    dstNode: string | number | { readonly name: string },
+    options?: {
+      readonly framesAgo?: number;
+      readonly lengthFrames?: number;
+      readonly autoSliceCount?: number;
+      readonly sensitivity?: number;
+    },
+  ): Promise<boolean>;
   /** Read solved RT Voronoi/morph weights, active/pruned bitmasks, and smoothed `(x, y)` cursor. */
-  readMorphWeights(): Promise<RtMorphWeightsSnapshot>;
+  readMorphWeights(slot?: number): Promise<RtMorphWeightsSnapshot>;
   /** Export a generic `manifold-node-v1` resource slice (`CustomNode::export_resource`) from a processor. */
   exportResource(
     processorOrKey: string | number | { readonly name: string },

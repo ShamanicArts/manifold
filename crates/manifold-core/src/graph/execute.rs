@@ -2321,8 +2321,11 @@ impl ExecutionPlan {
         meta: &[f32],
         data: &[f32],
     ) -> bool {
-        if node == 0 && slot == 0 && kind == manifold_node::resource::MORPH_BANK {
-            return self.install_morph_resource(meta, data);
+        if node == 0
+            && (slot as usize) < MAX_MORPH_BANKS
+            && kind == manifold_node::resource::MORPH_BANK
+        {
+            return self.install_morph_resource_at(slot as usize, meta, data);
         }
         let Some(index) = self.find_node(node) else {
             return false;
@@ -2334,10 +2337,28 @@ impl ExecutionPlan {
         }
     }
 
+    /// Apply a strictly real-time-safe command on the audio thread (zero heap
+    /// allocations and zero heap deallocations).
+    ///
+    /// Rejects allocating/freeing control-plane graph commands (`TRANSFER_STEREO_PCM_SLICE`
+    /// and `MORPH_CLEAR`), which must run off-audio or through an off-thread retirement slot.
+    pub fn apply_node_command_rt(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
+        if node == 0
+            && (opcode == manifold_node::graph_cmd::TRANSFER_STEREO_PCM_SLICE
+                || opcode == manifold_node::graph_cmd::MORPH_CLEAR)
+        {
+            return false;
+        }
+        self.apply_node_command(node, opcode, args)
+    }
+
     /// Apply a node-defined command to a custom/pack node (or graph-level command
-    /// when `node == 0`) between process calls.
+    /// when `node == 0`) between process calls (offline / control-plane boundary).
     pub fn apply_node_command(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
         if node == 0 {
+            if opcode == manifold_node::graph_cmd::TRANSFER_STEREO_PCM_SLICE {
+                return self.transfer_stereo_pcm_slice(args);
+            }
             if (manifold_node::graph_cmd::MORPH_BIND_AXES..=manifold_node::graph_cmd::MORPH_CLEAR)
                 .contains(&opcode)
             {
@@ -2366,6 +2387,120 @@ impl ExecutionPlan {
             Kernel::Custom { node, .. } => node.apply_command(opcode, args),
             _ => false,
         }
+    }
+
+    /// Transfer a stereo PCM slice directly from `src` to `dst` in Rust memory
+    /// (zero JS/MessagePort copy). `args = [src_node, dst_node, frames_ago, length_frames, auto_slice_count?, sensitivity?]`.
+    fn transfer_stereo_pcm_slice(&mut self, args: &[f32]) -> bool {
+        if args.len() < 4 || !args.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        if args[0] < 1.0 || args[1] < 1.0 || args[2] < 0.0 || args[3] < 0.0 {
+            return false;
+        }
+        let src_id = args[0].round() as NodeId;
+        let dst_id = args[1].round() as NodeId;
+        let frames_ago = args[2].round() as usize;
+        let req_length = args[3].round() as usize;
+        let auto_slice_count = args.get(4).copied().unwrap_or(0.0).round().max(0.0);
+        let sensitivity = args.get(5).copied().unwrap_or(0.65).clamp(0.0, 1.0);
+
+        let Some(src_idx) = self.find_node(src_id) else {
+            return false;
+        };
+        let Some(dst_idx) = self.find_node(dst_id) else {
+            return false;
+        };
+        if src_idx == dst_idx {
+            return false;
+        }
+
+        // Prefer slot 0 (committed/stopped capture), falling back to slot 2 (live rolling ring
+        // on always-recording retrospective-capture / active loop-capture).
+        let (export_slot, total_floats) = match &self.nodes[src_idx].kernel {
+            Kernel::Custom { node, .. } => {
+                if let Some((_, len)) = node.export_resource(
+                    0,
+                    manifold_node::resource::STEREO_PCM,
+                    0,
+                    &mut [],
+                    &mut [],
+                ) {
+                    (0u32, len)
+                } else if let Some((_, len)) = node.export_resource(
+                    2,
+                    manifold_node::resource::STEREO_PCM,
+                    0,
+                    &mut [],
+                    &mut [],
+                ) {
+                    (2u32, len)
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        };
+        let total_frames = total_floats / 2;
+        if total_frames == 0 {
+            return false;
+        }
+        let end_frame = total_frames.saturating_sub(frames_ago);
+        if end_frame == 0 {
+            return false;
+        }
+        let take_frames = if req_length == 0 {
+            end_frame
+        } else {
+            req_length.min(end_frame)
+        };
+        let start_frame = end_frame - take_frames;
+
+        let mut pcm = vec![0.0_f32; take_frames * 2];
+        let mut meta = [0.0_f32; 4];
+        let copied_floats = match &self.nodes[src_idx].kernel {
+            Kernel::Custom { node, .. } => node
+                .export_resource(
+                    export_slot,
+                    manifold_node::resource::STEREO_PCM,
+                    start_frame as u32,
+                    &mut meta,
+                    &mut pcm,
+                )
+                .map(|(_, data_len)| data_len)
+                .unwrap_or(0),
+            _ => 0,
+        };
+        if copied_floats < 2 || !copied_floats.is_multiple_of(2) {
+            return false;
+        }
+        pcm.truncate(copied_floats);
+
+        let rate_meta = [self.sample_rate];
+        let loaded = match &mut self.nodes[dst_idx].kernel {
+            Kernel::Custom { node, .. } => {
+                // Prefer slot 1 (atomic live replacement on sample-slicer/sample-region),
+                // falling back to slot 0 (initial/general STEREO_PCM load).
+                let ok =
+                    node.receive_resource(1, manifold_node::resource::STEREO_PCM, &rate_meta, &pcm)
+                        || node.receive_resource(
+                            0,
+                            manifold_node::resource::STEREO_PCM,
+                            &rate_meta,
+                            &pcm,
+                        );
+                if ok && auto_slice_count >= 1.0 {
+                    // CMD_SLICER_AUTO_SLICE (opcode 12) on manifold/sample-slicer.
+                    let _ = node.apply_command(12, &[auto_slice_count, sensitivity]);
+                }
+                ok
+            }
+            _ => false,
+        };
+        if loaded {
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
+        loaded
     }
 
     /// Bind `target` to `source`'s prepared resource in `slot` without copying
@@ -2410,12 +2545,16 @@ impl ExecutionPlan {
         if node == 0 && slot == 0 && kind == manifold_node::resource::MOD_TELEMETRY {
             return self.modulation.export_telemetry(offset, meta_out, data_out);
         }
-        if node == 0 && slot == 0 && kind == manifold_node::resource::MORPH_TELEMETRY {
+        if node == 0
+            && (slot as usize) < MAX_MORPH_BANKS
+            && kind == manifold_node::resource::MORPH_TELEMETRY
+        {
             if offset != 0 {
                 return None;
             }
-            let active = self.morph_binding.is_some_and(|bind| bind.active);
-            if let Some(bank) = &self.morph_bank {
+            let entry = &self.morph_banks[slot as usize];
+            let active = entry.binding.is_some_and(|bind| bind.active);
+            if let Some(bank) = &entry.bank {
                 return Some(bank.export_telemetry(active, meta_out, data_out));
             }
             if meta_out.is_empty() && data_out.is_empty() {
@@ -3427,17 +3566,19 @@ impl ExecutionPlan {
                 self.demand_active[idx] = true;
             }
         }
-        if self.morph_bank.is_some()
-            && let Some(binding) = self.morph_binding
-            && binding.active
-        {
-            if let Some(x_idx) = self.find_node(binding.x_node) {
-                self.demand_active[x_idx] = true;
-            }
-            if binding.y_node != 0
-                && let Some(y_idx) = self.find_node(binding.y_node)
+        for slot in &self.morph_banks {
+            if slot.bank.is_some()
+                && let Some(binding) = slot.binding
+                && binding.active
             {
-                self.demand_active[y_idx] = true;
+                if let Some(x_idx) = self.find_node(binding.x_node) {
+                    self.demand_active[x_idx] = true;
+                }
+                if binding.y_node != 0
+                    && let Some(y_idx) = self.find_node(binding.y_node)
+                {
+                    self.demand_active[y_idx] = true;
+                }
             }
         }
         self.propagate_demand_reverse();

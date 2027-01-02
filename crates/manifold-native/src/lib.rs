@@ -776,6 +776,23 @@ impl NativeProcessor {
         self.plan.set_morph_bank(bank);
     }
 
+    /// Swap the active [`morph::MorphBank`] at `slot` (`0..MAX_MORPH_BANKS`) on the audio thread
+    /// and return the displaced (or rejected) bank for off-audio retirement. Zero allocations.
+    #[inline]
+    pub fn replace_morph_bank_at(
+        &mut self,
+        slot: usize,
+        bank: Option<morph::MorphBank>,
+    ) -> Option<morph::MorphBank> {
+        self.plan.replace_morph_bank_at(slot, bank)
+    }
+
+    /// Inspect the active [`morph::MorphBank`] at `slot`, if any.
+    #[inline]
+    pub fn morph_bank_at(&self, slot: usize) -> Option<&morph::MorphBank> {
+        self.plan.morph_bank_at(slot)
+    }
+
     /// Swap the active [`morph::MorphBank`] on the audio thread and return the previous bank
     /// for off-audio retirement. Zero allocations.
     #[inline]
@@ -784,6 +801,12 @@ impl NativeProcessor {
         bank: Option<morph::MorphBank>,
     ) -> Option<morph::MorphBank> {
         self.plan.replace_morph_bank(bank)
+    }
+
+    /// Bind or clear `(morphX, morphY)` graph parameters for `slot` (`0..MAX_MORPH_BANKS`).
+    #[inline]
+    pub fn set_morph_binding_at(&mut self, slot: usize, binding: Option<morph::MorphAxisBinding>) {
+        self.plan.set_morph_binding_at(slot, binding);
     }
 
     /// Resolve auto pre-warm classifications and initial stages on `bank` against this plan.
@@ -1213,6 +1236,12 @@ impl NativeProcessor {
         data: &[f32],
     ) -> bool {
         self.plan.load_node_resource(node, slot, kind, meta, data)
+    }
+
+    /// Apply a strictly real-time-safe command on the audio thread (zero heap
+    /// allocations and zero heap deallocations).
+    pub fn apply_command_rt(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
+        self.plan.apply_node_command_rt(node, opcode, args)
     }
 
     /// Apply a node-defined command between process blocks through the generic

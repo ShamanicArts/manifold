@@ -210,6 +210,9 @@ const NODE_PRESENTATION = {
       { id: 5, label: 'Direction', choices: ['Forward', 'Reverse'] },
       { id: 6, label: 'Mute', choices: ['Off', 'On'] },
       { id: 7, label: 'Seek' },
+      { id: 8, label: 'Overdub feedback' },
+      { id: 9, label: 'Launch quantize' },
+      { id: 10, label: 'Stretch mode', choices: ['Tape', 'Beats', 'WSOLA'] },
     ],
   },
   'playback-gate': {

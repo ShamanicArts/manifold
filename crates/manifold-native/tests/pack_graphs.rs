@@ -1056,3 +1056,61 @@ fn clock_edge_and_ramp_compose_into_a_tempo_synced_sweep() {
     );
     assert!(right[50].abs() < 1e-5);
 }
+
+#[test]
+fn transfer_stereo_pcm_slice_harvests_retrospective_audio_into_sample_slicer() {
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::InputRaw),
+            node(2, pack_with("retrospective-capture", 2.0, 0.0)),
+            node(3, pack("sample-slicer")),
+            node(4, NodeKind::Output),
+            node(5, NodeKind::MidiInput),
+        ],
+        connections: vec![edge(1, 2, 0), edge(5, 3, 0), edge(3, 4, 0)],
+    };
+    let mut plan = compile(&graph, 48_000.0, 128).unwrap();
+    // Feed 0.25s (12,000 frames) of distinct stereo tone into retrospective-capture.
+    let mut phase = 0.0f32;
+    for _ in 0..96 {
+        let mut in_l = [0.0f32; 128];
+        let mut in_r = [0.0f32; 128];
+        for i in 0..128 {
+            let s = (phase * std::f32::consts::TAU).sin() * 0.6;
+            in_l[i] = s;
+            in_r[i] = -s;
+            phase = (phase + 440.0 / 48_000.0).fract();
+        }
+        process(&mut plan, &in_l, &in_r);
+    }
+
+    // Zero-copy Rust-memory transfer from retrospective-capture (node 2) into sample-slicer (node 3),
+    // harvesting the most recent 8,192 frames and auto-slicing into 4 slices.
+    assert!(plan.apply_node_command(
+        0,
+        manifold_node::graph_cmd::TRANSFER_STEREO_PCM_SLICE,
+        &[2.0, 3.0, 0.0, 8_192.0, 4.0],
+    ));
+
+    // Trigger slice 0 via MIDI note 60 (default baseNote) through MidiInput (node 5).
+    let silence = [0.0f32; 128];
+    let on = TimedEvent {
+        offset: 0,
+        node: 5,
+        kind: EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 110,
+        },
+    };
+    let mut out_l = [0.0f32; 128];
+    let mut out_r = [0.0f32; 128];
+    plan.process_with_events([&silence, &silence], [&mut out_l, &mut out_r], &[on])
+        .unwrap();
+    let e_l: f32 = out_l.iter().map(|s| s * s).sum();
+    let e_r: f32 = out_r.iter().map(|s| s * s).sum();
+    assert!(
+        e_l > 0.01 && e_r > 0.01,
+        "expected audible transferred slice playback, got e_l={e_l} e_r={e_r}"
+    );
+}

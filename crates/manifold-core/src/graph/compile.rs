@@ -811,8 +811,13 @@ impl GraphDescription {
             parallel_scratch,
             modulation: mod_table,
             param_offsets: NodeParamOffsetTable::new(),
-            morph_bank: None,
-            morph_binding: None,
+            morph_banks: {
+                let mut slots = Vec::with_capacity(MAX_MORPH_BANKS);
+                for _ in 0..MAX_MORPH_BANKS {
+                    slots.push(MorphBankSlot::default());
+                }
+                slots.into_boxed_slice()
+            },
             #[cfg(test)]
             demand_recompute_count: 0,
             #[cfg(test)]

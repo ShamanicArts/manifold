@@ -18,6 +18,11 @@ pub const SEEK_CROSSFADE_FRAMES: u32 = 64;
 /// Mandatory overlap crossfade length for record↔loop mode switches, commit swaps, and undo swaps.
 pub const MODE_CROSSFADE_FRAMES: usize = 256;
 pub const CMD_LOOP_UNDO: u32 = 1;
+/// Queue an explicit one-shot quantized loop action:
+/// `args = [actionCode, quantizeBeats?]`, where `actionCode` is:
+/// `0 = cancelPending`, `1 = play`, `2 = stop`, `3 = toggleMute`,
+/// `4 = clear`, `5 = muteOn`, `6 = muteOff`.
+pub const CMD_LOOP_QUEUE_ACTION: u32 = 2;
 
 /// Rolling interleaved-stereo capture ring with a 2-level prepared peak pyramid
 /// (64-frame fine blocks + 1024-frame coarse blocks) so a presentation can ask
@@ -157,6 +162,7 @@ struct Commit {
     rescued: usize,
     start: usize,
     overdub: bool,
+    overdub_feedback: f32,
 }
 
 struct Loading {
@@ -290,6 +296,18 @@ impl LoopBuffer {
         overdub: bool,
         length_wins: bool,
     ) -> bool {
+        self.begin_commit_with_feedback(ring, frames, bars, overdub, length_wins, 1.0)
+    }
+
+    pub fn begin_commit_with_feedback(
+        &mut self,
+        ring: &CaptureRing,
+        frames: usize,
+        bars: f32,
+        overdub: bool,
+        length_wins: bool,
+        overdub_feedback: f32,
+    ) -> bool {
         if frames == 0 || self.busy() {
             return false;
         }
@@ -306,6 +324,7 @@ impl LoopBuffer {
             rescued: 0,
             start: ring.start_of_recent(requested),
             overdub,
+            overdub_feedback: overdub_feedback.clamp(0.0, 1.0),
         });
         self.bars = bars;
         true
@@ -330,6 +349,7 @@ impl LoopBuffer {
                     let incoming = ring.sample(write_idx, channel);
                     let previous = if job.overdub && self.length > 0 {
                         self.loops[self.active][(frame % self.length) * 2 + channel]
+                            * job.overdub_feedback
                     } else {
                         0.0
                     };
@@ -358,6 +378,7 @@ impl LoopBuffer {
                 let incoming = ring.sample(source, channel);
                 let previous = if job.overdub && self.length > 0 {
                     self.loops[self.active][(frame % self.length) * 2 + channel]
+                        * job.overdub_feedback
                 } else {
                     0.0
                 };
@@ -471,13 +492,18 @@ impl LoopBuffer {
     }
 }
 
-/// Fractional playhead with speed, direction and a short crossfade after a seek.
+/// Fractional playhead with speed, direction, seek crossfade, and optional
+/// pitch-preserving dual-grain OLA time-stretch (`stretch_mode != 0`).
 pub struct Playhead {
     pub position: f64,
     seek_source: f64,
     seek_remaining: u32,
     pub speed: f32,
     pub reversed: bool,
+    pub stretch_mode: u8,
+    grain_phase: f64,
+    grain_a_anchor: f64,
+    grain_b_anchor: f64,
 }
 
 impl Default for Playhead {
@@ -488,6 +514,10 @@ impl Default for Playhead {
             seek_remaining: 0,
             speed: 1.0,
             reversed: false,
+            stretch_mode: 0,
+            grain_phase: 0.0,
+            grain_a_anchor: 0.0,
+            grain_b_anchor: 0.0,
         }
     }
 }
@@ -503,6 +533,9 @@ impl Playhead {
     pub fn reset(&mut self) {
         self.position = 0.0;
         self.seek_remaining = 0;
+        self.grain_phase = 0.0;
+        self.grain_a_anchor = 0.0;
+        self.grain_b_anchor = 0.0;
     }
     pub fn seek_remaining(&self) -> u32 {
         self.seek_remaining
@@ -515,6 +548,8 @@ impl Playhead {
             self.position.rem_euclid(length as f64)
         };
         self.seek_remaining = 0;
+        self.grain_a_anchor = self.position;
+        self.grain_b_anchor = self.position;
     }
     /// Jump to a normalized position, crossfading from the old one when the
     /// jump is audible.
@@ -527,15 +562,95 @@ impl Playhead {
             self.seek_remaining = 0;
         }
         self.position = next;
+        self.grain_a_anchor = next;
+        self.grain_b_anchor = next;
+        self.grain_phase = 0.0;
     }
+
+    fn read_linear(buffer: &LoopBuffer, pos: f64, channel: usize) -> f32 {
+        let len = buffer.length();
+        if len == 0 {
+            return 0.0;
+        }
+        let wrapped = pos.rem_euclid(len as f64);
+        let i0 = wrapped.floor() as usize % len;
+        let i1 = (i0 + 1) % len;
+        let frac = (wrapped - wrapped.floor()) as f32;
+        let a = buffer.sample(i0, channel);
+        let b = buffer.sample(i1, channel);
+        a + (b - a) * frac
+    }
+
     /// Read one stereo frame from `buffer` at the playhead and advance.
+    /// When `stretch_mode != 0` (`1 = Beats`, `2 = WSOLA`) and `effective_ratio != 1.0`,
+    /// uses zero-alloc dual-grain Hann OLA to preserve pitch while tracking tempo/speed.
+    pub fn read_with_rate(
+        &mut self,
+        buffer: &LoopBuffer,
+        sample_rate: f32,
+        tempo_ratio: f32,
+    ) -> [f32; 2] {
+        let length = buffer.length();
+        if length == 0 {
+            return [0.0; 2];
+        }
+        let effective_speed = (self.speed * tempo_ratio).clamp(0.0, 4.0);
+        let signed_inc = if self.reversed {
+            -effective_speed
+        } else {
+            effective_speed
+        };
+        if self.stretch_mode != 0 && (effective_speed - 1.0).abs() > 1e-3 && effective_speed > 1e-4
+        {
+            let grain_ms = if self.stretch_mode == 1 {
+                28.0_f64
+            } else {
+                42.0_f64
+            };
+            let grain_len = ((f64::from(sample_rate.max(8_000.0)) * grain_ms * 0.001).round()
+                as usize)
+                .clamp(256, (length / 2).max(256)) as f64;
+            let half = grain_len * 0.5;
+            let prev_phase = self.grain_phase;
+            let next_phase = (prev_phase + 1.0) % grain_len;
+            if next_phase < prev_phase {
+                self.grain_a_anchor = self.position;
+            }
+            if prev_phase < half && next_phase >= half {
+                self.grain_b_anchor = self.position;
+            }
+            let dir = if self.reversed { -1.0 } else { 1.0 };
+            let pos_a = self.grain_a_anchor + dir * self.grain_phase;
+            let phase_b = (self.grain_phase + half) % grain_len;
+            let pos_b = self.grain_b_anchor + dir * phase_b;
+            let win_a = 0.5 * (1.0 - (std::f64::consts::TAU * self.grain_phase / grain_len).cos());
+            let win_b = 1.0 - win_a;
+            let out = [
+                (Self::read_linear(buffer, pos_a, 0) as f64 * win_a
+                    + Self::read_linear(buffer, pos_b, 0) as f64 * win_b) as f32,
+                (Self::read_linear(buffer, pos_a, 1) as f64 * win_a
+                    + Self::read_linear(buffer, pos_b, 1) as f64 * win_b) as f32,
+            ];
+            self.grain_phase = next_phase;
+            self.position = (self.position + signed_inc as f64).rem_euclid(length as f64);
+            return out;
+        }
+        self.read_with_increment(buffer, signed_inc)
+    }
+
+    /// Read one stereo frame from `buffer` at the playhead and advance using `self.increment()`.
     pub fn read(&mut self, buffer: &LoopBuffer) -> [f32; 2] {
+        let inc = self.increment();
+        self.read_with_increment(buffer, inc)
+    }
+
+    /// Read one stereo frame from `buffer` and advance both playback and seek cursors by `increment`.
+    pub fn read_with_increment(&mut self, buffer: &LoopBuffer, increment: f32) -> [f32; 2] {
         let length = buffer.length();
         if length == 0 {
             return [0.0; 2];
         }
         let index = self.position.floor() as usize;
-        let increment = self.increment();
         let mut out = [0.0; 2];
         for (channel, slot) in out.iter_mut().enumerate() {
             let mut sample = buffer.sample(index, channel);
@@ -696,8 +811,25 @@ impl LoopLayer {
         overdub: bool,
         length_wins: bool,
     ) -> bool {
-        self.buffer
-            .begin_commit(&self.capture, frames, bars, overdub, length_wins)
+        self.begin_commit_with_feedback(frames, bars, overdub, length_wins, 1.0)
+    }
+
+    pub fn begin_commit_with_feedback(
+        &mut self,
+        frames: usize,
+        bars: f32,
+        overdub: bool,
+        length_wins: bool,
+        overdub_feedback: f32,
+    ) -> bool {
+        self.buffer.begin_commit_with_feedback(
+            &self.capture,
+            frames,
+            bars,
+            overdub,
+            length_wins,
+            overdub_feedback,
+        )
     }
     /// Advance a pending commit; a completed commit starts playback with a
     /// mandatory overlap crossfade across the record→loop / overdub boundary.
@@ -755,11 +887,18 @@ impl LoopLayer {
     }
     /// Gate output (pre-volume, muted to silence) and post-volume output.
     pub fn sample(&mut self) -> ([f32; 2], [f32; 2]) {
+        self.sample_with_rate(48_000.0, 1.0)
+    }
+
+    /// Gate output and post-volume output with optional pitch-preserving tempo-follow ratio.
+    pub fn sample_with_rate(&mut self, sample_rate: f32, tempo_ratio: f32) -> ([f32; 2], [f32; 2]) {
         if !self.playing || self.buffer.length() == 0 {
             self.last_out = [0.0; 2];
             return ([0.0; 2], [0.0; 2]);
         }
-        let mut read = self.playhead.read(&self.buffer);
+        let mut read = self
+            .playhead
+            .read_with_rate(&self.buffer, sample_rate, tempo_ratio);
         if self.xfade_remaining > 0 && self.xfade_total > 0 {
             let t = 1.0 - (self.xfade_remaining as f32 / self.xfade_total as f32);
             let old = if self.xfade_use_slot && self.xfade_from_length > 0 {
@@ -785,19 +924,52 @@ impl LoopLayer {
     }
 }
 
+/// Pending quantized transport action queued via `launchQuantizeBeats` or `CMD_LOOP_QUEUE_ACTION`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PendingLoopAction {
+    #[default]
+    Idle,
+    Play,
+    Stop,
+    ToggleMute,
+    Clear,
+    MuteOn,
+    MuteOff,
+}
+
+impl PendingLoopAction {
+    fn meter_code(self) -> f32 {
+        match self {
+            Self::Idle => 0.0,
+            Self::Play => 1.0,
+            Self::Stop => 2.0,
+            Self::ToggleMute | Self::MuteOn | Self::MuteOff => 3.0,
+            Self::Clear => 4.0,
+        }
+    }
+}
+
 /// The `loop-layer` graph node: a `LoopLayer` driven by control signals.
 /// Inputs: audio, `commit` (bars; fires on its rise above zero), `play`
 /// (a gate whose rising edge plays and falling edge pauses), `stop` and
 /// `clear` triggers. Outputs: audio, normalized position, loop bars and a
-/// playing gate. Tempo, overdub policy, volume, speed, direction, mute and
-/// seek are parameters.
+/// playing gate. Tempo, overdub policy, volume, speed, direction, mute,
+/// seek, overdub feedback, quantized launch, and stretch mode are parameters.
 pub struct LoopLayerNode {
     layer: LoopLayer,
     sample_rate: f32,
     tempo: f32,
+    recorded_tempo: f32,
     overdub: bool,
     length_wins: bool,
+    overdub_feedback: f32,
+    launch_quantize_beats: f32,
     seek: f32,
+    pending_action: PendingLoopAction,
+    pending_target_ppq: f64,
+    pending_beats_remaining: f64,
+    transport_span: manifold_node::TransportSpan,
+    transport_playing: bool,
     commit: Edge,
     play: Edge,
     stop: Edge,
@@ -836,9 +1008,17 @@ impl LoopLayerNode {
             layer: LoopLayer::new(frames),
             sample_rate,
             tempo: 120.0,
+            recorded_tempo: 120.0,
             overdub: false,
             length_wins: false,
+            overdub_feedback: 1.0,
+            launch_quantize_beats: 0.0,
             seek: 0.0,
+            pending_action: PendingLoopAction::Idle,
+            pending_target_ppq: 0.0,
+            pending_beats_remaining: 0.0,
+            transport_span: manifold_node::TransportSpan::inactive(),
+            transport_playing: false,
             commit: Edge::default(),
             play: Edge::default(),
             stop: Edge::default(),
@@ -877,11 +1057,34 @@ impl LoopLayerNode {
             3 => self.layer.volume = value.clamp(0.0, 2.0),
             4 => self.layer.playhead.speed = value.clamp(0.0, 4.0),
             5 => self.layer.playhead.reversed = value >= 0.5,
-            6 => self.layer.muted = value >= 0.5,
+            6 => {
+                let next_muted = value >= 0.5;
+                if self.launch_quantize_beats > 0.0
+                    && self.transport_span.valid
+                    && self.transport_playing
+                    && next_muted != self.layer.muted
+                {
+                    let action = if next_muted {
+                        PendingLoopAction::MuteOn
+                    } else {
+                        PendingLoopAction::MuteOff
+                    };
+                    self.queue_action_at(
+                        action,
+                        self.launch_quantize_beats,
+                        self.transport_span.start_ppq,
+                    );
+                } else {
+                    self.layer.muted = next_muted;
+                }
+            }
             7 => {
                 self.seek = value.clamp(0.0, 1.0);
                 self.layer.seek(self.seek);
             }
+            8 => self.overdub_feedback = value.clamp(0.0, 1.0),
+            9 => self.launch_quantize_beats = value.clamp(0.0, 16.0),
+            10 => self.layer.playhead.stretch_mode = value.round().clamp(0.0, 2.0) as u8,
             _ => return false,
         }
         true
@@ -896,11 +1099,14 @@ impl LoopLayerNode {
             5 => f32::from(self.layer.playhead.reversed),
             6 => f32::from(self.layer.muted),
             7 => self.seek,
+            8 => self.overdub_feedback,
+            9 => self.launch_quantize_beats,
+            10 => f32::from(self.layer.playhead.stretch_mode),
             _ => return None,
         })
     }
     /// Presentation meters: position, bars, playing, length in frames,
-    /// pending commit progress, and 1-level undo availability.
+    /// pending commit progress, 1-level undo availability, and pending quantized action.
     pub fn meter(&self, band: usize) -> Option<f32> {
         Some(match band {
             0 => self.layer.position() as f32,
@@ -909,19 +1115,107 @@ impl LoopLayerNode {
             3 => self.layer.length() as f32,
             4 => self.layer.buffer.pending(),
             5 => f32::from(self.layer.can_undo()),
+            6 => self.pending_action.meter_code(),
             _ => return None,
         })
     }
     pub fn undo(&mut self) -> bool {
         self.layer.undo()
     }
+    pub fn apply_transport_span(&mut self, span: manifold_node::TransportSpan, playing: bool) {
+        self.transport_span = span;
+        self.transport_playing = playing;
+        if span.valid && span.start_bpm.is_finite() && span.start_bpm >= 20.0 {
+            self.tempo = (span.start_bpm as f32).clamp(20.0, 300.0);
+        }
+    }
+    fn execute_action(&mut self, action: PendingLoopAction) {
+        match action {
+            PendingLoopAction::Idle => {}
+            PendingLoopAction::Play => self.layer.play(),
+            PendingLoopAction::Stop => self.layer.stop(),
+            PendingLoopAction::ToggleMute => {
+                self.layer.muted = !self.layer.muted;
+                self.layer.trigger_mode_crossfade();
+            }
+            PendingLoopAction::MuteOn => {
+                self.layer.muted = true;
+                self.layer.trigger_mode_crossfade();
+            }
+            PendingLoopAction::MuteOff => {
+                self.layer.muted = false;
+                self.layer.trigger_mode_crossfade();
+            }
+            PendingLoopAction::Clear => {
+                let volume = self.layer.volume;
+                let speed = self.layer.playhead.speed;
+                let reversed = self.layer.playhead.reversed;
+                let stretch_mode = self.layer.playhead.stretch_mode;
+                let muted = self.layer.muted;
+                self.layer.clear();
+                self.layer.volume = volume;
+                self.layer.playhead.speed = speed;
+                self.layer.playhead.reversed = reversed;
+                self.layer.playhead.stretch_mode = stretch_mode;
+                self.layer.muted = muted;
+            }
+        }
+    }
+    fn queue_action_at(
+        &mut self,
+        action: PendingLoopAction,
+        quantize_beats: f32,
+        current_ppq: f64,
+    ) {
+        if action == PendingLoopAction::Idle {
+            self.pending_action = PendingLoopAction::Idle;
+            return;
+        }
+        let q = f64::from(quantize_beats.clamp(0.0, 16.0));
+        if q <= 1e-6 || !self.transport_span.valid || !self.transport_playing {
+            self.pending_action = PendingLoopAction::Idle;
+            self.execute_action(action);
+            return;
+        }
+        let next_grid = ((current_ppq / q).floor() + 1.0) * q;
+        self.pending_action = action;
+        self.pending_target_ppq = next_grid;
+        self.pending_beats_remaining = (next_grid - current_ppq).max(1e-9);
+    }
     pub fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
-        opcode == CMD_LOOP_UNDO && args.is_empty() && self.undo()
+        if opcode == CMD_LOOP_UNDO {
+            return args.is_empty() && self.undo();
+        }
+        if opcode == CMD_LOOP_QUEUE_ACTION {
+            if args.is_empty() || !args.iter().all(|v| v.is_finite()) {
+                return false;
+            }
+            let action = match args[0].round() as i32 {
+                0 => PendingLoopAction::Idle,
+                1 => PendingLoopAction::Play,
+                2 => PendingLoopAction::Stop,
+                3 => PendingLoopAction::ToggleMute,
+                4 => PendingLoopAction::Clear,
+                5 => PendingLoopAction::MuteOn,
+                6 => PendingLoopAction::MuteOff,
+                _ => return false,
+            };
+            let q = args
+                .get(1)
+                .copied()
+                .unwrap_or(self.launch_quantize_beats)
+                .clamp(0.0, 16.0);
+            self.queue_action_at(action, q, self.transport_span.start_ppq);
+            return true;
+        }
+        false
     }
     /// Restart playback from the loop head without erasing the loop or the
     /// capture history, for host processing resets.
     pub fn reset_processing(&mut self) {
         self.layer.playhead.reset();
+        self.pending_action = PendingLoopAction::Idle;
+        self.pending_beats_remaining = 0.0;
         self.commit = Edge::default();
         self.play = Edge::default();
         self.stop = Edge::default();
@@ -1029,8 +1323,127 @@ impl LoopLayerNode {
             return false;
         }
         let frames = (bars * self.samples_per_bar()).round().max(1.0) as usize;
-        self.layer
-            .begin_commit(frames, bars, self.overdub, self.length_wins)
+        if self.layer.begin_commit_with_feedback(
+            frames,
+            bars,
+            self.overdub,
+            self.length_wins,
+            self.overdub_feedback,
+        ) {
+            if !self.overdub || self.layer.length() == 0 {
+                self.recorded_tempo = self.tempo;
+            }
+            true
+        } else {
+            false
+        }
+    }
+    /// One frame inside a block of `block_frames`, advancing quantized transport
+    /// boundaries sample-accurately when `launchQuantizeBeats > 0`.
+    // Per-sample DSP kernel taking frame index, block length, stereo audio, and four control gates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_sample_at(
+        &mut self,
+        frame: usize,
+        block_frames: usize,
+        input: [f32; 2],
+        commit: f32,
+        play: f32,
+        stop: f32,
+        clear: f32,
+    ) -> [f32; 2] {
+        let (current_ppq, step_beats, wrapped_boundary) = if self.transport_span.valid
+            && block_frames > 0
+        {
+            let wrap = self.transport_span.loop_wrap_sample;
+            if wrap >= 0 && (wrap as usize) < block_frames {
+                let wrap_u = wrap as usize;
+                let pre_span =
+                    (self.transport_span.loop_end_ppq - self.transport_span.start_ppq).max(0.0);
+                let post_span =
+                    (self.transport_span.end_ppq - self.transport_span.loop_start_ppq).max(0.0);
+                if frame < wrap_u {
+                    let step = pre_span / wrap_u.max(1) as f64;
+                    (
+                        self.transport_span.start_ppq + step * frame as f64,
+                        step,
+                        false,
+                    )
+                } else {
+                    let post_frames = (block_frames - wrap_u).max(1);
+                    let step = post_span / post_frames as f64;
+                    let post_idx = frame - wrap_u;
+                    (
+                        self.transport_span.loop_start_ppq + step * post_idx as f64,
+                        step,
+                        frame == wrap_u,
+                    )
+                }
+            } else {
+                let delta = (self.transport_span.end_ppq - self.transport_span.start_ppq).max(0.0);
+                let step = delta / block_frames as f64;
+                (
+                    self.transport_span.start_ppq + step * frame as f64,
+                    step,
+                    false,
+                )
+            }
+        } else {
+            (0.0, 0.0, false)
+        };
+
+        if self.pending_action != PendingLoopAction::Idle
+            && self.transport_span.valid
+            && self.transport_playing
+        {
+            let wrap_crossed = wrapped_boundary
+                && self.pending_target_ppq <= self.transport_span.loop_end_ppq + 1e-9;
+            let non_wrap_crossed = self.transport_span.loop_wrap_sample < 0
+                && current_ppq + 1e-9 >= self.pending_target_ppq;
+            if wrap_crossed || non_wrap_crossed || self.pending_beats_remaining <= 1e-9 {
+                let action = self.pending_action;
+                self.pending_action = PendingLoopAction::Idle;
+                self.pending_beats_remaining = 0.0;
+                self.execute_action(action);
+            } else {
+                self.pending_beats_remaining = (self.pending_beats_remaining - step_beats).max(0.0);
+            }
+        }
+        if self.commit.rose(commit > 0.0) {
+            self.commit_bars(commit);
+        }
+        if self.clear.rose(clear >= 0.5) {
+            self.queue_action_at(
+                PendingLoopAction::Clear,
+                self.launch_quantize_beats,
+                current_ppq,
+            );
+        }
+        if self.stop.rose(stop >= 0.5) {
+            self.queue_action_at(
+                PendingLoopAction::Stop,
+                self.launch_quantize_beats,
+                current_ppq,
+            );
+        }
+        let (rose, fell) = self.play.step(play >= 0.5);
+        if rose {
+            self.queue_action_at(
+                PendingLoopAction::Play,
+                self.launch_quantize_beats,
+                current_ppq,
+            );
+        } else if fell {
+            self.layer.pause();
+        }
+        let tempo_ratio = if self.layer.playhead.stretch_mode != 0 && self.recorded_tempo > 1.0 {
+            (self.tempo / self.recorded_tempo).clamp(0.25, 4.0)
+        } else {
+            1.0
+        };
+        let (_, out) = self.layer.sample_with_rate(self.sample_rate, tempo_ratio);
+        self.layer.write_capture(input[0], input[1]);
+        out
     }
     /// One frame: capture the input, apply control edges, and return the
     /// post-volume output.
@@ -1042,32 +1455,7 @@ impl LoopLayerNode {
         stop: f32,
         clear: f32,
     ) -> [f32; 2] {
-        if self.commit.rose(commit > 0.0) {
-            self.commit_bars(commit);
-        }
-        if self.clear.rose(clear >= 0.5) {
-            let volume = self.layer.volume;
-            let speed = self.layer.playhead.speed;
-            let reversed = self.layer.playhead.reversed;
-            let muted = self.layer.muted;
-            self.layer.clear();
-            self.layer.volume = volume;
-            self.layer.playhead.speed = speed;
-            self.layer.playhead.reversed = reversed;
-            self.layer.muted = muted;
-        }
-        if self.stop.rose(stop >= 0.5) {
-            self.layer.stop();
-        }
-        let (rose, fell) = self.play.step(play >= 0.5);
-        if rose {
-            self.layer.play();
-        } else if fell {
-            self.layer.pause();
-        }
-        let (_, out) = self.layer.sample();
-        self.layer.write_capture(input[0], input[1]);
-        out
+        self.process_sample_at(0, 1, input, commit, play, stop, clear)
     }
 }
 
@@ -1508,5 +1896,94 @@ mod tests {
             "record->loop transition must crossfade from trailing capture (max_step={max_step})"
         );
         assert!((prev - (-0.8)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pack_spec_matches_param_ids_and_wave1_overdub_quantize_wsola_work() {
+        use manifold_node::{CustomNodeFactory, TransportSpan};
+
+        // 1. Verify pack.rs param IDs match LoopLayerNode::set_parameter (BUG fix for ids 2 & 6).
+        let factory = crate::pack::loop_layer_factory();
+        let params = &factory.spec().parameters;
+        let find_name = |id: u32| params.iter().find(|p| p.id == id).map(|p| p.name.as_str());
+        assert_eq!(find_name(2), Some("overdubLengthWins"));
+        assert_eq!(find_name(6), Some("mute"));
+        assert_eq!(find_name(8), Some("overdubFeedback"));
+        assert_eq!(find_name(9), Some("launchQuantizeBeats"));
+        assert_eq!(find_name(10), Some("stretchMode"));
+
+        // 2. Overdub feedback decay (param 8 = 0.5): 0.8 * 0.5 + 0.2 = 0.6.
+        let mut node = LoopLayerNode::new(1_000.0, 2.0).unwrap();
+        assert!(node.set_parameter(0, 120.0)); // 1 bar = 2000 frames; 0.25 bar = 500 frames
+        for _ in 0..500 {
+            node.process_sample([0.8, 0.8], 0.0, 0.0, 0.0, 0.0);
+        }
+        node.process_sample([0.8, 0.8], 0.25, 0.0, 0.0, 0.0);
+        for _ in 0..10 {
+            node.begin_block();
+            node.process_sample([0.0, 0.0], 0.0, 0.0, 0.0, 0.0);
+        }
+        assert_eq!(node.layer().length(), 500);
+
+        assert!(node.set_parameter(1, 1.0)); // overdub = on
+        assert!(node.set_parameter(8, 0.5)); // overdubFeedback = 0.5
+        for _ in 0..500 {
+            node.process_sample([0.2, 0.2], 0.0, 0.0, 0.0, 0.0);
+        }
+        node.process_sample([0.2, 0.2], 0.25, 0.0, 0.0, 0.0);
+        for _ in 0..10 {
+            node.begin_block();
+            node.process_sample([0.0, 0.0], 0.0, 0.0, 0.0, 0.0);
+        }
+        let mid_sample = node.layer().buffer.sample(250, 0);
+        assert!(
+            (mid_sample - 0.6).abs() < 1e-4,
+            "expected decayed overdub 0.8 * 0.5 + 0.2 = 0.6, got {mid_sample}"
+        );
+
+        // 3. Bar-quantized launch/mute via launchQuantizeBeats (param 9) + CMD_LOOP_QUEUE_ACTION.
+        assert!(node.set_parameter(9, 4.0));
+        let mut span_before = TransportSpan::inactive();
+        span_before.valid = true;
+        span_before.start_ppq = 2.5;
+        span_before.end_ppq = 3.5;
+        span_before.start_bpm = 120.0;
+        span_before.end_bpm = 120.0;
+        node.apply_transport_span(span_before, true);
+        // Queue MuteOn (action 5) on next 4-beat boundary (ppq 4.0).
+        assert!(node.apply_command(CMD_LOOP_QUEUE_ACTION, &[5.0, 4.0]));
+        assert_eq!(node.meter(6), Some(3.0)); // mutePending
+        assert!(!node.layer().muted);
+
+        // Process block ending at ppq 3.5 -> still pending, not yet muted.
+        for f in 0..10 {
+            node.process_sample_at(f, 10, [0.0, 0.0], 0.0, 0.0, 0.0, 0.0);
+        }
+        assert!(!node.layer().muted);
+        assert_eq!(node.meter(6), Some(3.0));
+
+        // Next block crosses ppq 4.0 -> executes MuteOn and clears pending meter(6) to 0.
+        let mut span_cross = span_before;
+        span_cross.start_ppq = 3.5;
+        span_cross.end_ppq = 4.5;
+        node.apply_transport_span(span_cross, true);
+        for f in 0..10 {
+            node.process_sample_at(f, 10, [0.0, 0.0], 0.0, 0.0, 0.0, 0.0);
+        }
+        assert!(node.layer().muted);
+        assert_eq!(node.meter(6), Some(0.0));
+
+        // 4. Pitch-preserving WSOLA stretchMode (param 10 = 2) at 1.5x speed stays finite & audible.
+        assert!(node.set_parameter(9, 0.0)); // immediate unmute
+        assert!(node.set_parameter(6, 0.0));
+        assert!(node.set_parameter(4, 1.5)); // speed = 1.5x
+        assert!(node.set_parameter(10, 2.0)); // stretchMode = WSOLA
+        let mut energy = 0.0f32;
+        for _ in 0..256 {
+            let out = node.process_sample([0.0, 0.0], 0.0, 0.0, 0.0, 0.0);
+            assert!(out[0].is_finite() && out[1].is_finite());
+            energy += out[0].abs();
+        }
+        assert!(energy > 10.0, "expected audible WSOLA output, got {energy}");
     }
 }

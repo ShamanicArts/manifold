@@ -258,6 +258,10 @@ export function compileMorphBank(spec, context) {
     ? context.slotOwners
     : new Array(maxModRoutes).fill(null);
 
+  const ownerTag =
+    typeof context.ownerTag === 'string' && context.ownerTag.length > 0
+      ? context.ownerTag
+      : MORPH_BANK_SLOT_OWNER;
   const resolveAxis = (axis) => {
     if (axis == null) return null;
     if (typeof axis === 'object' && Number.isInteger(axis.nodeId)) {
@@ -500,7 +504,12 @@ export function compileMorphBank(spec, context) {
         }
       }
       const entries = [...grouped.values()];
-      const preflight = preflightMorphBankRouteSlots(slotOwners, entries.length, maxModRoutes);
+      const preflight = preflightMorphBankRouteSlots(
+        slotOwners,
+        entries.length,
+        maxModRoutes,
+        ownerTag,
+      );
       allocatedSlots = preflight.slots;
       retiredSlots = preflight.retiredSlots;
       modRoutes = entries.map((entry, idx) => {
@@ -512,7 +521,7 @@ export function compileMorphBank(spec, context) {
         };
       });
     } else {
-      const preflight = preflightMorphBankRouteSlots(slotOwners, 0, maxModRoutes);
+      const preflight = preflightMorphBankRouteSlots(slotOwners, 0, maxModRoutes, ownerTag);
       allocatedSlots = preflight.slots;
       retiredSlots = preflight.retiredSlots;
       modRoutes = [];

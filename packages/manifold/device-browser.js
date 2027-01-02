@@ -120,6 +120,8 @@ export class BrowserDeviceHost {
   #morphSiteIds = [];
   #morphBankSlots = new Set();
   #morphEditorMeta = null;
+  /** Per-bank metadata for concurrent multi-slot RT morph banks (slots 0..7). */
+  #morphBanksBySlot = new Map();
   #networkControlUnsub = null;
   #suppressNetworkOut = false;
   #batchingNetworkOut = false;
@@ -1205,6 +1207,7 @@ export class BrowserDeviceHost {
     this.#morphBankSlots.clear();
     this.#morphSiteIds = [];
     this.#morphEditorMeta = null;
+    this.#morphBanksBySlot.clear();
     this.#modPreview = null;
     this.#modTelemetryActive = project.modulation?.telemetryActive;
     this.#polyTargetsByPath.clear();
@@ -1371,8 +1374,23 @@ export class BrowserDeviceHost {
     return preflightModRouteSlots(this.#modSlotOwners, id, count, reuseSlots, this.#maxModRoutes);
   }
 
+  #isMorphBankOwner(owner) {
+    return (
+      typeof owner === 'string' &&
+      (owner === MORPH_BANK_SLOT_OWNER || owner.startsWith(`${MORPH_BANK_SLOT_OWNER}:`))
+    );
+  }
+
+  #hasAnyMorphBankModRoutes() {
+    if (this.#morphBankSlots.size > 0) return true;
+    for (const info of this.#morphBanksBySlot.values()) {
+      if (info?.allocatedSlots?.size > 0) return true;
+    }
+    return this.#modSlotOwners.some((owner) => this.#isMorphBankOwner(owner));
+  }
+
   async #clearNonBankModRoutes() {
-    if (this.#morphBankSlots.size === 0) {
+    if (!this.#hasAnyMorphBankModRoutes()) {
       this.#modSlotOwners.fill(null);
       await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
       return;
@@ -1380,7 +1398,7 @@ export class BrowserDeviceHost {
     const toRemove = [];
     for (let s = 0; s < this.#modSlotOwners.length; s++) {
       const owner = this.#modSlotOwners[s];
-      if (owner !== null && owner !== MORPH_BANK_SLOT_OWNER) {
+      if (owner !== null && !this.#isMorphBankOwner(owner)) {
         this.#modSlotOwners[s] = null;
         toRemove.push(s);
       }
@@ -1398,7 +1416,7 @@ export class BrowserDeviceHost {
     // permanent/preset routes never collide with bank slots and overflow rejects atomically.
     const staged = [];
     const shadowOwners = this.#modSlotOwners.map((owner) =>
-      owner === MORPH_BANK_SLOT_OWNER ? MORPH_BANK_SLOT_OWNER : null,
+      this.#isMorphBankOwner(owner) ? owner : null,
     );
     for (let i = 0; i < rawRoutes.length; i++) {
       const r = rawRoutes[i];
@@ -2754,17 +2772,21 @@ export class BrowserDeviceHost {
           this.loadPreset(target).catch(() => {});
         }
       } else if (msg.kind === 'morph-move-site' && this.ready) {
-        this.moveMorphSite(msg.idOrIndex, msg.x, msg.y).catch(() => {});
+        this.moveMorphSite(msg.idOrIndex, msg.x, msg.y, msg.slot ?? 0).catch(() => {});
       } else if (msg.kind === 'morph-locks' && this.ready) {
-        this.setMorphLocks(msg.options ?? {}).catch(() => {});
+        const lockOpts =
+          msg.slot !== undefined ? { ...(msg.options ?? {}), slot: msg.slot } : (msg.options ?? {});
+        this.setMorphLocks(lockOpts).catch(() => {});
       } else if (msg.kind === 'morph-quality-tier' && this.ready) {
-        this.setMorphQualityTier(msg.tier).catch(() => {});
+        this.setMorphQualityTier(msg.tier, msg.slot ?? 0).catch(() => {});
       } else if (msg.kind === 'morph-smoothing' && this.ready) {
-        this.setMorphSmoothing(msg.ms, msg.prewarm).catch(() => {});
+        this.setMorphSmoothing(msg.ms, msg.prewarm, msg.slot ?? 0).catch(() => {});
       } else if (msg.kind === 'morph-clear' && this.ready) {
-        this.clearMorphBank().catch(() => {});
+        this.clearMorphBank(msg.slot ?? 0).catch(() => {});
       } else if (msg.kind === 'morph-bank-install' && msg.spec && this.ready) {
-        this.setMorphBank(msg.spec).catch(() => {});
+        this.setMorphBank(msg.spec, msg.slot !== undefined ? { slot: msg.slot } : {}).catch(
+          () => {},
+        );
       } else if (msg.kind === 'mod-route-set' && msg.route && this.ready) {
         this.#enqueueMod(() =>
           this.#applyModRoute(msg.route, { commit: true, suppressNetwork: true }),
@@ -2776,7 +2798,7 @@ export class BrowserDeviceHost {
             : Number.isInteger(msg.slot) &&
                 msg.slot >= 0 &&
                 msg.slot < this.#modSlotOwners.length &&
-                this.#modSlotOwners[msg.slot] !== MORPH_BANK_SLOT_OWNER
+                !this.#isMorphBankOwner(this.#modSlotOwners[msg.slot])
               ? this.#modSlotOwners[msg.slot]
               : null;
         if (routeId) {
@@ -2896,10 +2918,23 @@ export class BrowserDeviceHost {
     return status;
   }
 
-  #morphCompileContext() {
+  #morphOwnerTag(bankSlot = 0) {
+    return bankSlot === 0 ? MORPH_BANK_SLOT_OWNER : `${MORPH_BANK_SLOT_OWNER}:${bankSlot}`;
+  }
+
+  #normalizeMorphBankSlot(slot = 0) {
+    const idx = Math.round(Number(slot ?? 0));
+    if (!Number.isFinite(idx) || idx < 0 || idx >= 8) {
+      throw new RangeError(`Morph bank slot must be an integer 0..7 (got ${slot})`);
+    }
+    return idx;
+  }
+
+  #morphCompileContext(bankSlot = 0) {
     return {
       maxModRoutes: this.#maxModRoutes,
       slotOwners: this.#modSlotOwners,
+      ownerTag: this.#morphOwnerTag(bankSlot),
       resolveControl: (selector, { required = false } = {}) => {
         if (required) {
           const entry = this.#entry(selector);
@@ -3072,39 +3107,57 @@ export class BrowserDeviceHost {
    * preflights the combined slot budget before sending any commands, preserves non-bank routes,
    * swaps atomically on success, and rejects overflow cleanly without altering the running sound.
    */
-  setMorphBank(spec) {
+  setMorphBank(spec, options = {}) {
     this.#requireReady();
+    const bankSlot = this.#normalizeMorphBankSlot(options?.slot ?? spec?.slot ?? 0);
+    const ownerTag = this.#morphOwnerTag(bankSlot);
     return this.#enqueueMod(async () => {
       if (this.#remoteClientMode) {
-        this.#sendRemoteWs({ kind: 'morph-bank-install', spec });
-        this.#morphSiteIds = Array.isArray(spec?.sites)
+        this.#sendRemoteWs({ kind: 'morph-bank-install', spec, slot: bankSlot });
+        const siteIds = Array.isArray(spec?.sites)
           ? spec.sites.map((s, i) => String(s?.id ?? i))
           : [];
-        if (spec?.editorMeta !== undefined) this.#morphEditorMeta = spec.editorMeta ?? null;
+        const editorMeta = spec?.editorMeta !== undefined ? (spec.editorMeta ?? null) : null;
+        this.#morphBanksBySlot.set(bankSlot, {
+          siteIds,
+          editorMeta,
+          allocatedSlots: new Set(),
+        });
+        if (bankSlot === 0) {
+          this.#morphSiteIds = siteIds;
+          if (spec?.editorMeta !== undefined) this.#morphEditorMeta = editorMeta;
+        }
         this.#notifyMorphState();
         return true;
       }
-      const compiled = compileMorphBank(spec, this.#morphCompileContext());
+      const compiled = compileMorphBank(spec, this.#morphCompileContext(bankSlot));
       const ok = await this.#host.uploadNodeResource(0, {
-        slot: 0,
+        slot: bankSlot,
         kind: NODE_RESOURCE.MORPH_BANK,
         meta: compiled.meta,
         data: compiled.data,
       });
       if (!ok) return false;
 
-      // Rust `replace_morph_bank` atomically retires every old bank route slot not carried over.
+      // Rust `replace_morph_bank_at` atomically retires every old bank route slot not carried over.
       for (const oldSlot of compiled.retiredSlots) {
-        if (this.#modSlotOwners[oldSlot] === MORPH_BANK_SLOT_OWNER) {
+        if (this.#modSlotOwners[oldSlot] === ownerTag) {
           this.#modSlotOwners[oldSlot] = null;
         }
       }
       for (const slot of compiled.allocatedSlots) {
-        this.#modSlotOwners[slot] = MORPH_BANK_SLOT_OWNER;
+        this.#modSlotOwners[slot] = ownerTag;
       }
-      this.#morphBankSlots = new Set(compiled.allocatedSlots);
-      this.#morphSiteIds = compiled.siteIds;
-      this.#morphEditorMeta = compiled.editorMeta;
+      this.#morphBanksBySlot.set(bankSlot, {
+        siteIds: compiled.siteIds,
+        editorMeta: compiled.editorMeta,
+        allocatedSlots: new Set(compiled.allocatedSlots),
+      });
+      if (bankSlot === 0) {
+        this.#morphBankSlots = new Set(compiled.allocatedSlots);
+        this.#morphSiteIds = compiled.siteIds;
+        this.#morphEditorMeta = compiled.editorMeta;
+      }
       this.#sendRemoteWs({
         kind: 'morph-state',
         morphEditorMeta: this.#morphEditorMeta,
@@ -3116,8 +3169,9 @@ export class BrowserDeviceHost {
   }
 
   /** Move an existing Voronoi morph site `(x, y)` in place on the audio thread (zero alloc). */
-  moveMorphSite(idOrIndex, x, y) {
+  moveMorphSite(idOrIndex, x, y, slot = 0) {
     this.#requireReady();
+    const bankSlot = this.#normalizeMorphBankSlot(slot);
     return this.#enqueueMod(async () => {
       if (this.#remoteClientMode) {
         return this.#sendRemoteWs({
@@ -3125,29 +3179,28 @@ export class BrowserDeviceHost {
           idOrIndex,
           x: Number(x),
           y: Number(y),
+          slot: bankSlot,
         });
       }
-      const index = resolveMorphSiteIndex(
-        idOrIndex,
-        this.#morphSiteIds.length > 0 ? this.#morphSiteIds : this.#morphEditorMeta,
-      );
+      const slotInfo = this.#morphBanksBySlot.get(bankSlot);
+      const siteIds = slotInfo?.siteIds ?? (bankSlot === 0 ? this.#morphSiteIds : []);
+      const meta = slotInfo?.editorMeta ?? (bankSlot === 0 ? this.#morphEditorMeta : null);
+      const index = resolveMorphSiteIndex(idOrIndex, siteIds.length > 0 ? siteIds : meta);
       if (index < 0) return false;
-      return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_MOVE_SITE, [
-        index,
-        Number(x),
-        Number(y),
-      ]);
+      const args =
+        bankSlot === 0 ? [index, Number(x), Number(y)] : [index, Number(x), Number(y), bankSlot];
+      return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_MOVE_SITE, args);
     });
   }
 
   /**
    * Update per-parameter morph lock/protect flags live on the audio thread.
    * Pass `{ clear: true }` to clear all locks, or `{ entries: [{ control, locked, protected }] }`.
-   * Serialized on the modulation/morph command queue so overlapping lock replacements,
-   * incremental lock edits, and bank swaps always land in strict FIFO call order.
+   * Pass `slot` (`0..7`, default `0`) to target a concurrent morph bank slot.
    */
   setMorphLocks(options = {}) {
     this.#requireReady();
+    const bankSlot = this.#normalizeMorphBankSlot(options?.slot ?? 0);
     if (this.#remoteClientMode) {
       return this.#enqueueMod(async () => this.#sendRemoteWs({ kind: 'morph-locks', options }));
     }
@@ -3175,15 +3228,14 @@ export class BrowserDeviceHost {
     return this.#enqueueMod(async () => {
       let ok = true;
       if (shouldClear) {
-        ok =
-          (await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR_LOCKS, [
-            clearLocked,
-            clearProtected,
-          ])) && ok;
+        const clearArgs =
+          bankSlot === 0 ? [clearLocked, clearProtected] : [clearLocked, clearProtected, bankSlot];
+        ok = (await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR_LOCKS, clearArgs)) && ok;
       }
       // Batch up to 20 entries (60 floats <= MAX_NODE_CMD_ARGS = 64) per command.
       for (let i = 0; i < flat.length; i += 60) {
         const chunk = flat.slice(i, i + 60);
+        if (bankSlot !== 0) chunk.push(bankSlot);
         ok = (await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_LOCK, chunk)) && ok;
       }
       return ok;
@@ -3191,60 +3243,85 @@ export class BrowserDeviceHost {
   }
 
   /** Override Voronoi quality pruning tier (`'auto' | null` = follow engine, `'studio' | 'live' | 'eco'`). */
-  setMorphQualityTier(tier) {
+  setMorphQualityTier(tier, slot = 0) {
     this.#requireReady();
+    const bankSlot = this.#normalizeMorphBankSlot(slot);
     if (this.#remoteClientMode) {
-      return this.#enqueueMod(async () => this.#sendRemoteWs({ kind: 'morph-quality-tier', tier }));
+      return this.#enqueueMod(async () =>
+        this.#sendRemoteWs({ kind: 'morph-quality-tier', tier, slot: bankSlot }),
+      );
     }
     let code = -1;
     if (tier === 'studio' || tier === 0) code = 0;
     else if (tier === 'live' || tier === 1) code = 1;
     else if (tier === 'eco' || tier === 2) code = 2;
+    const args = bankSlot === 0 ? [code] : [code, bankSlot];
     return this.#enqueueMod(() =>
-      this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_QUALITY_TIER, [code]),
+      this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_QUALITY_TIER, args),
     );
   }
 
   /** Update RT morph smoothing time constant (ms) and optional silent pre-warm toggle. */
-  setMorphSmoothing(ms, prewarm) {
+  setMorphSmoothing(ms, prewarm, slot = 0) {
     this.#requireReady();
+    const bankSlot = this.#normalizeMorphBankSlot(slot);
     if (this.#remoteClientMode) {
       return this.#enqueueMod(async () =>
-        this.#sendRemoteWs({ kind: 'morph-smoothing', ms, prewarm }),
+        this.#sendRemoteWs({ kind: 'morph-smoothing', ms, prewarm, slot: bankSlot }),
       );
     }
-    const args = prewarm === undefined ? [Number(ms)] : [Number(ms), prewarm ? 1 : 0];
+    let args;
+    if (bankSlot === 0) {
+      args = prewarm === undefined ? [Number(ms)] : [Number(ms), prewarm ? 1 : 0];
+    } else {
+      args = [Number(ms), prewarm === undefined ? 1 : prewarm ? 1 : 0, bankSlot];
+    }
     return this.#enqueueMod(() =>
       this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_SMOOTHING, args),
     );
   }
 
-  /** Clear the active RT morph bank, axis binding, and bank-owned modulation route slots. */
-  clearMorphBank() {
+  /** Clear an active RT morph bank (`slot = 0..7`, default `0`; pass `-1` to clear all slots). */
+  clearMorphBank(slot = 0) {
     this.#requireReady();
+    const clearAll = slot === -1;
+    const bankSlot = clearAll ? -1 : this.#normalizeMorphBankSlot(slot);
     return this.#enqueueMod(async () => {
       if (this.#remoteClientMode) {
-        this.#morphBankSlots.clear();
-        this.#morphSiteIds = [];
-        this.#morphEditorMeta = null;
-        this.#notifyMorphState();
-        return this.#sendRemoteWs({ kind: 'morph-clear' });
-      }
-      const ok = await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR, []);
-      if (ok) {
-        // Rust `MORPH_CLEAR` atomically retires every bank-owned modulation route slot.
-        for (const slot of this.#morphBankSlots) {
-          if (this.#modSlotOwners[slot] === MORPH_BANK_SLOT_OWNER) {
-            this.#modSlotOwners[slot] = null;
-          }
+        if (clearAll || bankSlot === 0) {
+          this.#morphBankSlots.clear();
+          this.#morphSiteIds = [];
+          this.#morphEditorMeta = null;
         }
-        this.#morphBankSlots.clear();
-        this.#morphSiteIds = [];
-        this.#morphEditorMeta = null;
+        if (clearAll) this.#morphBanksBySlot.clear();
+        else this.#morphBanksBySlot.delete(bankSlot);
+        this.#notifyMorphState();
+        return this.#sendRemoteWs({ kind: 'morph-clear', slot: bankSlot });
+      }
+      const cmdArgs = clearAll ? [-1] : bankSlot === 0 ? [] : [bankSlot];
+      const ok = await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR, cmdArgs);
+      if (ok) {
+        const slotsToClear = clearAll ? [...this.#morphBanksBySlot.keys()] : [bankSlot];
+        for (const s of slotsToClear) {
+          const ownerTag = this.#morphOwnerTag(s);
+          const info = this.#morphBanksBySlot.get(s);
+          const modSlots = info ? info.allocatedSlots : s === 0 ? this.#morphBankSlots : [];
+          for (const ms of modSlots) {
+            if (this.#modSlotOwners[ms] === ownerTag) {
+              this.#modSlotOwners[ms] = null;
+            }
+          }
+          this.#morphBanksBySlot.delete(s);
+        }
+        if (clearAll || bankSlot === 0) {
+          this.#morphBankSlots.clear();
+          this.#morphSiteIds = [];
+          this.#morphEditorMeta = null;
+        }
         this.#sendRemoteWs({
           kind: 'morph-state',
-          morphEditorMeta: null,
-          morphBankSlots: [],
+          morphEditorMeta: this.#morphEditorMeta,
+          morphBankSlots: [...this.#morphBankSlots],
         });
         this.#notifyMorphState();
       }
@@ -3252,14 +3329,69 @@ export class BrowserDeviceHost {
     });
   }
 
-  /** Read solved RT Voronoi/morph weights, active/pruned bitmasks, smoothed `(x, y)` cursor, and opaque `editorMeta`. */
-  async readMorphWeights() {
+  /**
+   * Transfer a stereo PCM slice directly between two custom/pack nodes inside Rust/Wasm memory
+   * (zero JS/MessagePort copy — e.g. `retrospective-capture`/`loop-layer` -> `sample-slicer`).
+   */
+  transferStereoPcmSlice(srcNode, dstNode, options = {}) {
     this.#requireReady();
-    const meters = await this.#host.readNodeMeters(0, 22);
-    const decoded = decodeMorphMeters(meters, this.#morphSiteIds);
+    const srcId = this.#resolveNodeId(srcNode, 'transferStereoPcmSlice');
+    const dstId = this.#resolveNodeId(dstNode, 'transferStereoPcmSlice');
+    const framesAgo = Math.max(0, Math.round(Number(options.framesAgo ?? 0)));
+    const lengthFrames = Math.max(0, Math.round(Number(options.lengthFrames ?? 0)));
+    const autoSliceCount = Math.max(0, Math.round(Number(options.autoSliceCount ?? 0)));
+    const args =
+      options.sensitivity !== undefined
+        ? [srcId, dstId, framesAgo, lengthFrames, autoSliceCount, Number(options.sensitivity)]
+        : autoSliceCount > 0
+          ? [srcId, dstId, framesAgo, lengthFrames, autoSliceCount]
+          : [srcId, dstId, framesAgo, lengthFrames];
+    return this.#host.sendNodeCommand(0, GRAPH_CMD.TRANSFER_STEREO_PCM_SLICE, args);
+  }
+
+  /** Read solved RT Voronoi/morph weights, active/pruned bitmasks, smoothed `(x, y)` cursor, and opaque `editorMeta`. */
+  async readMorphWeights(slot = 0) {
+    this.#requireReady();
+    const bankSlot = this.#normalizeMorphBankSlot(slot);
+    const slotInfo = this.#morphBanksBySlot.get(bankSlot);
+    const siteIds = slotInfo?.siteIds ?? (bankSlot === 0 ? this.#morphSiteIds : []);
+    const editorMeta = slotInfo?.editorMeta ?? (bankSlot === 0 ? this.#morphEditorMeta : null);
+    if (bankSlot === 0) {
+      const meters = await this.#host.readNodeMeters(0, 22);
+      const decoded = decodeMorphMeters(meters, siteIds);
+      return {
+        ...decoded,
+        editorMeta,
+      };
+    }
+    const res = await this.#host.exportNodeResource(0, {
+      slot: bankSlot,
+      kind: NODE_RESOURCE.MORPH_TELEMETRY,
+      offset: 0,
+      maxMeta: 7,
+      maxData: 16,
+    });
+    if (!res?.ok || !res.meta || res.meta.length < 7) {
+      return {
+        ...decodeMorphMeters(new Float32Array(22), siteIds),
+        editorMeta,
+      };
+    }
+    // Reconstruct the 22-float layout expected by decodeMorphMeters:
+    // [active, siteCount, activeMask, prunedMask, x, y, w0..w15]
+    const flat = new Float32Array(22);
+    flat[0] = res.meta[0];
+    flat[1] = res.meta[2];
+    flat[2] = res.meta[3];
+    flat[3] = res.meta[4];
+    flat[4] = res.meta[5];
+    flat[5] = res.meta[6];
+    if (res.data) {
+      flat.set(res.data.subarray(0, 16), 6);
+    }
     return {
-      ...decoded,
-      editorMeta: this.#morphEditorMeta,
+      ...decodeMorphMeters(flat, siteIds),
+      editorMeta,
     };
   }
 

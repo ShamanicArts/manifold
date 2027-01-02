@@ -886,6 +886,8 @@ export const NODE_METERS = Object.freeze({
     '2: playing (0|1)',
     '3: lengthSamples',
     '4: pending',
+    '5: canUndo (0|1)',
+    '6: pendingAction (0=idle,1=play,2=stop,3=mute,4=clear)',
   ]),
   'fft-spectrum': Object.freeze(['0..63: bandMagnitude (log-spaced)', '64: peakHz']),
   'spectrum-analyzer': Object.freeze(['0..N: bandMagnitude (dB/norm)']),
