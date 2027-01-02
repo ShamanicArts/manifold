@@ -149,6 +149,7 @@ const PACK_FEATURES = [
   'sampler',
   'looper',
   'tape',
+  'neural',
   'ydsp',
 ];
 
