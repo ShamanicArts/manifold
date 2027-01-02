@@ -2359,11 +2359,17 @@ export const PORT_CATALOG = {
   },
   "compressor": {
     "args": {
-      "a": -12.0,
-      "b": 4.0
+      "a": 0.0
     },
     "code": 24,
-    "configuration": {},
+    "configuration": {
+      "lookaheadMs": {
+        "argument": "a",
+        "default": 0.0,
+        "max": 10.0,
+        "min": 0.0
+      }
+    },
     "inputs": [
       {
         "name": "audio",
@@ -9407,6 +9413,11 @@ export const PORT_CATALOG = {
         "name": "parameter:8",
         "parameter": 8,
         "signal": "control"
+      },
+      {
+        "name": "parameter:9",
+        "parameter": 9,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -9481,6 +9492,13 @@ export const PORT_CATALOG = {
         "discrete": true,
         "id": 8,
         "max": 15.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 9,
+        "max": 1.0,
         "min": 0.0
       }
     ]

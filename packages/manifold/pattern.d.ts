@@ -113,7 +113,7 @@ export interface Pattern {
   scale(scaleSpec: string | readonly number[], mode?: string): Pattern;
   swing(amount?: number, gridBeats?: number): Pattern;
   vel(valueOrMini: number | string): Pattern;
-  gate(ratio: number): Pattern;
+  gate(ratioOrMini: number | string): Pattern;
   prob(p: number): Pattern;
   every(n: number, transformFn: (pattern: Pattern) => Pattern): Pattern;
   lock(paramPath: string, miniStr: string, opts?: PatternLockOptions): Pattern;
@@ -204,8 +204,38 @@ export function evaluateMiniAst(
   cycles?: number,
 ): MiniEvent[];
 
+export interface RawPatternNoteEvent {
+  readonly beat: number;
+  readonly duration?: number;
+  readonly durationBeats?: number;
+  readonly note: number | string;
+  readonly velocity?: number;
+  readonly prob?: number;
+  readonly accent?: boolean;
+}
+
+export interface EventPatternOptions {
+  readonly lengthBeats?: number;
+  readonly bars?: number;
+  readonly beatsPerBar?: number;
+}
+
+export interface CompiledMidiClipBankV3 {
+  readonly slot: 0;
+  readonly version: 3;
+  readonly quantum: number;
+  readonly slotCount: number;
+  readonly meta: Float32Array;
+  readonly data: Float32Array;
+  readonly banks: CompiledMidiClipBank[];
+}
+
 export function note(miniStr: string, opts?: NotePatternOptions): Pattern;
 export function s(miniStr: string, opts?: SamplePatternOptions): Pattern;
+export function events(
+  noteList: readonly RawPatternNoteEvent[],
+  opts?: EventPatternOptions,
+): Pattern;
 export function stack(...patterns: Array<Pattern | readonly Pattern[]>): Pattern;
 export function cat(...patterns: Array<Pattern | readonly Pattern[]>): Pattern;
 export function toMidiClipAB(
@@ -213,6 +243,10 @@ export function toMidiClipAB(
   patternB: Pattern,
   opts?: PatternCompileOptions,
 ): CompiledMidiClipAB;
+export function toMidiClipBankV3(
+  patterns: readonly (Pattern | CompiledMidiClipBank)[],
+  opts?: PatternCompileOptions,
+): CompiledMidiClipBankV3;
 export function toAutomationLaneAB(
   laneA: CompiledAutomationLane,
   laneB: CompiledAutomationLane,

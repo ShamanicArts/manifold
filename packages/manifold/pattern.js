@@ -191,7 +191,7 @@ function compileLockLane(lock, totalBeats) {
 }
 
 function makePattern(spec) {
-  const { evalEvents, bars = 1, beatsPerBar = 4, locks = [] } = spec;
+  const { evalEvents, bars = 1, beatsPerBar = 4, locks = [], timeScale = 1 } = spec;
 
   function derive(overrides) {
     return makePattern({
@@ -199,6 +199,7 @@ function makePattern(spec) {
       bars,
       beatsPerBar,
       locks,
+      timeScale,
       ...overrides,
     });
   }
@@ -217,6 +218,7 @@ function makePattern(spec) {
     const f = Number(factor);
     if (!Number.isFinite(f) || f <= 0) return pattern;
     return derive({
+      timeScale: timeScale / f,
       evalEvents: (cycles) => {
         const innerCycles = Math.max(1, Math.ceil(cycles * f));
         const inner = evalEvents(innerCycles);
@@ -237,6 +239,7 @@ function makePattern(spec) {
     const f = Number(factor);
     if (!Number.isFinite(f) || f <= 0) return pattern;
     return derive({
+      timeScale: timeScale * f,
       evalEvents: (cycles) => {
         const innerCycles = Math.max(1, Math.ceil(cycles / f));
         const inner = evalEvents(innerCycles);
@@ -304,30 +307,33 @@ function makePattern(spec) {
     });
   }
 
+  function sampleMiniValue(parsed, cycles, startCycle) {
+    const scale = timeScale > 0 && Number.isFinite(timeScale) ? timeScale : 1;
+    const innerCycles = Math.max(1, Math.ceil(cycles / scale));
+    const miniEvents = evaluateMiniAst(parsed.ast, innerCycles);
+    const q = startCycle / scale;
+    for (let i = 0; i < miniEvents.length; i++) {
+      const me = miniEvents[i];
+      if (q >= me.startCycle - 1e-6 && q < me.startCycle + me.durationCycle - 1e-6) {
+        const n = Number(me.raw);
+        return Number.isFinite(n) ? n : null;
+      }
+    }
+    return null;
+  }
+
   function vel(valueOrMini) {
     if (typeof valueOrMini === 'string') {
       const parsed = parseMini(valueOrMini);
       return derive({
-        evalEvents: (cycles) => {
-          const velEvents = evaluateMiniAst(parsed.ast, cycles);
-          return evalEvents(cycles).map((ev) => {
-            let v = ev.velocity;
-            for (let i = 0; i < velEvents.length; i++) {
-              const ve = velEvents[i];
-              if (
-                ev.startCycle >= ve.startCycle - 1e-6 &&
-                ev.startCycle < ve.startCycle + ve.durationCycle + 1e-6
-              ) {
-                const n = Number(ve.raw);
-                if (Number.isFinite(n)) {
-                  v = n <= 1 ? Math.round(clamp(n, 0.01, 1) * 127) : clamp(Math.round(n), 1, 127);
-                }
-                break;
-              }
-            }
+        evalEvents: (cycles) =>
+          evalEvents(cycles).map((ev) => {
+            const n = sampleMiniValue(parsed, cycles, ev.startCycle);
+            if (n === null) return ev;
+            const v =
+              n <= 1 && n >= 0 ? Math.round(clamp(n, 0.01, 1) * 127) : clamp(Math.round(n), 1, 127);
             return { ...ev, velocity: v };
-          });
-        },
+          }),
       });
     }
     const n = Number(valueOrMini);
@@ -342,8 +348,22 @@ function makePattern(spec) {
     });
   }
 
-  function gate(ratio) {
-    const g = clamp(Number(ratio) || 1, 0.05, 4.0);
+  function gate(ratioOrMini) {
+    if (typeof ratioOrMini === 'string') {
+      const parsed = parseMini(ratioOrMini);
+      return derive({
+        evalEvents: (cycles) =>
+          evalEvents(cycles).map((ev) => {
+            const n = sampleMiniValue(parsed, cycles, ev.startCycle);
+            const g = n === null ? 1 : clamp(n, 0.05, 4.0);
+            return {
+              ...ev,
+              durationCycle: Math.max(0.005, ev.durationCycle * g),
+            };
+          }),
+      });
+    }
+    const g = clamp(Number(ratioOrMini) || 1, 0.05, 4.0);
     return derive({
       evalEvents: (cycles) =>
         evalEvents(cycles).map((ev) => ({
@@ -601,6 +621,82 @@ export function cat(...patterns) {
   });
 }
 
+/**
+ * Construct a composable Pattern from explicit floating-point note events.
+ * Supports `{ beat, duration, note, velocity, prob }` directly without grid quantization.
+ */
+export function events(noteList, opts = {}) {
+  if (!Array.isArray(noteList)) {
+    throw new TypeError('events(noteList) expects an array of note event objects');
+  }
+  const bpb =
+    Number.isFinite(opts.beatsPerBar) && opts.beatsPerBar > 0 ? Number(opts.beatsPerBar) : 4;
+  const maxEnd = noteList.reduce((acc, ev) => {
+    const b = Number(ev?.beat ?? 0);
+    const d = Number(ev?.duration ?? ev?.durationBeats ?? 0.25);
+    return Number.isFinite(b) && Number.isFinite(d) ? Math.max(acc, b + Math.max(0.02, d)) : acc;
+  }, 0);
+  const lengthBeats =
+    Number.isFinite(opts.lengthBeats) && opts.lengthBeats > 0
+      ? Number(opts.lengthBeats)
+      : Number.isFinite(opts.bars) && opts.bars > 0
+        ? Number(opts.bars) * bpb
+        : Math.max(bpb, Math.ceil(maxEnd / bpb) * bpb);
+  const bars = lengthBeats / bpb;
+  const normalized = [];
+  for (let i = 0; i < noteList.length; i++) {
+    const raw = noteList[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const beat = Number(raw.beat ?? 0);
+    const durationBeats = Number(raw.duration ?? raw.durationBeats ?? 0.25);
+    const midi = parseNoteToken(raw.note);
+    if (!Number.isFinite(beat) || beat < 0 || !Number.isFinite(durationBeats) || midi === null) {
+      continue;
+    }
+    const rawVel = Number(raw.velocity ?? 100);
+    const velocity = Number.isFinite(rawVel)
+      ? rawVel > 0 && rawVel < 1
+        ? clamp(Math.round(rawVel * 127), 1, 127)
+        : clamp(Math.round(rawVel), 1, 127)
+      : 100;
+    const prob = clamp(Number(raw.prob ?? 1), 0, 1);
+    normalized.push({
+      kind: 'note',
+      note: midi,
+      sample: null,
+      velocity,
+      velScale: 1,
+      prob,
+      accent: Boolean(raw.accent),
+      startCycle: beat / bpb,
+      durationCycle: Math.max(0.02, durationBeats) / bpb,
+      cycle: Math.floor(beat / bpb),
+      sourceSpan: null,
+    });
+  }
+  return makePattern({
+    bars,
+    beatsPerBar: bpb,
+    evalEvents: (cycles) => {
+      const out = [];
+      const cycleSpan = Math.max(1e-6, bars);
+      for (let c = 0; c < cycles; c += cycleSpan) {
+        for (let i = 0; i < normalized.length; i++) {
+          const ev = normalized[i];
+          const startCycle = ev.startCycle + c;
+          if (startCycle >= cycles - 1e-9) continue;
+          out.push({
+            ...ev,
+            startCycle,
+            cycle: Math.floor(startCycle),
+          });
+        }
+      }
+      return out;
+    },
+  });
+}
+
 /** Pack two patterns into an atomic `manifold/midi-clip` slot-0 A/B resource payload. */
 export function toMidiClipAB(patternA, patternB, opts = {}) {
   const bankA = patternA.toMidiClipBank(opts);
@@ -615,6 +711,54 @@ export function toMidiClipAB(patternA, patternB, opts = {}) {
     data,
     bankA,
     bankB,
+  };
+}
+
+/**
+ * Pack 2..16 patterns (or compiled `toMidiClipBank()` banks) into an atomic
+ * `manifold/midi-clip` slot-0 v3 multi-slot resource payload.
+ */
+export function toMidiClipBankV3(patterns, opts = {}) {
+  if (!Array.isArray(patterns) || patterns.length < 2 || patterns.length > 16) {
+    throw new RangeError('toMidiClipBankV3 expects an array of 2 to 16 patterns');
+  }
+  const banks = patterns.map((p, idx) => {
+    if (p && typeof p.toMidiClipBank === 'function') {
+      return p.toMidiClipBank(opts);
+    }
+    if (p && p.words instanceof Float32Array && Number.isFinite(p.lengthBeats)) {
+      return p;
+    }
+    throw new TypeError(`patterns[${idx}] must be a Pattern or compiled MidiClipBank`);
+  });
+  const quantum = clamp(Number(opts.quantum ?? banks[0].quantum ?? 4), 0.125, 1024);
+  const count = banks.length;
+  const meta = new Float32Array(3 + count * 2);
+  meta[0] = 3;
+  meta[1] = quantum;
+  meta[2] = count;
+  let totalWords = 0;
+  for (let i = 0; i < count; i++) {
+    const bank = banks[i];
+    const noteCount = bank.notes ? bank.notes.length : Math.floor(bank.words.length / 5);
+    meta[3 + i * 2] = clamp(Number(bank.lengthBeats), 0.5, 1024);
+    meta[3 + i * 2 + 1] = noteCount;
+    totalWords += bank.words.length;
+  }
+  const data = new Float32Array(totalWords);
+  let offset = 0;
+  for (let i = 0; i < count; i++) {
+    data.set(banks[i].words, offset);
+    offset += banks[i].words.length;
+  }
+  return {
+    slot: 0,
+    version: 3,
+    quantum,
+    slotCount: count,
+    meta,
+    data,
+    banks,
   };
 }
 

@@ -992,6 +992,7 @@ export const ADDITIONAL_NODES = {
         label: 'Launch',
         choices: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'],
       },
+      { id: 9, label: 'Swing grid', choices: ['1/16', '1/8'] },
     ],
   },
   'automation-lane': {

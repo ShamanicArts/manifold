@@ -358,7 +358,7 @@ export const NODE_METADATA = {
   compressor: {
     category: 'Dynamics',
     description:
-      'Reduces audio above a threshold, with ratio, makeup gain and wet mix. Uses a fixed 10 ms attack and 100 ms release.',
+      'Stereo/sidechain dynamics compressor with threshold, ratio, attack/release, soft knee, makeup gain, wet mix, sidechain HPF/LPF, and optional config.lookaheadMs (0..10 ms) with automatic PDC reporting.',
   },
   limiter: {
     category: 'Dynamics',
@@ -623,7 +623,7 @@ export const NODE_METADATA = {
   'midi-clip': {
     category: 'DAW & Mixing',
     description:
-      'Host-PPQ synced MIDI pattern with swing, transpose, velocity/gate scaling, live note editing, and configurable 2..16 quantized patternSlot banks.',
+      'Host-PPQ synced MIDI pattern with configurable 1/16 or 1/8 swingGrid (preserving swung legato note durations), transpose, velocity/gate scaling, live note editing, and 2..16 quantized patternSlot banks.',
   },
   'automation-lane': {
     category: 'DAW & Mixing',

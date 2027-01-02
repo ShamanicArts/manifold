@@ -23,6 +23,8 @@ pub const PARAM_PRESET: u32 = 7; // 0=Custom, 1=BassGroove, 2=ChordStabs, 3=Acid
 
 /// Multi-slot quantized pattern bank selector (`0..slots-1`, default 2 slots A/B, up to 16).
 pub const PARAM_PATTERN_SLOT: u32 = 8;
+/// Swing pair grid (`0 = 1/16` MPC 16th-note pairs [0.5-beat pair], `1 = 1/8` eighth-note pairs [1-beat pair]).
+pub const PARAM_SWING_GRID: u32 = 9;
 
 pub const CMD_SET_NOTES: u32 = 1;
 pub const CMD_LOAD_PATTERN_SLOT: u32 = 2;
@@ -54,6 +56,7 @@ pub struct MidiClip {
     length_beats: f32,
     tempo_bpm: f32,
     swing: f32,
+    swing_grid: u8,
     transpose: i32,
     vel_scale: f32,
     gate_scale: f32,
@@ -99,6 +102,7 @@ impl MidiClip {
             length_beats: 4.0,
             tempo_bpm: 120.0,
             swing: 0.0,
+            swing_grid: 0,
             transpose: 0,
             vel_scale: 1.0,
             gate_scale: 1.0,
@@ -303,6 +307,7 @@ impl MidiClip {
             PARAM_LENGTH_BEATS => self.length_beats = value.clamp(0.5, 1024.0),
             PARAM_TEMPO => self.tempo_bpm = value.clamp(40.0, 240.0),
             PARAM_SWING => self.swing = value.clamp(0.0, 0.75),
+            PARAM_SWING_GRID => self.swing_grid = if value >= 0.5 { 1 } else { 0 },
             PARAM_TRANSPOSE => self.transpose = value.round().clamp(-24.0, 24.0) as i32,
             PARAM_VEL_SCALE => self.vel_scale = value.clamp(0.0, 2.0),
             PARAM_GATE_SCALE => self.gate_scale = value.clamp(0.1, 2.0),
@@ -327,6 +332,7 @@ impl MidiClip {
             PARAM_LENGTH_BEATS => self.length_beats,
             PARAM_TEMPO => self.tempo_bpm,
             PARAM_SWING => self.swing,
+            PARAM_SWING_GRID => f32::from(self.swing_grid),
             PARAM_TRANSPOSE => self.transpose as f32,
             PARAM_VEL_SCALE => self.vel_scale,
             PARAM_GATE_SCALE => self.gate_scale,
@@ -389,21 +395,26 @@ impl MidiClip {
     }
 
     #[inline]
-    fn swung_beat(&self, beat: f32) -> f64 {
-        // Monotone piecewise-linear swing over each 1-beat pair (two eighth-note
-        // subdivisions): maps [0, 0.5] -> [0, mid] and [0.5, 1.0] -> [mid, 1.0]
+    fn swung_beat_f64(&self, b: f64) -> f64 {
+        // Monotone piecewise-linear swing over each pair (`0.5` beat for 1/16 MPC swing,
+        // `1.0` beat for 1/8 swing): maps [0, 0.5] -> [0, mid] and [0.5, 1.0] -> [mid, 1.0]
         // with mid = 0.5 + 0.25 * swing strictly inside (0, 1), preserving strict
         // note ordering for arbitrary microtiming.
-        let b = f64::from(beat);
-        let pair_start = b.floor();
-        let u = b - pair_start;
+        let pair_len = if self.swing_grid == 0 { 0.5 } else { 1.0 };
+        let pair_start = (b / pair_len).floor() * pair_len;
+        let u = (b - pair_start) / pair_len;
         let mid = 0.5 + f64::from(self.swing.clamp(0.0, 0.75)) * 0.25;
         let swung_u = if u < 0.5 {
             u * (2.0 * mid)
         } else {
             mid + (u - 0.5) * (2.0 * (1.0 - mid))
         };
-        pair_start + swung_u
+        pair_start + swung_u * pair_len
+    }
+
+    #[inline]
+    fn swung_beat(&self, beat: f32) -> f64 {
+        self.swung_beat_f64(f64::from(beat))
     }
 
     #[inline]
@@ -422,7 +433,13 @@ impl MidiClip {
         let vel = ((n.velocity as f32) * self.vel_scale)
             .round()
             .clamp(1.0, 127.0) as u8;
-        let dur = (n.duration as f64) * (self.gate_scale as f64);
+        let raw_dur = f64::from(n.duration) * f64::from(self.gate_scale);
+        let dur = if self.swing > 1e-6 && raw_dur.is_finite() {
+            let start = f64::from(n.beat);
+            self.swung_beat_f64(start + raw_dur) - self.swung_beat_f64(start)
+        } else {
+            raw_dur
+        };
         let dur = if dur.is_finite() { dur.max(0.02) } else { 0.02 };
 
         let mut same_pitch_slot = MAX_ACTIVE;
@@ -989,7 +1006,14 @@ mod tests {
         assert!(clip.set_parameter(PARAM_LENGTH_BEATS, 4.0));
         assert!(clip.set_parameter(PARAM_SWING, 0.5));
 
-        // On-grid offbeat eighth (0.5) still shifts to 0.5 + 0.25 * 0.5 = 0.625.
+        // Default swingGrid = 0 (1/16): 8th-note offbeats (0.5) stay on-grid,
+        // while odd 16ths (0.25) delay by 0.125 * 0.5 = 0.0625 beats -> 0.3125.
+        assert!((clip.swung_beat(0.5) - 0.5).abs() < 1e-12);
+        assert!((clip.swung_beat(0.25) - 0.3125).abs() < 1e-12);
+        assert!(clip.swung_beat(0.274) < clip.swung_beat(0.276));
+
+        // Explicit swingGrid = 1 (1/8): offbeat eighth (0.5) shifts to 0.5 + 0.25 * 0.5 = 0.625.
+        assert!(clip.set_parameter(PARAM_SWING_GRID, 1.0));
         assert!((clip.swung_beat(0.5) - 0.625).abs() < 1e-12);
         // Adjacent microtimed notes straddling the legacy 0.55 cutoff preserve strict order.
         let s_early = clip.swung_beat(0.549);
@@ -1028,6 +1052,57 @@ mod tests {
         assert!(
             attacks[0].0 < attacks[1].0,
             "earlier note (0.549) must trigger before later note (0.551): {attacks:?}"
+        );
+    }
+
+    #[test]
+    fn swing_scales_legato_duration_so_next_note_on_precedes_note_off() {
+        use manifold_node::TempoMap;
+
+        let sr = 48_000.0;
+        let map = TempoMap::constant(130.5, 4, 4).unwrap();
+        let mut clip = MidiClip::new(sr as f32);
+        assert!(clip.set_parameter(PARAM_LENGTH_BEATS, 2.0));
+        assert!(clip.set_parameter(PARAM_SWING, 0.14));
+        assert!(clip.set_parameter(PARAM_SWING_GRID, 0.0)); // 1/16 MPC swing
+        assert!(clip.set_parameter(PARAM_GATE_SCALE, 1.06));
+
+        // Two adjacent 16th notes (0.0 and 0.25) with duration 0.25 and gate 1.06.
+        // Without swung-duration scaling, beat 0.25 delays to 0.25 + 0.125*0.14 = 0.2675
+        // while unscaled duration 0.25*1.06 = 0.2650 would emit NoteOff BEFORE NoteOn!
+        assert!(clip.apply_command(
+            CMD_SET_NOTES,
+            &[
+                0.0, 0.25, 48.0, 100.0, 1.0, // first 16th
+                0.25, 0.25, 50.0, 100.0, 1.0, // swung odd 16th
+            ]
+        ));
+
+        let mut note48_off: Option<u64> = None;
+        let mut note50_on: Option<u64> = None;
+        let mut buf = [(0usize, EventKind::AllNotesOff); 64];
+        for block in 0..300u64 {
+            let start = block * 128;
+            let span = map.span_for_block(start, 128, sr, None);
+            clip.process_block_with_span(128, span, None);
+            let n = clip.drain_midi_output_with_offsets(&mut buf);
+            for &(off, ev) in &buf[..n] {
+                match ev {
+                    EventKind::NoteOff { note: 48, .. } if note48_off.is_none() => {
+                        note48_off = Some(start + off as u64);
+                    }
+                    EventKind::NoteOn { note: 50, .. } if note50_on.is_none() => {
+                        note50_on = Some(start + off as u64);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let off = note48_off.expect("note 48 NoteOff expected");
+        let on = note50_on.expect("note 50 NoteOn expected");
+        assert!(
+            on < off,
+            "legato overlap must survive swing: note 50 NoteOn ({on}) must precede note 48 NoteOff ({off})"
         );
     }
 

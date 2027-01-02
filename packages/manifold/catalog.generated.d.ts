@@ -200,11 +200,11 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
-  /** Reduces audio above a threshold, with ratio, makeup gain and wet mix. Uses a fixed 10 ms attack and 100 ms release. (Pack: manifold-fx · Category: Dynamics · Meters: 0: gainReductionDb (dB, <= 0)) */
+  /** Stereo/sidechain dynamics compressor with threshold, ratio, attack/release, soft knee, makeup gain, wet mix, sidechain HPF/LPF, and optional config.lookaheadMs (0..10 ms) with automatic PDC reporting. (Pack: manifold-fx · Category: Dynamics · Meters: 0: gainReductionDb (dB, <= 0)) */
   readonly "compressor": {
     readonly code: 24;
-    readonly args: { readonly a: -12; readonly b: 4; };
-    readonly configuration: {  };
+    readonly args: { readonly a: 0; };
+    readonly configuration: { readonly "lookaheadMs": { readonly argument: "a"; readonly min: 0; readonly max: 10; readonly default: 0 }; };
     readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "sidechain"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:9"; readonly signal: "control"; readonly parameter: 9 }, { readonly name: "parameter:10"; readonly signal: "control"; readonly parameter: 10 }, { readonly name: "parameter:11"; readonly signal: "control"; readonly parameter: 11 }, { readonly name: "parameter:12"; readonly signal: "control"; readonly parameter: 12 }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
@@ -857,12 +857,12 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "match"; readonly signal: "midi" }, { readonly name: "other"; readonly signal: "midi" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
-  /** Host-PPQ synced MIDI pattern with swing, transpose, velocity/gate scaling, live note editing, and configurable 2..16 quantized patternSlot banks. (Pack: manifold-daw · Category: DAW & Mixing) */
+  /** Host-PPQ synced MIDI pattern with configurable 1/16 or 1/8 swingGrid (preserving swung legato note durations), transpose, velocity/gate scaling, live note editing, and 2..16 quantized patternSlot banks. (Pack: manifold-daw · Category: DAW & Mixing) */
   readonly "midi-clip": {
     readonly code: 144;
     readonly args: { readonly a: 2; };
     readonly configuration: { readonly "slots": { readonly argument: "a"; readonly min: 2; readonly max: 16; readonly default: 2 }; };
-    readonly inputs: readonly [{ readonly name: "phase"; readonly signal: "control" }, { readonly name: "trigger"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }, { readonly name: "parameter:8"; readonly signal: "control"; readonly parameter: 8 }];
+    readonly inputs: readonly [{ readonly name: "phase"; readonly signal: "control" }, { readonly name: "trigger"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }, { readonly name: "parameter:8"; readonly signal: "control"; readonly parameter: 8 }, { readonly name: "parameter:9"; readonly signal: "control"; readonly parameter: 9 }];
     readonly outputs: readonly [{ readonly name: "midi"; readonly signal: "midi" }, { readonly name: "phase"; readonly signal: "control" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };

@@ -662,6 +662,16 @@ pub fn midi_clip_factory() -> MidiClipFactory {
                 "",
                 true,
             ),
+            param(
+                PARAM_SWING_GRID,
+                "swingGrid",
+                "Swing Grid",
+                0.0,
+                1.0,
+                0.0,
+                "",
+                true,
+            ),
         ],
     })
 }
