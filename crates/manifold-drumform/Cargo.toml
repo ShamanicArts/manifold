@@ -1,0 +1,26 @@
+[package]
+name = "manifold-drumform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Pure-MIT opt-in adapter bridging Drumform (betweentwomidnights/drumform.cpp) into manifold-neural-gen and manifold-node-v1."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "dsp", "drums", "neural", "manifold"]
+categories = ["multimedia::audio"]
+build = "build.rs"
+
+[features]
+default = []
+# Builds and statically links an external betweentwomidnights/drumform.cpp
+# checkout (DRUMFORM_CPP_DIR) via CMake with hidden symbol visibility.
+native-ggml = []
+vulkan = ["native-ggml"]
+metal = ["native-ggml"]
+cuda = ["native-ggml"]
+
+[dependencies]
+manifold-neural-gen = { version = "0.2.70", path = "../manifold-neural-gen" }
+manifold-node = { version = "0.2.70", path = "../manifold-node" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -1,7 +1,9 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -162,6 +164,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let agent_pending = agent.as_ref().map(|agent| agent.pending.clone());
     let creator_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let client_ready = creator_ready.clone();
+    let drag_bridge: Rc<RefCell<Option<crate::file_drag::linux::LinuxFileDragBridge>>> =
+        Rc::new(RefCell::new(None));
+    let drag_bridge_ipc = Rc::clone(&drag_bridge);
     let webview = WebViewBuilder::new()
         .with_background_color((14, 16, 21, 255))
         .with_initialization_script("window.addEventListener('error', e => { const m = { kind:'editor-error', source:'window.error', message:e.message||String(e.error||'error'), filename:e.filename||'', lineno:e.lineno||0, colno:e.colno||0, stack:e.error&&e.error.stack?String(e.error.stack):'' }; window.__manifoldLastEditorError = m; window.ipc.postMessage(JSON.stringify(m)); }); window.addEventListener('unhandledrejection', e => { const r = e.reason; const m = { kind:'editor-error', source:'unhandledrejection', message:r&&r.message?String(r.message):String(r), stack:r&&r.stack?String(r.stack):'' }; window.__manifoldLastEditorError = m; window.ipc.postMessage(JSON.stringify(m)); });")
@@ -178,7 +183,33 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .expect("static response headers")
         })
         .with_ipc_handler(move |request| {
+            if request.body().len() > crate::file_drag::MAX_DRAG_IPC_BODY_BYTES {
+                return;
+            }
             if let Ok(message) = serde_json::from_str::<serde_json::Value>(request.body()) {
+                if crate::file_drag::is_start_file_drag_message(&message) {
+                    if let Some(bridge) = drag_bridge_ipc.borrow().as_ref() {
+                        match crate::file_drag::parse_start_file_drag_message(&message) {
+                            Ok(req) => {
+                                match crate::file_drag::DragStageDir::default_dir()
+                                    .stage_bytes(&req.filename, &req.bytes)
+                                {
+                                    Ok(staged) => {
+                                        bridge.start_drag_deferred(staged, req.request_id);
+                                    }
+                                    Err(err) => {
+                                        bridge
+                                            .emit_error_deferred(req.request_id, err.to_string());
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                bridge.emit_error_deferred(None, err.to_string());
+                            }
+                        }
+                    }
+                    return;
+                }
                 if message["kind"] == "editor-ready" {
                     eprintln!("Manifold editor page ready");
                 }
@@ -217,6 +248,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             size: wry::dpi::PhysicalSize::new(initial_width, initial_height).into(),
         })
         .build_as_child(&parent)?;
+    let webview = Rc::new(webview);
+    *drag_bridge.borrow_mut() = Some(crate::file_drag::linux::LinuxFileDragBridge::attach(
+        &webview,
+    ));
     write_message("{\"kind\":\"ready\"}");
 
     // Opt-in isolated host probe: exercise the actual file input/IPC path
@@ -238,6 +273,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     gtk::glib::timeout_add_local(Duration::from_millis(16), move || {
+        let _keep_drag_bridge = &drag_bridge;
         if let Some(agent) = agent
             .as_ref()
             .filter(|_| creator_ready.load(std::sync::atomic::Ordering::Acquire))
