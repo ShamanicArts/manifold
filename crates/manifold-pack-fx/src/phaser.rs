@@ -5,7 +5,7 @@
 //! as the high half. The feedback path saturates gently and blocks DC: resonance
 //! thickens instead of whistling, even near full feedback.
 
-use crate::tail::{DcBlocker, SleepGate, block_peak, glide_coefficient};
+use crate::tail::{DcBlocker, SleepGate, TailFlusher, block_peak, glide_coefficient};
 use manifold_node::TransportState;
 use manifold_node::dsp_math::{fast_exp2, fast_sin_unit, fast_tan, fast_tanh, wrap_unit_f32};
 
@@ -126,7 +126,9 @@ pub struct Phaser {
     gate: SleepGate,
     tempo_sync: bool,
     division: usize,
+    tempo_bpm: f32,
     host_bpm: Option<f32>,
+    flusher: TailFlusher,
 }
 
 impl Phaser {
@@ -145,8 +147,20 @@ impl Phaser {
             gate: SleepGate::new(),
             tempo_sync: false,
             division: 4,
+            tempo_bpm: 120.0,
             host_bpm: None,
+            flusher: TailFlusher::new(),
         }
+    }
+
+    /// Arm a click-free ~3 ms raised-cosine tail fade-out followed by O(1) allpass clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
+    }
+
+    fn clear_history(&mut self) {
+        self.chains.iter_mut().for_each(Chain::clear);
+        self.gate.reset();
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -154,6 +168,7 @@ impl Phaser {
         match id {
             5 => Some(f32::from(self.tempo_sync)),
             6 => Some(self.division as f32),
+            7 => Some(self.tempo_bpm),
             _ => self.target.get(id as usize).copied(),
         }
     }
@@ -171,6 +186,10 @@ impl Phaser {
                 self.division = value.round().clamp(0.0, 8.0) as usize;
                 true
             }
+            7 => {
+                self.tempo_bpm = value.clamp(20.0, 300.0);
+                true
+            }
             _ => set_value(&mut self.target, id, value),
         }
     }
@@ -185,21 +204,18 @@ impl Phaser {
 
     #[inline]
     fn effective_rate_hz(&self, base_rate: f32) -> f32 {
-        // Nested if required: manifold-blood does not lower let-chains.
-        #[allow(clippy::collapsible_if)]
         if self.tempo_sync {
-            if let Some(bpm) = self.host_bpm {
-                return ((bpm / 60.0) / DIVISION_BEATS[self.division]).clamp(0.1, 10.0);
-            }
+            let bpm = self.host_bpm.unwrap_or(self.tempo_bpm);
+            return ((bpm / 60.0) / DIVISION_BEATS[self.division]).clamp(0.1, 10.0);
         }
         base_rate
     }
 
     pub fn reset(&mut self) {
         self.current = self.target;
-        self.chains.iter_mut().for_each(Chain::clear);
+        self.clear_history();
+        self.flusher.reset();
         self.phase = 0.0;
-        self.gate.reset();
     }
 
     /// Copy live allpass/LFO/parameter state from another instance at the same sample rate
@@ -215,7 +231,9 @@ impl Phaser {
         self.gate = previous.gate;
         self.tempo_sync = previous.tempo_sync;
         self.division = previous.division;
+        self.tempo_bpm = previous.tempo_bpm;
         self.host_bpm = previous.host_bpm;
+        self.flusher = previous.flusher;
     }
 
     /// Allpass coefficient of one channel at LFO position `turn`.
@@ -243,7 +261,7 @@ impl Phaser {
         out_l = &mut out_l[..frames];
         out_r = &mut out_r[..frames];
         let input_peak = block_peak(input);
-        if self.gate.skip(input_peak) {
+        if !self.flusher.is_active() && self.gate.skip(input_peak) {
             out_l.fill(0.0);
             out_r.fill(0.0);
             self.current = self.target;
@@ -275,12 +293,29 @@ impl Phaser {
                     chain.process::<6>(input, output, coefficient, feedback);
                 }
             }
+            if self.flusher.is_active() {
+                let mut cleared = false;
+                for i in start..end {
+                    if cleared {
+                        out_l[i] = input[0][i];
+                        out_r[i] = input[1][i];
+                    } else {
+                        let (flush_scale, flush_done) = self.flusher.step();
+                        out_l[i] = input[0][i] + (out_l[i] - input[0][i]) * flush_scale;
+                        out_r[i] = input[1][i] + (out_r[i] - input[1][i]) * flush_scale;
+                        if flush_done {
+                            self.clear_history();
+                            cleared = true;
+                        }
+                    }
+                }
+            }
             start = end;
         }
         let activity = input_peak
             .max(self.chains[0].level())
             .max(self.chains[1].level());
-        if self.gate.settle(activity, frames, 0) {
+        if !self.flusher.is_active() && self.gate.settle(activity, frames, 0) {
             self.chains.iter_mut().for_each(Chain::clear);
         }
     }
@@ -305,7 +340,7 @@ impl Phaser {
         out_l = &mut out_l[..frames];
         out_r = &mut out_r[..frames];
         let input_peak = block_peak(input);
-        if self.gate.skip(input_peak) {
+        if !self.flusher.is_active() && self.gate.skip(input_peak) {
             out_l.fill(0.0);
             out_r.fill(0.0);
             self.current = self.target;
@@ -351,12 +386,29 @@ impl Phaser {
                     chain.process::<6>(input, output, coefficient, feedback);
                 }
             }
+            if self.flusher.is_active() {
+                let mut cleared = false;
+                for i in start..end {
+                    if cleared {
+                        out_l[i] = input[0][i];
+                        out_r[i] = input[1][i];
+                    } else {
+                        let (flush_scale, flush_done) = self.flusher.step();
+                        out_l[i] = input[0][i] + (out_l[i] - input[0][i]) * flush_scale;
+                        out_r[i] = input[1][i] + (out_r[i] - input[1][i]) * flush_scale;
+                        if flush_done {
+                            self.clear_history();
+                            cleared = true;
+                        }
+                    }
+                }
+            }
             start = end;
         }
         let activity = input_peak
             .max(self.chains[0].level())
             .max(self.chains[1].level());
-        if self.gate.settle(activity, frames, 0) {
+        if !self.flusher.is_active() && self.gate.settle(activity, frames, 0) {
             self.chains.iter_mut().for_each(Chain::clear);
         }
     }
@@ -383,7 +435,7 @@ mod tests {
         assert!(phaser.set_parameter(3, -0.75));
         phaser.process_planar([&input_l, &input_r], [&mut output_l, &mut output_r]);
         assert!(output_l.iter().all(|value| value.is_finite()));
-        assert!(!phaser.set_parameter(7, 0.0));
+        assert!(!phaser.set_parameter(8, 0.0));
     }
 
     /// Lowest and highest notch seen over one LFO cycle, from the response to
@@ -423,5 +475,52 @@ mod tests {
             }
             assert!(phaser.gate.skip(0.0), "feedback {feedback} never decays");
         }
+    }
+
+    #[test]
+    fn tempo_sync_uses_tempo_bpm_fallback_and_host_transport_and_clear_tail_flushes() {
+        let sr = 48_000.0_f32;
+        let mut phaser = Phaser::new(sr, [0.4, 1.0, 12.0, 0.94, 90.0]);
+        assert!(phaser.set_parameter(5, 1.0)); // tempoSync = Sync
+        assert!(phaser.set_parameter(6, 4.0)); // division = 1/4 (1 beat)
+        assert!(phaser.set_parameter(7, 180.0)); // tempoBpm = 180 -> 3.0 Hz
+        assert!((phaser.effective_rate_hz(0.4) - 3.0).abs() < 1e-4);
+
+        // Valid host transport overrides tempoBpm fallback.
+        phaser.apply_host_transport(TransportState {
+            playing: true,
+            tempo_bpm: 120.0,
+            ppq_position: 0.0,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: true,
+        });
+        assert!((phaser.effective_rate_hz(0.4) - 2.0).abs() < 1e-4);
+
+        // Excite resonant 12-stage phaser tail, then flush with CMD_CLEAR_TAIL.
+        let mut burst = vec![0.0_f32; 2048];
+        for (i, s) in burst.iter_mut().take(256).enumerate() {
+            *s = 0.8 * (std::f32::consts::TAU * 640.0 * i as f32 / sr).sin();
+        }
+        let (mut ol, mut or) = (vec![0.0_f32; 2048], vec![0.0_f32; 2048]);
+        phaser.process_planar([&burst, &burst], [&mut ol, &mut or]);
+        assert!(
+            phaser.chains[0].level() > 1e-3,
+            "expected live phaser resonance before flush"
+        );
+
+        phaser.trigger_clear_tail();
+        let silence = vec![0.0_f32; 480];
+        let (mut fl, mut fr) = (vec![0.0_f32; 480], vec![0.0_f32; 480]);
+        phaser.process_planar([&silence, &silence], [&mut fl, &mut fr]);
+        let after_peak = fl[192..]
+            .iter()
+            .chain(&fr[192..])
+            .fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(
+            after_peak < 1e-6,
+            "CMD_CLEAR_TAIL must flush phaser tail within 4 ms, got {after_peak}"
+        );
     }
 }

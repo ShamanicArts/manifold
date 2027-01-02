@@ -37,6 +37,16 @@ export interface HeadlessCommandEvent {
   readonly args?: readonly number[];
 }
 
+/** Host transport configuration fed to `manifold_set_transport` per block during headless render. */
+export interface HeadlessTransportOptions {
+  readonly playing?: boolean;
+  readonly tempoBpm?: number;
+  readonly ppqStart?: number;
+  readonly timeSigNum?: number;
+  readonly timeSigDen?: number;
+  readonly valid?: boolean;
+}
+
 /** Configuration options for Headless Render. */
 export interface HeadlessRenderOptions {
   /** Supplying an automation lane or commands suppresses the demo chord when notes are omitted. */
@@ -62,6 +72,10 @@ export interface HeadlessRenderOptions {
    * discards the leading `latencySamples` frames so outputs align sample-accurately with `[0, totalFrames)`.
    */
   readonly compensateLatency?: boolean;
+  /** Convenience shorthand for `transport: { playing: true, tempoBpm }` to drive host-synced nodes. */
+  readonly tempoBpm?: number;
+  /** Explicit host transport state driven into `manifold_set_transport` on every audio block. */
+  readonly transport?: HeadlessTransportOptions;
   readonly wasmUrl?: string | URL;
   readonly modules?: readonly (string | URL | WebAssembly.Module | ArrayBuffer | Uint8Array)[];
 }

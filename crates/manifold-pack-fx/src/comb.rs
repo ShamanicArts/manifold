@@ -4,7 +4,7 @@
 //! construction so processing never allocates.
 
 use crate::ring::{Clock, Ring};
-use crate::tail::{SILENCE, SleepGate, block_peak, glide, glide_coefficient};
+use crate::tail::{SILENCE, SleepGate, TailFlusher, block_peak, glide, glide_coefficient};
 
 pub const PARAM_COUNT: usize = 4;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [2.0, 1.0, 0.0, 0.0];
@@ -34,6 +34,7 @@ pub struct Comb {
     output_lines: [Ring; 2],
     clock: Clock,
     gate: SleepGate,
+    flusher: TailFlusher,
 }
 
 impl Comb {
@@ -64,7 +65,13 @@ impl Comb {
             output_lines: [Ring::new(longest), Ring::new(longest)],
             clock: Clock::default(),
             gate: SleepGate::new(),
+            flusher: TailFlusher::new(),
         }
+    }
+
+    /// Arm a click-free ~3 ms raised-cosine tail fade-out followed by O(1) ring clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
     }
 
     pub fn max_delay_ms(&self) -> f32 {
@@ -83,7 +90,7 @@ impl Comb {
         true
     }
 
-    pub fn reset(&mut self) {
+    fn clear_history(&mut self) {
         self.clock.clear();
         for line in self
             .input_lines
@@ -93,6 +100,11 @@ impl Comb {
             line.seal(self.clock);
         }
         self.gate.reset();
+    }
+
+    pub fn reset(&mut self) {
+        self.clear_history();
+        self.flusher.reset();
         self.current = self.target;
     }
 
@@ -102,7 +114,9 @@ impl Comb {
         }
         let [delay_ms, gain, feedforward, feedback] = self.current;
         let delay_samples = (delay_ms * 0.001 * self.sample_rate).max(1.0);
+        let (flush_scale, flush_done) = self.flusher.step();
         let mut out = [0.0; 2];
+        let mut clean_x = [0.0; 2];
         for channel in 0..2 {
             let delayed_input = self.input_lines[channel].read(self.clock, delay_samples);
             let delayed_output = self.output_lines[channel].read(self.clock, delay_samples);
@@ -111,13 +125,21 @@ impl Comb {
             } else {
                 0.0
             };
-            let y = gain * x + feedforward * delayed_input + feedback * delayed_output;
+            clean_x[channel] = x;
+            let tail = (feedforward * delayed_input + feedback * delayed_output) * flush_scale;
+            let y = gain * x + tail;
             let y = if y.is_finite() { y } else { 0.0 };
-            self.input_lines[channel].put(self.clock, x);
-            self.output_lines[channel].put(self.clock, y);
             out[channel] = y;
         }
-        self.clock.advance(1);
+        if flush_done {
+            self.clear_history();
+        } else {
+            for channel in 0..2 {
+                self.input_lines[channel].put(self.clock, clean_x[channel]);
+                self.output_lines[channel].put(self.clock, out[channel]);
+            }
+            self.clock.advance(1);
+        }
         out
     }
 
@@ -125,7 +147,7 @@ impl Comb {
         let [left, right] = output;
         let frames = left.len().min(right.len());
         let input_peak = block_peak([&input[0][..frames], &input[1][..frames]]);
-        if self.gate.skip(input_peak) {
+        if !self.flusher.is_active() && self.gate.skip(input_peak) {
             left[..frames].fill(0.0);
             right[..frames].fill(0.0);
             self.current = self.target;
@@ -136,7 +158,7 @@ impl Comb {
             left[frame] = out[0];
             right[frame] = out[1];
         }
-        if input_peak <= SILENCE {
+        if input_peak <= SILENCE && !self.flusher.is_active() {
             let activity = block_peak([&left[..frames], &right[..frames]]);
             let memory = (self.current[0] * 0.001 * self.sample_rate) as usize + 1024;
             if self.gate.settle(activity, frames, memory) {
@@ -206,5 +228,35 @@ mod tests {
                 assert!(late < early, "{delay_ms} ms grows: {early} -> {late}");
             }
         }
+    }
+
+    #[test]
+    fn clear_tail_flushes_high_feedback_comb_cleanly() {
+        let sr = 48_000.0_f32;
+        let mut comb = Comb::new(sr, 100.0, [20.0, 1.0, 0.0, 0.95]);
+        let mut inp = vec![0.0_f32; 4800];
+        for (i, s) in inp.iter_mut().take(128).enumerate() {
+            *s = 0.8 * (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin();
+        }
+        let (mut ol, mut or) = (vec![0.0_f32; 4800], vec![0.0_f32; 4800]);
+        comb.process_planar([&inp, &inp], [&mut ol, &mut or]);
+        let pre_peak = ol[3800..].iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(
+            pre_peak > 0.1,
+            "expected resonant comb tail, got {pre_peak}"
+        );
+
+        comb.trigger_clear_tail();
+        let silence = vec![0.0_f32; 480];
+        let (mut fl, mut fr) = (vec![0.0_f32; 480], vec![0.0_f32; 480]);
+        comb.process_planar([&silence, &silence], [&mut fl, &mut fr]);
+        let after_peak = fl[192..]
+            .iter()
+            .chain(&fr[192..])
+            .fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(
+            after_peak < 1e-6,
+            "CMD_CLEAR_TAIL must flush comb tail within 4 ms, got {after_peak}"
+        );
     }
 }

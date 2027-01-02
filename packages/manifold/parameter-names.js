@@ -619,6 +619,7 @@ export const PARAMETER_NAMES = {
     4: 'spreadDegrees',
     5: 'tempoSync',
     6: 'division',
+    7: 'tempoBpm',
   },
   chorus: {
     0: 'rateHz',
@@ -713,6 +714,7 @@ export const PARAMETER_NAMES = {
     4: 'tempoSync',
     5: 'division',
     6: 'tempoBpm',
+    7: 'stereoSpread',
   },
   stutter: {
     0: 'lengthBeats',

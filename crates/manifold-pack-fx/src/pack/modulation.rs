@@ -379,6 +379,15 @@ impl CustomNode for PhaserNode {
         self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.inner.trigger_clear_tail();
+            self.inner_r.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
+    }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.tail)
     }
@@ -432,6 +441,7 @@ pub fn phaser_factory() -> PhaserFactory {
             param(4, "spreadDegrees", 0.0_f32, 180.0_f32, 90.0_f32, false),
             param(5, "tempoSync", 0.0_f32, 1.0_f32, 0.0_f32, true),
             param(6, "division", 0.0_f32, 8.0_f32, 4.0_f32, true),
+            param(7, "tempoBpm", 20.0_f32, 300.0_f32, 120.0_f32, false),
         ],
     })
 }
