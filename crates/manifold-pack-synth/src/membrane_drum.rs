@@ -19,6 +19,7 @@ pub const PARAM_INHARMONIC: u32 = 6; // 0=harmonic .. 1=true circular membrane .
 pub const PARAM_SNARE_BUZZ: u32 = 7; // 0..1 snare wire rattle
 pub const PARAM_LEVEL: u32 = 8;
 pub const PARAM_TRIGGER: u32 = 9;
+pub const PARAM_PITCH_TRACK: u32 = 10; // 0=Off (preserve pitchHz), 1=On (track MIDI note)
 
 const NUM_MODES: usize = 12;
 const REFERENCE_RATE: f32 = 48_000.0;
@@ -50,6 +51,7 @@ pub struct MembraneDrum {
     snare_buzz: f32,
     level: f32,
     last_trig: f32,
+    pitch_track: bool,
 
     modes: [ModeRes; NUM_MODES],
     exciter_env: f32,
@@ -97,6 +99,7 @@ impl MembraneDrum {
             snare_buzz: 0.0,
             level: 0.7,
             last_trig: 0.0,
+            pitch_track: true,
             modes: [ModeRes::default(); NUM_MODES],
             exciter_env: 0.0,
             pitch_env: 0.0,
@@ -141,6 +144,7 @@ impl MembraneDrum {
                 }
                 self.last_trig = value;
             }
+            PARAM_PITCH_TRACK => self.pitch_track = value >= 0.5,
             _ => return false,
         }
         true
@@ -158,6 +162,13 @@ impl MembraneDrum {
             PARAM_SNARE_BUZZ => self.snare_buzz,
             PARAM_LEVEL => self.level,
             PARAM_TRIGGER => self.last_trig,
+            PARAM_PITCH_TRACK => {
+                if self.pitch_track {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
             _ => return None,
         })
     }
@@ -175,16 +186,20 @@ impl MembraneDrum {
         match event {
             EventKind::NoteOn { note, velocity, .. } => {
                 if velocity > 0 {
-                    // Pitch-track drum across keyboard (C2 = 36 -> 65.4 Hz, C3 = 48 -> 130.8 Hz)
-                    self.pitch_hz =
-                        (440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0)).clamp(30.0, 800.0);
+                    if self.pitch_track {
+                        // Pitch-track drum across keyboard (C2 = 36 -> 65.4 Hz, C3 = 48 -> 130.8 Hz)
+                        self.pitch_hz =
+                            (440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0)).clamp(30.0, 800.0);
+                    }
                     self.strike(velocity as f32 / 127.0);
                 }
             }
             EventKind::NoteOnId { note, velocity, .. } => {
                 if velocity.is_finite() && velocity > 0.0 {
-                    self.pitch_hz =
-                        (440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0)).clamp(30.0, 800.0);
+                    if self.pitch_track {
+                        self.pitch_hz =
+                            (440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0)).clamp(30.0, 800.0);
+                    }
                     self.strike(velocity);
                 }
             }
@@ -603,5 +618,37 @@ mod tests {
             h2_16, h2_127,
             "O13 second hit after 5s diverged between 16 and 127 frame chunks"
         );
+    }
+
+    #[test]
+    fn pitch_track_off_preserves_pitch_hz_on_midi_strikes() {
+        let mut d = MembraneDrum::new(48_000.0);
+        assert!(d.set_parameter(PARAM_PITCH_HZ, 234.5));
+        assert!(d.set_parameter(PARAM_PITCH_TRACK, 0.0));
+        d.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 36,
+            velocity: 100,
+        });
+        assert!((d.target_parameter(PARAM_PITCH_HZ).unwrap() - 234.5).abs() < 1e-4);
+        d.send_event(EventKind::NoteOnId {
+            channel: 0,
+            note: 72,
+            velocity: 0.8,
+            note_id: 7,
+        });
+        assert!((d.target_parameter(PARAM_PITCH_HZ).unwrap() - 234.5).abs() < 1e-4);
+        let mut out_l = [0.0_f32; 64];
+        let mut out_r = [0.0_f32; 64];
+        d.process_planar([&mut out_l, &mut out_r]);
+        assert!(out_l.iter().any(|s| s.abs() > 1e-4));
+
+        assert!(d.set_parameter(PARAM_PITCH_TRACK, 1.0));
+        d.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 69,
+            velocity: 100,
+        });
+        assert!((d.target_parameter(PARAM_PITCH_HZ).unwrap() - 440.0).abs() < 1e-3);
     }
 }

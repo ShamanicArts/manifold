@@ -857,6 +857,9 @@ impl NativeProject {
                     && !(kind == "harmonic-fm-shifter" && id == 4)
                     && !(kind == "phase-vocoder" && id == 5)
                     && !(kind == "sample-instrument" && id == 14)
+                    && !(kind == "slew-control" && id == 2)
+                    && !(kind == "slew-audio" && id == 2)
+                    && !(kind == "membrane-drum" && id == 10)
             }) {
                 return Err(ProjectError::Invalid("missing parameter"));
             }

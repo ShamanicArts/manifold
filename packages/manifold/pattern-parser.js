@@ -53,7 +53,7 @@ export const SAMPLE_NOTE_MAP = Object.freeze({
   perc: 60,
 });
 
-/** Parse a note name (`c2`, `eb2`, `f#3`, `bb1`) or MIDI integer (`0..127`) into MIDI note number. */
+/** Parse a note name (`c2`, `eb2`, `f#3`, `fs3`, `bb1`) or MIDI integer (`0..127`) into MIDI note number. */
 export function parseNoteToken(token) {
   if (typeof token === 'number' && Number.isFinite(token)) {
     return Math.max(0, Math.min(127, Math.round(token)));
@@ -64,10 +64,10 @@ export function parseNoteToken(token) {
     const n = Number(raw);
     if (Number.isFinite(n)) return Math.max(0, Math.min(127, Math.round(n)));
   }
-  const m = /^([a-gA-G])([#b]?)(-?\d)$/.exec(raw);
+  const m = /^([a-gA-G])([#bsS]?)(-?\d)$/.exec(raw);
   if (!m) return null;
   const letter = m[1].toLowerCase();
-  const accidental = m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0;
+  const accidental = m[2] === '#' || m[2] === 's' || m[2] === 'S' ? 1 : m[2] === 'b' ? -1 : 0;
   const octave = Number(m[3]);
   const midi = (octave + 1) * 12 + NOTE_BASE[letter] + accidental;
   return Math.max(0, Math.min(127, midi));

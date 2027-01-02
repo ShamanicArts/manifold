@@ -25,10 +25,24 @@ export interface HeadlessControlEvent {
   readonly value: number | string | boolean;
 }
 
+/** A timed node or graph command dispatched before MIDI at the target sample boundary. */
+export interface HeadlessCommandEvent {
+  /** Execution time in seconds (defaults to 0 when `sample` is omitted). */
+  readonly time?: number;
+  /** Exact sample frame offset (takes precedence over `time` when supplied). */
+  readonly sample?: number;
+  /** Target graph node ID (numeric ID, node name/label/type, or `0` / `'graph'` for graph-level commands). */
+  readonly node: number | string;
+  readonly opcode: number;
+  readonly args?: readonly number[];
+}
+
 /** Configuration options for Headless Render. */
 export interface HeadlessRenderOptions {
-  /** Supplying an automation lane suppresses the demo chord when notes are omitted. */
+  /** Supplying an automation lane or commands suppresses the demo chord when notes are omitted. */
   readonly automation?: readonly HeadlessControlEvent[];
+  /** Scheduled node or graph commands (`CMD_SLICER_*`, `CMD_LOOP_QUEUE_ACTION`, `CMD_ARM_BAR_DEADLINE`, etc.). */
+  readonly commands?: readonly HeadlessCommandEvent[];
   readonly sampleRate?: number;
   readonly seconds?: number;
   readonly input?: TestInputKind | readonly Float32Array[];

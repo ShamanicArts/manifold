@@ -453,8 +453,9 @@ export const ADDITIONAL_NODES = {
   'slew-audio': {
     label: 'Audio slew',
     parameters: [
-      { id: 0, label: 'Rise samples' },
-      { id: 1, label: 'Fall samples' },
+      { id: 0, label: 'Rise' },
+      { id: 1, label: 'Fall' },
+      { id: 2, label: 'Time mode', choices: ['Samples', 'Ms'] },
     ],
   },
   'phrase-gain': {
@@ -1124,6 +1125,7 @@ export const ADDITIONAL_NODES = {
       { id: 7, label: 'Snare buzz' },
       { id: 8, label: 'Level' },
       { id: 9, label: 'Trigger', discrete: true },
+      { id: 10, label: 'Pitch track', choices: ['Off', 'On'] },
     ],
   },
   'chaos-osc': {

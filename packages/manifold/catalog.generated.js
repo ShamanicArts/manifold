@@ -8638,6 +8638,11 @@ export const PORT_CATALOG = {
         "name": "parameter:9",
         "parameter": 9,
         "signal": "control"
+      },
+      {
+        "name": "parameter:10",
+        "parameter": 10,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -8714,6 +8719,13 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": true,
         "id": 9,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 10,
         "max": 1.0,
         "min": 0.0
       }
@@ -16242,6 +16254,11 @@ export const PORT_CATALOG = {
         "name": "parameter:1",
         "parameter": 1,
         "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -16256,14 +16273,21 @@ export const PORT_CATALOG = {
         "discrete": false,
         "id": 0,
         "max": 96000.0,
-        "min": 1.0
+        "min": 0.0
       },
       {
         "default": 64.0,
         "discrete": false,
         "id": 1,
         "max": 96000.0,
-        "min": 1.0
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
       }
     ]
   },
@@ -16288,6 +16312,11 @@ export const PORT_CATALOG = {
         "name": "parameter:1",
         "parameter": 1,
         "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -16302,14 +16331,21 @@ export const PORT_CATALOG = {
         "discrete": false,
         "id": 0,
         "max": 96000.0,
-        "min": 1.0
+        "min": 0.0
       },
       {
         "default": 16.0,
         "discrete": false,
         "id": 1,
         "max": 96000.0,
-        "min": 1.0
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
       }
     ]
   },

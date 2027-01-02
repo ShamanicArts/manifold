@@ -307,9 +307,9 @@ export const shimmer: AuthorPrimitive<'shimmer'>;
 export const signalAnalysis: AuthorPrimitive<'signal-analysis'>;
 /** Manifold DSP primitive `sine-bank`. Inputs: sync(audio), partials(partials). Outputs: out(audio). Parameters: frequency, amplitude, enabled, stereoSpread, unison, detuneCents, drive, driveShape, …. */
 export const sineBank: AuthorPrimitive<'sine-bank'>;
-/** Manifold DSP primitive `slew-audio`. Inputs: audio(audio). Outputs: out(audio). Parameters: riseSamples, fallSamples. */
+/** Manifold DSP primitive `slew-audio`. Inputs: audio(audio). Outputs: out(audio). Parameters: riseSamples, fallSamples, timeMode. */
 export const slewAudio: AuthorPrimitive<'slew-audio'>;
-/** Manifold DSP primitive `slew-control`. Inputs: cv(control). Outputs: out(control). Parameters: riseSamples, fallSamples. */
+/** Manifold DSP primitive `slew-control`. Inputs: cv(control). Outputs: out(control). Parameters: riseSamples, fallSamples, timeMode. */
 export const slewControl: AuthorPrimitive<'slew-control'>;
 /** Manifold DSP primitive `spatial-panner`. Inputs: audio(audio). Outputs: audio(audio). Parameters: azimuth, elevation, distance, rolloff, airAbsorption, occlusion, doppler, binaural. */
 export const spatialPanner: AuthorPrimitive<'spatial-panner'>;

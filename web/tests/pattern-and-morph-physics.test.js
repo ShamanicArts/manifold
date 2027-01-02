@@ -7,6 +7,7 @@ import {
   clip,
   note,
   parseMini,
+  parseNoteToken,
   s,
   stack,
   toAutomationLaneAB,
@@ -286,4 +287,11 @@ test('createMorphPhysics runs 100% headlessly across modes, safe zones, moods, r
   for (let i = 0; i < 90; i++) parityLast = parity.step(1 / 60);
   assert.ok(Math.abs(parityLast.x - 0.6876555529883036) < 1e-9);
   assert.ok(Math.abs(parityLast.y - 0.3143412881921349) < 1e-9);
+});
+
+test('parseNoteToken accepts Tidal-style s sharp aliases (cs2, fs4, gs3)', () => {
+  assert.equal(parseNoteToken('cs2'), parseNoteToken('c#2'));
+  assert.equal(parseNoteToken('fs4'), parseNoteToken('f#4'));
+  assert.equal(parseNoteToken('gs3'), parseNoteToken('g#3'));
+  assert.equal(parseNoteToken('FS4'), 66);
 });

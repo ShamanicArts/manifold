@@ -634,8 +634,9 @@ const NODE_PRESENTATION = {
   'slew-control': {
     label: 'CV slew',
     parameters: [
-      { id: 0, label: 'Rise samples' },
-      { id: 1, label: 'Fall samples' },
+      { id: 0, label: 'Rise' },
+      { id: 1, label: 'Fall' },
+      { id: 2, label: 'Time mode', choices: ['Samples', 'Ms'] },
     ],
   },
   'attenuverter-bias': {

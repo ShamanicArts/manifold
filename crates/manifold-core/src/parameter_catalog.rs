@@ -162,9 +162,10 @@ const LFO: [ParameterSpec; 7] = [
 ];
 const MODULATED_GAIN: [ParameterSpec; 2] =
     [p(0, 0.0, 2.0, 0.5, false), p(1, -2.0, 2.0, 0.4, false)];
-const SLEW_CONTROL: [ParameterSpec; 2] = [
-    p(0, 1.0, 96000.0, 16.0, false),
-    p(1, 1.0, 96000.0, 16.0, false),
+const SLEW_CONTROL: [ParameterSpec; 3] = [
+    p(0, 0.0, 96000.0, 16.0, false),
+    p(1, 0.0, 96000.0, 16.0, false),
+    p(2, 0.0, 1.0, 0.0, true),
 ];
 const ATTENUVERTER_BIAS: [ParameterSpec; 2] =
     [p(0, -1.0, 1.0, 1.0, false), p(1, -1.0, 1.0, 0.0, false)];
@@ -325,9 +326,10 @@ const MIDI_ARPEGGIATOR: [ParameterSpec; 13] = [
 ];
 const CONSTANT: [ParameterSpec; 1] = [p(0, -1.0, 1.0, 0.0, false)];
 const LINEAR_BLEND: [ParameterSpec; 1] = [p(0, 0.0, 1.0, 0.5, false)];
-const SLEW_AUDIO: [ParameterSpec; 2] = [
-    p(0, 1.0, 96000.0, 64.0, false),
-    p(1, 1.0, 96000.0, 64.0, false),
+const SLEW_AUDIO: [ParameterSpec; 3] = [
+    p(0, 0.0, 96000.0, 64.0, false),
+    p(1, 0.0, 96000.0, 64.0, false),
+    p(2, 0.0, 1.0, 0.0, true),
 ];
 const PHRASE_GAIN: [ParameterSpec; 2] = [p(0, 0.0, 1.0, 1.0, false), p(1, 0.05, 0.6, 0.2, false)];
 const DC_BLOCKER: [ParameterSpec; 1] = [p(0, 5.0, 100.0, 20.0, false)];

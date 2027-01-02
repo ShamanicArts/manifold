@@ -515,7 +515,8 @@ export async function renderDevice(
     preset = null,
     controls = {},
     automation,
-    notes = automation === undefined ? null : [],
+    commands,
+    notes = automation === undefined && commands === undefined ? null : [],
     wasmUrl = DEFAULT_WASM_URL,
     modules = [],
   } = {},
@@ -772,6 +773,72 @@ export async function renderDevice(
       return { frame: Math.round(time * sampleRate), ...resolveControl(control, value) };
     })
     .sort((a, b) => a.frame - b.frame);
+
+  if (commands !== undefined && !Array.isArray(commands)) {
+    throw new TypeError('Expected a commands array');
+  }
+  const resolveCommandNodeId = (target, index) => {
+    if (typeof target === 'number') {
+      if (!Number.isInteger(target) || target < 0) {
+        throw new RangeError(
+          `commands[${index}].node must be a non-negative integer, got ${target}`,
+        );
+      }
+      return target;
+    }
+    if (typeof target === 'string') {
+      const trimmed = target.trim();
+      if (trimmed === 'graph' || trimmed === '0') return 0;
+      const found = (graph.nodes ?? []).find(
+        (n) =>
+          String(n.id) === trimmed ||
+          n.label === trimmed ||
+          n.name === trimmed ||
+          n.type === trimmed,
+      );
+      if (found) return found.id;
+      throw new RangeError(`commands[${index}].node "${target}" did not match any graph node`);
+    }
+    throw new TypeError(`commands[${index}].node must be a node ID or name`);
+  };
+  const scheduledCommands = (commands ?? [])
+    .map((event, i) => {
+      if (!event || typeof event !== 'object') {
+        throw new TypeError(`commands[${i}] must be an object`);
+      }
+      const { time, sample, node, opcode, args = [] } = event;
+      let frame;
+      if (sample !== undefined) {
+        if (!Number.isInteger(sample) || sample < 0) {
+          throw new RangeError(
+            `commands[${i}].sample must be a non-negative integer, got ${sample}`,
+          );
+        }
+        frame = sample;
+      } else {
+        const t = time ?? 0;
+        if (!Number.isFinite(t) || t < 0) {
+          throw new RangeError(
+            `commands[${i}].time must be finite, non-negative seconds, got ${t}`,
+          );
+        }
+        frame = Math.round(t * sampleRate);
+      }
+      if (!Number.isInteger(opcode) || opcode < 0) {
+        throw new RangeError(`commands[${i}].opcode must be a non-negative integer, got ${opcode}`);
+      }
+      if (!Array.isArray(args) || !args.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+        throw new TypeError(`commands[${i}].args must be an array of finite numbers`);
+      }
+      return {
+        frame,
+        nodeId: resolveCommandNodeId(node, i),
+        opcode,
+        args,
+        order: i,
+      };
+    })
+    .sort((a, b) => a.frame - b.frame || a.order - b.order);
   const inputChannels = io ? io.inputs.reduce((sum, b) => sum + b.channels, 0) : 4;
   const outputChannels = io
     ? Math.max(
@@ -836,11 +903,24 @@ export async function renderDevice(
       { note: 63, velocity: 92, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
       { note: 67, velocity: 96, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
     ];
+    const hasFractionalUnitVel = schedule.some((item) => {
+      const v = item.velocity ?? 100;
+      return v > 0 && v < 1;
+    });
+    const allWithinUnitVel =
+      hasFractionalUnitVel && schedule.every((item) => (item.velocity ?? 1) <= 1);
     for (const item of schedule) {
       const start = item.start ?? 0;
       const duration = item.duration ?? 0.5;
       const channel = item.channel ?? 0;
-      const velocity = Math.round(item.velocity ?? 100);
+      const rawVelocity = item.velocity ?? 100;
+      const scaledVelocity =
+        rawVelocity === 0
+          ? 0
+          : (rawVelocity > 0 && rawVelocity < 1) || allWithinUnitVel
+            ? Math.max(1, Math.min(127, Math.round(rawVelocity * 127)))
+            : Math.max(1, Math.min(127, Math.round(rawVelocity)));
+      const velocity = scaledVelocity;
       const onFrame = Math.max(0, Math.round(start * sampleRate));
       if (onFrame >= totalFrames) continue;
       const offFrame = Math.round((start + duration) * sampleRate);
@@ -881,18 +961,29 @@ export async function renderDevice(
 
   let eventCursor = 0;
   let changeCursor = 0;
+  let commandCursor = 0;
   let blocks = 0;
   let maxBlockMs = 0;
   let overBudgetBlocks = 0;
   const quantumMs = (BLOCK_FRAMES / sampleRate) * 1000;
   const dspStart = performance.now();
   for (let frame = 0; frame < totalFrames; ) {
-    // End the previous slice exactly at the control change. Keep the same running
-    // plan and let each DSP node own its smoothing. Same-frame MIDI follows.
+    // End the previous slice exactly at the control or command boundary. Keep the same
+    // running plan and let each DSP node own its smoothing. Same-frame MIDI follows.
     while (changes[changeCursor]?.frame === frame) {
       applyControl(changes[changeCursor++]);
     }
-    const boundary = changes[changeCursor]?.frame ?? totalFrames;
+    while (scheduledCommands[commandCursor]?.frame === frame) {
+      const cmd = scheduledCommands[commandCursor++];
+      if (!sendNodeCommand(engine, cmd.nodeId, cmd.opcode, cmd.args)) {
+        throw new Error(
+          `Rust engine rejected command opcode ${cmd.opcode} on node ${cmd.nodeId} at frame ${frame}`,
+        );
+      }
+    }
+    const nextChange = changes[changeCursor]?.frame ?? totalFrames;
+    const nextCommand = scheduledCommands[commandCursor]?.frame ?? totalFrames;
+    const boundary = Math.min(nextChange, nextCommand);
     const count = Math.min(BLOCK_FRAMES, totalFrames - frame, boundary - frame);
     if (inputChannels > 0) {
       for (let ch = 0; ch < inputChannels; ch++) {

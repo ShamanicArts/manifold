@@ -298,10 +298,15 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     }
                 }
                 (NodeKind::SlewAudio { up, .. } | NodeKind::SlewControl { up, .. }, 0) => {
-                    *up = value.max(1.0)
+                    *up = value.max(0.0)
                 }
                 (NodeKind::SlewAudio { down, .. } | NodeKind::SlewControl { down, .. }, 1) => {
-                    *down = value.max(1.0)
+                    *down = value.max(0.0)
+                }
+                (NodeKind::SlewAudio { .. } | NodeKind::SlewControl { .. }, 2) => {
+                    if value >= 0.5 {
+                        return 0;
+                    }
                 }
                 (NodeKind::AttenuverterBias { amount, .. }, 0) => *amount = value.clamp(-1.0, 1.0),
                 (NodeKind::AttenuverterBias { bias, .. }, 1) => *bias = value.clamp(-1.0, 1.0),
