@@ -354,6 +354,15 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
+  /** Causal neural DDSP control decoder emitting block-interpolated SignalKind::Partials (up to 32 anti-aliased harmonics) alongside synchronized 65-band overlap-add filtered noise, driven by MIDI, CV, or causal MPM audio tracking. (Pack: manifold-neural · Category: Neural Audio · Meters: 0: f0Hz, 1: loudness (0..1), 2: voicedGate (0|1)) */
+  readonly "ddsp-voice": {
+    readonly code: 199;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "pitch"; readonly signal: "control" }, { readonly name: "loudness"; readonly signal: "control" }, { readonly name: "midi"; readonly signal: "midi" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }];
+    readonly outputs: readonly [{ readonly name: "partials"; readonly signal: "partials" }, { readonly name: "noise"; readonly signal: "audio" }, { readonly name: "f0Out"; readonly signal: "control" }, { readonly name: "loudnessOut"; readonly signal: "control" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
   /** Short modulatable stereo fractional delay line for plucks, flangers, and Haas width. (Pack: core · Category: Time & space) */
   readonly "delay": {
     readonly code: 112;
@@ -1051,6 +1060,35 @@ export declare const PORT_CATALOG: {
     readonly inputs: readonly [{ readonly name: "frames"; readonly signal: "control" }, { readonly name: "tempo"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }];
     readonly outputs: readonly [{ readonly name: "frames"; readonly signal: "control" }, { readonly name: "bars"; readonly signal: "control" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  /** Zero-allocation real-time neural amp & nonlinear saturator supporting NAM v0.5-v0.7 WaveNet/LSTM, AIDA-X GRU, GuitarML Proteus, and compact MFNN binary hot-swap with automatic sample-rate adaptation and built-in MIT starter models. (Pack: manifold-neural · Category: Neural Audio · Meters: 0: outputRmsDb, 1: modelActive (0|1), 2: modelSampleRateHz, 3: latencySamples) */
+  readonly "neural-amp": {
+    readonly code: 197;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "cond1"; readonly signal: "control" }, { readonly name: "cond2"; readonly signal: "control" }, { readonly name: "cond3"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }, { readonly name: "parameter:8"; readonly signal: "control"; readonly parameter: 8 }];
+    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+    readonly capabilities: { readonly transfersLiveState: true; readonly transfersState: true };
+  };
+  /** Ultra-low-latency (<10 ms) decoupled AmpSlice onset gate + 28-feature causal DS-MicroTCN classifier emitting percussion MIDI triggers, 4-shot live cosine prototype calibration, and 1-Euro-filtered continuous MorphBank (x, y) timbre coordinates. (Pack: manifold-neural · Category: Neural Audio · Meters: 0: classId (0=None,1=Kick,2=Snare,3=ClosedHat,4=OpenHat), 1: confidence (0..1), 2: morphX (-1..+1), 3: morphY (-1..+1), 4: onsetEnvelopeDb, 5: calibratedCount) */
+  readonly "neural-classifier": {
+    readonly code: 200;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }];
+    readonly outputs: readonly [{ readonly name: "midi"; readonly signal: "midi" }, { readonly name: "morphX"; readonly signal: "control" }, { readonly name: "morphY"; readonly signal: "control" }, { readonly name: "onsetGate"; readonly signal: "control" }, { readonly name: "classId"; readonly signal: "control" }, { readonly name: "confidence"; readonly signal: "control" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  /** Zero-allocation 4x4 control regressor and audio-rate SIREN/MLP waveshaper with lock-free MFNN hot-swap and built-in starter presets. (Pack: manifold-neural · Category: Neural Audio · Meters: 0: y0, 1: y1, 2: y2, 3: y3) */
+  readonly "neural-mlp": {
+    readonly code: 198;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "x0"; readonly signal: "control" }, { readonly name: "x1"; readonly signal: "control" }, { readonly name: "x2"; readonly signal: "control" }, { readonly name: "x3"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }];
+    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }, { readonly name: "y0"; readonly signal: "control" }, { readonly name: "y1"; readonly signal: "control" }, { readonly name: "y2"; readonly signal: "control" }, { readonly name: "y3"; readonly signal: "control" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+    readonly capabilities: { readonly transfersLiveState: true; readonly transfersState: true };
   };
   /** Generates colored noise as an audio source. (Pack: core · Category: Sources & voices) */
   readonly "noise": {

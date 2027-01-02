@@ -8,7 +8,7 @@ function manifoldRuntimeAssets() {
     ['/manifold.wasm', { file: resolve(runtimeDir, 'manifold.wasm'), name: 'manifold.wasm', mime: 'application/wasm' }],
     ['/manifold-prepared.wasm', { file: resolve(runtimeDir, 'manifold-prepared.wasm'), name: 'manifold-prepared.wasm', mime: 'application/wasm' }],
     // Every modular pack built by scripts/build-wasm.sh.
-    ...['fx', 'synth', 'spatial', 'daw', 'compose', 'spectral', 'main', 'sampler', 'looper', 'tape', 'analysis'].map((pack) => [`/packs/manifold-${pack}.wasm`, {
+    ...['fx', 'synth', 'spatial', 'daw', 'compose', 'spectral', 'main', 'sampler', 'looper', 'tape', 'neural', 'analysis'].map((pack) => [`/packs/manifold-${pack}.wasm`, {
       file: resolve(runtimeDir, `packs/manifold-${pack}.wasm`),
       name: `packs/manifold-${pack}.wasm`,
       mime: 'application/wasm',

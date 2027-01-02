@@ -83,6 +83,11 @@ export const PACK_MANIFEST = Object.freeze({
     url: new URL('./runtime/packs/manifold-looper.wasm', import.meta.url),
     types: packTypes(PACK_TYPES_BY_ID['manifold-looper']),
   }),
+  'manifold-neural': Object.freeze({
+    id: 'manifold-neural',
+    url: new URL('./runtime/packs/manifold-neural.wasm', import.meta.url),
+    types: packTypes(PACK_TYPES_BY_ID['manifold-neural']),
+  }),
   // Standalone M-201 TapeDeck: `manifold/tape-deck` node over manifold-node-v1.
   // No built-in catalog type maps here; load it explicitly by URL.
   'manifold-tape': Object.freeze({

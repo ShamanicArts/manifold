@@ -125,6 +125,7 @@ const PACK_TITLES = {
   'manifold-main': 'Main Voice Pack (manifold-pack-main)',
   'manifold-sampler': 'Sampler Pack (manifold-pack-sampler)',
   'manifold-looper': 'Looper Pack (manifold-pack-looper)',
+  'manifold-neural': 'Neural Audio Pack (manifold-pack-neural)',
   'manifold-tape': 'Tape Pack (manifold-pack-tape)',
   'manifold-analysis': 'Analysis Pack (manifold-pack-analysis)',
 };

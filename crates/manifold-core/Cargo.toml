@@ -30,3 +30,4 @@ manifold-pack-spectral = { path = "../manifold-pack-spectral", default-features 
 manifold-pack-main = { path = "../manifold-pack-main", default-features = false }
 manifold-pack-sampler = { path = "../manifold-pack-sampler", default-features = false }
 manifold-pack-looper = { path = "../manifold-pack-looper", default-features = false }
+manifold-pack-neural = { path = "../manifold-pack-neural", default-features = false }

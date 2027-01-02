@@ -25,6 +25,7 @@ all-packs = [
     "sampler",
     "looper",
     "tape",
+    "neural",
 ]
 
 # Full pure-Rust stack (all 10 DSP packs + Faust adapter + native host runtime +
@@ -63,6 +64,10 @@ main = ["dep:manifold-pack-main", "manifold-clap?/pack-main", "manifold-vst3?/pa
 sampler = ["dep:manifold-pack-sampler", "manifold-clap?/pack-sampler", "manifold-vst3?/pack-sampler", "manifold-auv3?/pack-sampler"]
 looper = ["dep:manifold-pack-looper", "manifold-clap?/pack-looper", "manifold-vst3?/pack-looper", "manifold-auv3?/pack-looper"]
 tape = ["dep:manifold-pack-tape", "manifold-clap?/pack-tape", "manifold-vst3?/pack-tape", "manifold-auv3?/pack-tape"]
+neural = ["dep:manifold-pack-neural", "manifold-clap?/pack-neural", "manifold-vst3?/pack-neural", "manifold-auv3?/pack-neural"]
+neural-rt = ["dep:manifold-neural-rt"]
+neural-gen = ["dep:manifold-neural-gen"]
+drumform = ["dep:manifold-drumform"]
 
 faust = ["dep:manifold-faust"]
 ydsp = ["dep:manifold-ydsp"]
@@ -97,6 +102,10 @@ manifold-pack-main = { version = "0.2.70", path = "../manifold-pack-main", defau
 manifold-pack-sampler = { version = "0.2.70", path = "../manifold-pack-sampler", default-features = false, optional = true }
 manifold-pack-looper = { version = "0.2.70", path = "../manifold-pack-looper", default-features = false, optional = true }
 manifold-pack-tape = { version = "0.2.70", path = "../manifold-pack-tape", default-features = false, optional = true }
+manifold-pack-neural = { version = "0.2.70", path = "../manifold-pack-neural", default-features = false, optional = true }
+manifold-neural-rt = { version = "0.2.70", path = "../manifold-neural-rt", optional = true }
+manifold-neural-gen = { version = "0.2.70", path = "../manifold-neural-gen", optional = true }
+manifold-drumform = { version = "0.2.70", path = "../manifold-drumform", optional = true }
 
 manifold-faust = { version = "0.2.70", path = "../manifold-faust", optional = true }
 manifold-ydsp = { version = "0.2.70", path = "../manifold-ydsp", optional = true }

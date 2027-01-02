@@ -1,0 +1,28 @@
+[package]
+name = "manifold-pack-neural"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Real-time neural audio DSP pack for Manifold (neural-amp, neural-mlp, ddsp-voice, neural-classifier) — links statically in native or loads dynamically as manifold-neural.wasm."
+repository = "https://github.com/ShamanicArts/manifold"
+readme = "../../README.md"
+keywords = ["audio", "dsp", "neural", "nam", "wasm"]
+categories = ["multimedia::audio", "wasm"]
+
+[lib]
+name = "manifold_pack_neural"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+manifold-node = { version = "0.2.70", path = "../manifold-node" }
+manifold-neural-rt = { version = "0.2.70", path = "../manifold-neural-rt", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+manifold-neural-rt = { version = "0.2.70", path = "../manifold-neural-rt", default-features = false, features = ["json"] }
+
+[features]
+default = ["module"]
+# Export the manifold-node-v1 module ABI (manifold-neural.wasm). Crates that link
+# this pack as an rlib turn default features off so symbols never collide.
+module = []
+json = ["manifold-neural-rt/json"]

@@ -81,6 +81,8 @@ export const cvRange: AuthorPrimitive<'cv-range'>;
 export const cvSelect: AuthorPrimitive<'cv-select'>;
 /** Manifold DSP primitive `dc-blocker`. Inputs: audio(audio). Outputs: out(audio). Parameters: cutoffHz. */
 export const dcBlocker: AuthorPrimitive<'dc-blocker'>;
+/** Manifold DSP primitive `ddsp-voice`. Inputs: audio(audio), pitch(control), loudness(control), midi(midi). Outputs: partials(partials), noise(audio), f0Out(control), loudnessOut(control). Parameters: inputMode, pitchShift, harmonicGain, noiseGain, timbreBias, clarityGate, preset. */
+export const ddspVoice: AuthorPrimitive<'ddsp-voice'>;
 /** Manifold DSP primitive `delay`. Inputs: audio(audio), cv(control). Outputs: out(audio). Parameters: timeMs, feedback, mix, cvDepthMs. */
 export const delay: AuthorPrimitive<'delay'>;
 /** Manifold DSP primitive `delay-tap`. Inputs: audio(audio). Outputs: out(audio). Parameters: delayMs, mode, smoothMs, freeze, mix. */
@@ -231,6 +233,12 @@ export const multibandSplit: AuthorPrimitive<'multiband-split'>;
 export const multitapDelay: AuthorPrimitive<'multitap-delay'>;
 /** Manifold DSP primitive `musical-quantizer`. Inputs: frames(control), tempo(control). Outputs: frames(control), bars(control). Parameters: divisions, tempo. */
 export const musicalQuantizer: AuthorPrimitive<'musical-quantizer'>;
+/** Manifold DSP primitive `neural-amp`. Inputs: audio(audio), cond1(control), cond2(control), cond3(control). Outputs: out(audio). Parameters: inputDb, outputDb, mix, cond1, cond2, cond3, calibrate, dcBlock, …. */
+export const neuralAmp: AuthorPrimitive<'neural-amp'>;
+/** Manifold DSP primitive `neural-classifier`. Inputs: audio(audio). Outputs: midi(midi), morphX(control), morphY(control), onsetGate(control), classId(control), confidence(control). Parameters: onThresholdDb, offThresholdDb, noiseFloorDb, refractoryMs, minConfidence, oneEuroMinCutoff, oneEuroBeta, calibrationMode. */
+export const neuralClassifier: AuthorPrimitive<'neural-classifier'>;
+/** Manifold DSP primitive `neural-mlp`. Inputs: audio(audio), x0(control), x1(control), x2(control), x3(control). Outputs: out(audio), y0(control), y1(control), y2(control), y3(control). Parameters: mode, drive, mix, slewMs, preset. */
+export const neuralMlp: AuthorPrimitive<'neural-mlp'>;
 /** Manifold DSP primitive `noise`. Outputs: out(audio). Parameters: level, color. */
 export const noise: AuthorPrimitive<'noise'>;
 /** Manifold DSP primitive `noise-gate`. Inputs: audio(audio), sidechain(audio). Outputs: out(audio). Parameters: thresholdDb, attackMs, holdMs, releaseMs, rangeDb, mix, sidechain. */

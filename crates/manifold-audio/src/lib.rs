@@ -100,7 +100,19 @@ pub mod packs {
 
     #[cfg(feature = "tape")]
     pub use manifold_pack_tape as tape;
+
+    #[cfg(feature = "neural")]
+    pub use manifold_pack_neural as neural;
 }
+
+#[cfg(feature = "neural-rt")]
+pub use manifold_neural_rt as neural_rt;
+
+#[cfg(feature = "neural-gen")]
+pub use manifold_neural_gen as neural_gen;
+
+#[cfg(feature = "drumform")]
+pub use manifold_drumform as drumform;
 
 #[cfg(feature = "faust")]
 pub use manifold_faust as faust;
@@ -170,6 +182,8 @@ pub fn register_enabled_packs(registry: &mut NodeRegistry) -> Result<(), GraphEr
     manifold_pack_main::register_all(registry)?;
     #[cfg(feature = "tape")]
     manifold_pack_tape::register_all(registry)?;
+    #[cfg(feature = "neural")]
+    manifold_pack_neural::pack::register_all(registry)?;
     #[cfg(feature = "ydsp-jit")]
     manifold_ydsp::register_official(registry)?;
     Ok(())
