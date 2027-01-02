@@ -498,8 +498,28 @@ impl Default for MorphTelemetryMailbox {
 
 /// Off-audio compiled morph bank payload awaiting atomic audio-thread handoff.
 pub struct PendingMorphInstall {
+    /// Target morph bank slot (`0..MAX_MORPH_BANKS`), or `-1` to clear all slots.
+    pub slot: i32,
     pub bank: Option<manifold_native::MorphBank>,
     pub binding: Option<manifold_native::MorphAxisBinding>,
+    /// Pre-allocated slots filled on the audio thread with displaced/rejected banks
+    /// so every `MorphBank` drops strictly off the audio thread during `reclaim()`.
+    pub retired_banks: [Option<manifold_native::MorphBank>; manifold_core::graph::MAX_MORPH_BANKS],
+}
+
+impl PendingMorphInstall {
+    pub fn new(
+        slot: i32,
+        bank: Option<manifold_native::MorphBank>,
+        binding: Option<manifold_native::MorphAxisBinding>,
+    ) -> Self {
+        Self {
+            slot,
+            bank,
+            binding,
+            retired_banks: std::array::from_fn(|_| None),
+        }
+    }
 }
 
 /// Lock-free atomic pointer handoff + wait-free retirement ring for live `MorphBank`
@@ -553,19 +573,29 @@ impl MorphSwapSlot {
         }
         // SAFETY: `ptr` was produced by `Box::into_raw` and exclusively claimed by `swap`.
         let mut install = unsafe { Box::from_raw(ptr) };
-        if let Some(mut next_bank) = install.bank.take() {
-            processor.sync_morph_bank_prewarm(&mut next_bank);
-            if let Some(prev) = processor.morph_bank() {
-                next_bank.carry_state_from(prev);
-            }
-            let old = processor.replace_morph_bank(Some(next_bank));
-            install.bank = old;
-            if let Some(binding) = install.binding.take() {
-                processor.set_morph_binding(Some(binding));
+        if install.slot < 0 {
+            for (slot, retired) in install.retired_banks.iter_mut().enumerate() {
+                *retired = processor.replace_morph_bank_at(slot, None);
+                processor.set_morph_binding_at(slot, None);
             }
         } else {
-            install.bank = processor.replace_morph_bank(None);
-            processor.set_morph_binding(None);
+            let slot = install.slot as usize;
+            if slot < manifold_core::graph::MAX_MORPH_BANKS {
+                if let Some(mut next_bank) = install.bank.take() {
+                    processor.sync_morph_bank_prewarm(&mut next_bank);
+                    if let Some(prev) = processor.morph_bank_at(slot) {
+                        next_bank.carry_state_from(prev);
+                    }
+                    let old_or_rejected = processor.replace_morph_bank_at(slot, Some(next_bank));
+                    install.retired_banks[slot] = old_or_rejected;
+                    if let Some(binding) = install.binding.take() {
+                        processor.set_morph_binding_at(slot, Some(binding));
+                    }
+                } else {
+                    install.retired_banks[slot] = processor.replace_morph_bank_at(slot, None);
+                    processor.set_morph_binding_at(slot, None);
+                }
+            }
         }
         let retired_raw = Box::into_raw(install) as usize;
         // If the retirement ring is unexpectedly full, intentionally avoid dropping on the RT thread.
@@ -1793,8 +1823,38 @@ impl<E> GraphHost<E> {
     }
 
     /// Push one lock-free node or modulation command to be applied on the next
-    /// audio callback (zero locks/allocs on the audio thread).
+    /// audio callback (zero locks/allocs/frees on the audio thread).
+    ///
+    /// - Rejects `TRANSFER_STEREO_PCM_SLICE` (allocating PCM copy must never run on the RT thread).
+    /// - Routes `MORPH_CLEAR` through `self.morph_swap` so displaced `MorphBank`s drop off-audio.
     pub fn push_live_node_command(&self, command: LiveNodeCommand) -> bool {
+        if command.node_id == 0 {
+            if command.opcode == manifold_core::graph_cmd::TRANSFER_STEREO_PCM_SLICE {
+                return false;
+            }
+            if command.opcode == manifold_core::graph_cmd::MORPH_CLEAR {
+                let slot = if command.arg_len == 0 {
+                    0
+                } else {
+                    let raw = command.args[0];
+                    if !raw.is_finite() {
+                        return false;
+                    }
+                    if raw < 0.0 {
+                        -1
+                    } else {
+                        let idx = raw.round() as usize;
+                        if idx >= manifold_core::graph::MAX_MORPH_BANKS {
+                            return false;
+                        }
+                        idx as i32
+                    }
+                };
+                self.morph_swap
+                    .stage(PendingMorphInstall::new(slot, None, None));
+                return true;
+            }
+        }
         self.live_node_commands.push(command).is_ok()
     }
 
@@ -1807,11 +1867,11 @@ impl<E> GraphHost<E> {
             .drain_on_audio(&mut runtime.prepared.processor);
         while let Some(cmd) = self.live_node_commands.pop() {
             let len = (cmd.arg_len as usize).min(MAX_NODE_CMD_ARGS);
-            applied |=
-                runtime
-                    .prepared
-                    .processor
-                    .apply_command(cmd.node_id, cmd.opcode, &cmd.args[..len]);
+            applied |= runtime.prepared.processor.apply_command_rt(
+                cmd.node_id,
+                cmd.opcode,
+                &cmd.args[..len],
+            );
         }
         applied
     }
@@ -1849,10 +1909,8 @@ impl<E> GraphHost<E> {
         {
             publication.committed.bytes = Arc::new(updated);
         }
-        self.morph_swap.stage(PendingMorphInstall {
-            bank: Some(bank),
-            binding,
-        });
+        self.morph_swap
+            .stage(PendingMorphInstall::new(0, Some(bank), binding));
         true
     }
 
@@ -1884,10 +1942,8 @@ impl<E> GraphHost<E> {
         {
             publication.committed.bytes = Arc::new(updated);
         }
-        self.morph_swap.stage(PendingMorphInstall {
-            bank: None,
-            binding: None,
-        });
+        self.morph_swap
+            .stage(PendingMorphInstall::new(0, None, None));
         true
     }
 

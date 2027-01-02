@@ -1374,8 +1374,23 @@ export class BrowserDeviceHost {
     return preflightModRouteSlots(this.#modSlotOwners, id, count, reuseSlots, this.#maxModRoutes);
   }
 
+  #isMorphBankOwner(owner) {
+    return (
+      typeof owner === 'string' &&
+      (owner === MORPH_BANK_SLOT_OWNER || owner.startsWith(`${MORPH_BANK_SLOT_OWNER}:`))
+    );
+  }
+
+  #hasAnyMorphBankModRoutes() {
+    if (this.#morphBankSlots.size > 0) return true;
+    for (const info of this.#morphBanksBySlot.values()) {
+      if (info?.allocatedSlots?.size > 0) return true;
+    }
+    return this.#modSlotOwners.some((owner) => this.#isMorphBankOwner(owner));
+  }
+
   async #clearNonBankModRoutes() {
-    if (this.#morphBankSlots.size === 0) {
+    if (!this.#hasAnyMorphBankModRoutes()) {
       this.#modSlotOwners.fill(null);
       await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
       return;
@@ -1383,7 +1398,7 @@ export class BrowserDeviceHost {
     const toRemove = [];
     for (let s = 0; s < this.#modSlotOwners.length; s++) {
       const owner = this.#modSlotOwners[s];
-      if (owner !== null && owner !== MORPH_BANK_SLOT_OWNER) {
+      if (owner !== null && !this.#isMorphBankOwner(owner)) {
         this.#modSlotOwners[s] = null;
         toRemove.push(s);
       }
@@ -1401,7 +1416,7 @@ export class BrowserDeviceHost {
     // permanent/preset routes never collide with bank slots and overflow rejects atomically.
     const staged = [];
     const shadowOwners = this.#modSlotOwners.map((owner) =>
-      owner === MORPH_BANK_SLOT_OWNER ? MORPH_BANK_SLOT_OWNER : null,
+      this.#isMorphBankOwner(owner) ? owner : null,
     );
     for (let i = 0; i < rawRoutes.length; i++) {
       const r = rawRoutes[i];
@@ -2757,17 +2772,21 @@ export class BrowserDeviceHost {
           this.loadPreset(target).catch(() => {});
         }
       } else if (msg.kind === 'morph-move-site' && this.ready) {
-        this.moveMorphSite(msg.idOrIndex, msg.x, msg.y).catch(() => {});
+        this.moveMorphSite(msg.idOrIndex, msg.x, msg.y, msg.slot ?? 0).catch(() => {});
       } else if (msg.kind === 'morph-locks' && this.ready) {
-        this.setMorphLocks(msg.options ?? {}).catch(() => {});
+        const lockOpts =
+          msg.slot !== undefined ? { ...(msg.options ?? {}), slot: msg.slot } : (msg.options ?? {});
+        this.setMorphLocks(lockOpts).catch(() => {});
       } else if (msg.kind === 'morph-quality-tier' && this.ready) {
-        this.setMorphQualityTier(msg.tier).catch(() => {});
+        this.setMorphQualityTier(msg.tier, msg.slot ?? 0).catch(() => {});
       } else if (msg.kind === 'morph-smoothing' && this.ready) {
-        this.setMorphSmoothing(msg.ms, msg.prewarm).catch(() => {});
+        this.setMorphSmoothing(msg.ms, msg.prewarm, msg.slot ?? 0).catch(() => {});
       } else if (msg.kind === 'morph-clear' && this.ready) {
-        this.clearMorphBank().catch(() => {});
+        this.clearMorphBank(msg.slot ?? 0).catch(() => {});
       } else if (msg.kind === 'morph-bank-install' && msg.spec && this.ready) {
-        this.setMorphBank(msg.spec).catch(() => {});
+        this.setMorphBank(msg.spec, msg.slot !== undefined ? { slot: msg.slot } : {}).catch(
+          () => {},
+        );
       } else if (msg.kind === 'mod-route-set' && msg.route && this.ready) {
         this.#enqueueMod(() =>
           this.#applyModRoute(msg.route, { commit: true, suppressNetwork: true }),
@@ -2779,7 +2798,7 @@ export class BrowserDeviceHost {
             : Number.isInteger(msg.slot) &&
                 msg.slot >= 0 &&
                 msg.slot < this.#modSlotOwners.length &&
-                this.#modSlotOwners[msg.slot] !== MORPH_BANK_SLOT_OWNER
+                !this.#isMorphBankOwner(this.#modSlotOwners[msg.slot])
               ? this.#modSlotOwners[msg.slot]
               : null;
         if (routeId) {

@@ -2337,8 +2337,23 @@ impl ExecutionPlan {
         }
     }
 
+    /// Apply a strictly real-time-safe command on the audio thread (zero heap
+    /// allocations and zero heap deallocations).
+    ///
+    /// Rejects allocating/freeing control-plane graph commands (`TRANSFER_STEREO_PCM_SLICE`
+    /// and `MORPH_CLEAR`), which must run off-audio or through an off-thread retirement slot.
+    pub fn apply_node_command_rt(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
+        if node == 0
+            && (opcode == manifold_node::graph_cmd::TRANSFER_STEREO_PCM_SLICE
+                || opcode == manifold_node::graph_cmd::MORPH_CLEAR)
+        {
+            return false;
+        }
+        self.apply_node_command(node, opcode, args)
+    }
+
     /// Apply a node-defined command to a custom/pack node (or graph-level command
-    /// when `node == 0`) between process calls.
+    /// when `node == 0`) between process calls (offline / control-plane boundary).
     pub fn apply_node_command(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
         if node == 0 {
             if opcode == manifold_node::graph_cmd::TRANSFER_STEREO_PCM_SLICE {

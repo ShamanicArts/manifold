@@ -2281,6 +2281,11 @@ impl ExecutionPlan {
     }
 
     /// Install or replace the active RT [`crate::morph::MorphBank`] at `slot` (`0..MAX_MORPH_BANKS`).
+    ///
+    /// Validates `slot` bounds and cross-slot `(NodeId, ParamId)` / modulation-route
+    /// ownership at this common boundary. If `slot` is out of range or `bank` overlaps
+    /// another active slot's targets, returns `bank` untouched so the caller can retire
+    /// it off the audio thread without dropping on the RT callback.
     #[inline]
     pub fn replace_morph_bank_at(
         &mut self,
@@ -2288,7 +2293,12 @@ impl ExecutionPlan {
         bank: Option<crate::morph::MorphBank>,
     ) -> Option<crate::morph::MorphBank> {
         if slot >= MAX_MORPH_BANKS {
-            return None;
+            return bank;
+        }
+        if let Some(ref next_bank) = bank
+            && self.morph_target_overlap(slot, next_bank).is_some()
+        {
+            return bank;
         }
         let prev = std::mem::replace(&mut self.morph_banks[slot].bank, bank);
         if let Some(old_bank) = &prev {

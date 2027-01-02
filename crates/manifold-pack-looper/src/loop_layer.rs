@@ -635,17 +635,22 @@ impl Playhead {
             self.position = (self.position + signed_inc as f64).rem_euclid(length as f64);
             return out;
         }
-        self.read(buffer)
+        self.read_with_increment(buffer, signed_inc)
     }
 
-    /// Read one stereo frame from `buffer` at the playhead and advance.
+    /// Read one stereo frame from `buffer` at the playhead and advance using `self.increment()`.
     pub fn read(&mut self, buffer: &LoopBuffer) -> [f32; 2] {
+        let inc = self.increment();
+        self.read_with_increment(buffer, inc)
+    }
+
+    /// Read one stereo frame from `buffer` and advance both playback and seek cursors by `increment`.
+    pub fn read_with_increment(&mut self, buffer: &LoopBuffer, increment: f32) -> [f32; 2] {
         let length = buffer.length();
         if length == 0 {
             return [0.0; 2];
         }
         let index = self.position.floor() as usize;
-        let increment = self.increment();
         let mut out = [0.0; 2];
         for (channel, slot) in out.iter_mut().enumerate() {
             let mut sample = buffer.sample(index, channel);
@@ -962,6 +967,7 @@ pub struct LoopLayerNode {
     seek: f32,
     pending_action: PendingLoopAction,
     pending_target_ppq: f64,
+    pending_beats_remaining: f64,
     transport_span: manifold_node::TransportSpan,
     transport_playing: bool,
     commit: Edge,
@@ -1010,6 +1016,7 @@ impl LoopLayerNode {
             seek: 0.0,
             pending_action: PendingLoopAction::Idle,
             pending_target_ppq: 0.0,
+            pending_beats_remaining: 0.0,
             transport_span: manifold_node::TransportSpan::inactive(),
             transport_playing: false,
             commit: Edge::default(),
@@ -1173,6 +1180,7 @@ impl LoopLayerNode {
         let next_grid = ((current_ppq / q).floor() + 1.0) * q;
         self.pending_action = action;
         self.pending_target_ppq = next_grid;
+        self.pending_beats_remaining = (next_grid - current_ppq).max(1e-9);
     }
     pub fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
         if opcode == CMD_LOOP_UNDO {
@@ -1207,6 +1215,7 @@ impl LoopLayerNode {
     pub fn reset_processing(&mut self) {
         self.layer.playhead.reset();
         self.pending_action = PendingLoopAction::Idle;
+        self.pending_beats_remaining = 0.0;
         self.commit = Edge::default();
         self.play = Edge::default();
         self.stop = Edge::default();
@@ -1343,21 +1352,62 @@ impl LoopLayerNode {
         stop: f32,
         clear: f32,
     ) -> [f32; 2] {
-        let current_ppq = if self.transport_span.valid && block_frames > 0 {
-            let frac = frame as f64 / block_frames as f64;
-            self.transport_span.start_ppq
-                + (self.transport_span.end_ppq - self.transport_span.start_ppq) * frac
+        let (current_ppq, step_beats, wrapped_boundary) = if self.transport_span.valid
+            && block_frames > 0
+        {
+            let wrap = self.transport_span.loop_wrap_sample;
+            if wrap >= 0 && (wrap as usize) < block_frames {
+                let wrap_u = wrap as usize;
+                let pre_span =
+                    (self.transport_span.loop_end_ppq - self.transport_span.start_ppq).max(0.0);
+                let post_span =
+                    (self.transport_span.end_ppq - self.transport_span.loop_start_ppq).max(0.0);
+                if frame < wrap_u {
+                    let step = pre_span / wrap_u.max(1) as f64;
+                    (
+                        self.transport_span.start_ppq + step * frame as f64,
+                        step,
+                        false,
+                    )
+                } else {
+                    let post_frames = (block_frames - wrap_u).max(1);
+                    let step = post_span / post_frames as f64;
+                    let post_idx = frame - wrap_u;
+                    (
+                        self.transport_span.loop_start_ppq + step * post_idx as f64,
+                        step,
+                        frame == wrap_u,
+                    )
+                }
+            } else {
+                let delta = (self.transport_span.end_ppq - self.transport_span.start_ppq).max(0.0);
+                let step = delta / block_frames as f64;
+                (
+                    self.transport_span.start_ppq + step * frame as f64,
+                    step,
+                    false,
+                )
+            }
         } else {
-            0.0
+            (0.0, 0.0, false)
         };
+
         if self.pending_action != PendingLoopAction::Idle
             && self.transport_span.valid
             && self.transport_playing
-            && current_ppq + 1e-9 >= self.pending_target_ppq
         {
-            let action = self.pending_action;
-            self.pending_action = PendingLoopAction::Idle;
-            self.execute_action(action);
+            let wrap_crossed = wrapped_boundary
+                && self.pending_target_ppq <= self.transport_span.loop_end_ppq + 1e-9;
+            let non_wrap_crossed = self.transport_span.loop_wrap_sample < 0
+                && current_ppq + 1e-9 >= self.pending_target_ppq;
+            if wrap_crossed || non_wrap_crossed || self.pending_beats_remaining <= 1e-9 {
+                let action = self.pending_action;
+                self.pending_action = PendingLoopAction::Idle;
+                self.pending_beats_remaining = 0.0;
+                self.execute_action(action);
+            } else {
+                self.pending_beats_remaining = (self.pending_beats_remaining - step_beats).max(0.0);
+            }
         }
         if self.commit.rose(commit > 0.0) {
             self.commit_bars(commit);
