@@ -157,8 +157,8 @@ export interface NamedParameters {
   'limiter': 'thresholdDb' | 'releaseMs' | 'makeupDb' | 'softClip' | 'mix';
   /** leftTimeMs [1..5000, def 250], rightTimeMs [1..5000, def 375], feedback [0..1.2, def 0.3], crossfeed [0..1, def 0], lowpassEnabled [int 0..1, def 0], cutoffHz [20..20000, def 4000], mix [0..1, def 0.5], pingPong [int 0..1, def 0], width [0..1, def 1], freeze [int 0..1, def 0], ducking [0..1, def 0], tempoSync [int 0..1, def 0], leftDivision [int 0..10, def 3], rightDivision [int 0..10, def 6], tempoBpm [20..300, def 120] */
   'stereo-delay': 'leftTimeMs' | 'rightTimeMs' | 'feedback' | 'crossfeed' | 'lowpassEnabled' | 'cutoffHz' | 'mix' | 'pingPong' | 'width' | 'freeze' | 'ducking' | 'tempoSync' | 'leftDivision' | 'rightDivision' | 'tempoBpm';
-  /** rateHz [0.1..10, def 0.4], depth [0..1, def 0.7], stages [int 6..12, def 6], feedback [-0.95..0.95, def 0.2], spreadDegrees [0..180, def 90], tempoSync [int 0..1, def 0], division [int 0..8, def 4] */
-  'phaser': 'rateHz' | 'depth' | 'stages' | 'feedback' | 'spreadDegrees' | 'tempoSync' | 'division';
+  /** rateHz [0.1..10, def 0.4], depth [0..1, def 0.7], stages [int 6..12, def 6], feedback [-0.95..0.95, def 0.2], spreadDegrees [0..180, def 90], tempoSync [int 0..1, def 0], division [int 0..8, def 4], tempoBpm [20..300, def 120] */
+  'phaser': 'rateHz' | 'depth' | 'stages' | 'feedback' | 'spreadDegrees' | 'tempoSync' | 'division' | 'tempoBpm';
   /** rateHz [0.05..10, def 0.6], depth [0..1, def 0.45], voices [int 1..4, def 3], spread [0..1, def 0.7], feedback [0..0.95, def 0.1], waveform [int 0..1, def 0], mix [0..1, def 0.5], tempoSync [int 0..1, def 0], division [int 0..8, def 4] */
   'chorus': 'rateHz' | 'depth' | 'voices' | 'spread' | 'feedback' | 'waveform' | 'mix' | 'tempoSync' | 'division';
   /** roomSize [0..1, def 0.5], damping [0..1, def 0.5], wet [0..1, def 0.33], dry [0..1, def 0.4], width [0..1, def 1], freeze [int 0..1, def 0] */
@@ -175,8 +175,8 @@ export interface NamedParameters {
   'formant-filter': 'vowel' | 'shiftSemitones' | 'resonance' | 'drive' | 'mix' | 'subBypassHz';
   /** gain [0..4, def 1], frequencyHz [20..20000, def 1000], q [0.01..500, def 10] */
   'resonator': 'gain' | 'frequencyHz' | 'q';
-  /** timeMs [50..2000, def 420], windowMs [20..400, def 120], feedback [0..0.95, def 0.35], mix [0..1, def 0.5], tempoSync [int 0..1, def 0], division [int 0..10, def 3], tempoBpm [20..300, def 120] */
-  'reverse-delay': 'timeMs' | 'windowMs' | 'feedback' | 'mix' | 'tempoSync' | 'division' | 'tempoBpm';
+  /** timeMs [50..2000, def 420], windowMs [20..400, def 120], feedback [0..0.95, def 0.35], mix [0..1, def 0.5], tempoSync [int 0..1, def 0], division [int 0..10, def 3], tempoBpm [20..300, def 120], stereoSpread [0..1, def 0] */
+  'reverse-delay': 'timeMs' | 'windowMs' | 'feedback' | 'mix' | 'tempoSync' | 'division' | 'tempoBpm' | 'stereoSpread';
   /** lengthBeats [0.015625..8, def 0.5], gate [0..1, def 0.8], filterDecay [0..1, def 0.3], pitchDecay [0..1, def 0.2], probability [0..1, def 0.5], pattern [int 0..255, def 255], tempoBpm [20..300, def 120], mix [0..1, def 1], tempoSync [int 0..1, def 0], triggerMode [int 0..2, def 0], holdMode [int 0..1, def 0], pitchRampSemitones [-24..24, def 0], filterMode [int 0..2, def 0], stereoSpread [0..1, def 0], rateRamp [0..1, def 0] */
   'stutter': 'lengthBeats' | 'gate' | 'filterDecay' | 'pitchDecay' | 'probability' | 'pattern' | 'tempoBpm' | 'mix' | 'tempoSync' | 'triggerMode' | 'holdMode' | 'pitchRampSemitones' | 'filterMode' | 'stereoSpread' | 'rateRamp';
   /** pitchSemitones [-24..24, def 0], windowMs [20..200, def 80], feedback [0..0.95, def 0], mix [0..1, def 1] */

@@ -259,7 +259,7 @@ export const partialSet: AuthorPrimitive<'partial-set'>;
 export const partialShape: AuthorPrimitive<'partial-shape'>;
 /** Manifold DSP primitive `phase-vocoder`. Inputs: audio(audio). Outputs: out(audio). Parameters: mode, pitchSemitones, timeStretch, wetMix, fftOrder, formantPreserve. */
 export const phaseVocoder: AuthorPrimitive<'phase-vocoder'>;
-/** Manifold DSP primitive `phaser`. Inputs: audio(audio), modCv(control). Outputs: out(audio). Parameters: rateHz, depth, stages, feedback, spreadDegrees, tempoSync, division. */
+/** Manifold DSP primitive `phaser`. Inputs: audio(audio), modCv(control). Outputs: out(audio). Parameters: rateHz, depth, stages, feedback, spreadDegrees, tempoSync, division, tempoBpm. */
 export const phaser: AuthorPrimitive<'phaser'>;
 /** Manifold DSP primitive `phrase-gain`. Inputs: audio(audio), cv(control). Outputs: out(audio). Parameters: amount, reference. */
 export const phraseGain: AuthorPrimitive<'phrase-gain'>;
@@ -293,7 +293,7 @@ export const resonator: AuthorPrimitive<'resonator'>;
 export const retrospectiveCapture: AuthorPrimitive<'retrospective-capture'>;
 /** Manifold DSP primitive `reverb`. Inputs: audio(audio). Outputs: out(audio). Parameters: roomSize, damping, wet, dry, width, freeze. */
 export const reverb: AuthorPrimitive<'reverb'>;
-/** Manifold DSP primitive `reverse-delay`. Inputs: audio(audio). Outputs: out(audio). Parameters: timeMs, windowMs, feedback, mix, tempoSync, division, tempoBpm. */
+/** Manifold DSP primitive `reverse-delay`. Inputs: audio(audio). Outputs: out(audio). Parameters: timeMs, windowMs, feedback, mix, tempoSync, division, tempoBpm, stereoSpread. */
 export const reverseDelay: AuthorPrimitive<'reverse-delay'>;
 /** Manifold DSP primitive `ring-modulator`. Inputs: carrier(audio), modulator(audio). Outputs: out(audio). Parameters: carrierHz, depth, wetMix, spread, enabled. */
 export const ringModulator: AuthorPrimitive<'ring-modulator'>;

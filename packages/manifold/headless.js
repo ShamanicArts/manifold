@@ -519,6 +519,8 @@ export async function renderDevice(
     notes = automation === undefined && commands === undefined ? null : [],
     velocityMode = 'auto',
     compensateLatency = false,
+    tempoBpm,
+    transport,
     wasmUrl = DEFAULT_WASM_URL,
     modules = [],
   } = {},
@@ -1011,6 +1013,32 @@ export async function renderDevice(
   const trimLatency = compensateLatency ? latencySamples : 0;
   const renderFrames = totalFrames + trimLatency;
 
+  const transportEnabled =
+    (transport != null && typeof transport === 'object') ||
+    (tempoBpm !== undefined && tempoBpm !== null);
+  const transportCfg = transportEnabled
+    ? {
+        playing: transport?.playing ?? true,
+        tempoBpm:
+          Number.isFinite(transport?.tempoBpm) && transport.tempoBpm > 0
+            ? Number(transport.tempoBpm)
+            : Number.isFinite(tempoBpm) && tempoBpm > 0
+              ? Number(tempoBpm)
+              : 120,
+        ppqStart: Number.isFinite(transport?.ppqStart) ? Number(transport.ppqStart) : 0,
+        timeSigNum:
+          Number.isInteger(transport?.timeSigNum) && transport.timeSigNum > 0
+            ? transport.timeSigNum
+            : 4,
+        timeSigDen:
+          Number.isInteger(transport?.timeSigDen) && transport.timeSigDen > 0
+            ? transport.timeSigDen
+            : 4,
+        valid: transport?.valid ?? true,
+      }
+    : null;
+  const beatsPerBar = transportCfg ? transportCfg.timeSigNum * (4 / transportCfg.timeSigDen) : 4;
+
   let eventCursor = 0;
   let changeCursor = 0;
   let commandCursor = 0;
@@ -1037,6 +1065,22 @@ export async function renderDevice(
     const nextCommand = scheduledCommands[commandCursor]?.frame ?? renderFrames;
     const boundary = Math.min(nextChange, nextCommand);
     const count = Math.min(BLOCK_FRAMES, renderFrames - frame, boundary - frame);
+    if (transportCfg && typeof engine.manifold_set_transport === 'function') {
+      const elapsedSec = frame / sampleRate;
+      const ppq = transportCfg.playing
+        ? transportCfg.ppqStart + elapsedSec * (transportCfg.tempoBpm / 60)
+        : transportCfg.ppqStart;
+      const barStartPpq = Math.floor(ppq / beatsPerBar) * beatsPerBar;
+      engine.manifold_set_transport(
+        transportCfg.playing ? 1 : 0,
+        transportCfg.tempoBpm,
+        ppq,
+        barStartPpq,
+        transportCfg.timeSigNum,
+        transportCfg.timeSigDen,
+        transportCfg.valid ? 1 : 0,
+      );
+    }
     if (inputChannels > 0) {
       for (let ch = 0; ch < inputChannels; ch++) {
         const src = sourceChannels[ch] ?? sourceChannels[ch % Math.max(1, sourceChannels.length)];

@@ -53,6 +53,8 @@ pub struct ReverseDelay {
     tempo_sync: bool,
     division: u8,
     tempo_bpm: f32,
+    stereo_spread: f32,
+    max_read_delay: usize,
     flusher: TailFlusher,
 }
 
@@ -67,7 +69,7 @@ impl ReverseDelay {
         for (id, value) in params.into_iter().enumerate() {
             set_value(&mut target, id as u32, value);
         }
-        let longest = (rate * 0.001 * (LIMITS[0].1 + LIMITS[1].1)) as usize + 2;
+        let longest = (rate * 0.001 * (LIMITS[0].1 + 1.5 * LIMITS[1].1)) as usize + 4;
         Self {
             sample_rate: rate,
             target,
@@ -82,6 +84,8 @@ impl ReverseDelay {
             tempo_sync: false,
             division: 3,
             tempo_bpm: 120.0,
+            stereo_spread: 0.0,
+            max_read_delay: longest.saturating_sub(2),
             flusher: TailFlusher::new(),
         }
     }
@@ -132,6 +136,7 @@ impl ReverseDelay {
             4 => Some(f32::from(self.tempo_sync)),
             5 => Some(f32::from(self.division)),
             6 => Some(self.tempo_bpm),
+            7 => Some(self.stereo_spread),
             _ => self.target.get(id as usize).copied(),
         }
     }
@@ -151,6 +156,10 @@ impl ReverseDelay {
             }
             6 => {
                 self.tempo_bpm = value.clamp(20.0, 300.0);
+                true
+            }
+            7 => {
+                self.stereo_spread = value.clamp(0.0, 1.0);
                 true
             }
             _ => set_value(&mut self.target, id, value),
@@ -233,9 +242,14 @@ impl ReverseDelay {
                     continue;
                 }
                 let window = fast_sin_unit(0.5 * grain.age as f32 / grain.length as f32);
-                for (sum, line) in wet.iter_mut().zip(&self.lines) {
-                    *sum += window * line.read_int(self.clock, grain.delay);
-                }
+                wet[0] += window * self.lines[0].read_int(self.clock, grain.delay);
+                let r_delay = if self.stereo_spread <= 1e-6 {
+                    grain.delay
+                } else {
+                    let shift = (self.stereo_spread * 0.45 * grain.length as f32) as usize;
+                    (grain.delay + shift).min(self.max_read_delay)
+                };
+                wet[1] += window * self.lines[1].read_int(self.clock, r_delay);
                 grain.delay += 2;
                 grain.age += 1;
             }
@@ -402,6 +416,37 @@ mod tests {
         assert!(
             after_peak < 1e-6,
             "CMD_CLEAR_TAIL must flush reverse delay tail within 4 ms, got {after_peak}"
+        );
+    }
+
+    #[test]
+    fn stereo_spread_widens_mono_input_while_zero_stays_dual_mono() {
+        let sr = 48_000.0_f32;
+        let n = 32_000;
+        let mut mono_in = vec![0.0_f32; n];
+        for (i, s) in mono_in.iter_mut().take(12_000).enumerate() {
+            let env = (i as f32 / 12_000.0).min(1.0);
+            *s = env * 0.7 * (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin();
+        }
+
+        let mut dual_mono = ReverseDelay::new(sr, [200.0, 120.0, 0.3, 1.0]);
+        assert_eq!(dual_mono.target_parameter(7), Some(0.0));
+        let (mut dl, mut dr) = (vec![0.0_f32; n], vec![0.0_f32; n]);
+        dual_mono.process_planar([&mono_in, &mono_in], [&mut dl, &mut dr]);
+        assert_eq!(dl, dr, "stereoSpread=0 must stay bit-exact dual-mono");
+
+        let mut wide = ReverseDelay::new(sr, [200.0, 120.0, 0.3, 1.0]);
+        assert!(wide.set_parameter(7, 0.8));
+        let (mut wl, mut wr) = (vec![0.0_f32; n], vec![0.0_f32; n]);
+        wide.process_planar([&mono_in, &mono_in], [&mut wl, &mut wr]);
+        let max_side = wl
+            .iter()
+            .zip(wr.iter())
+            .map(|(l, r)| (l - r).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_side > 0.05,
+            "stereoSpread=0.8 must produce wide stereo output on mono input, got {max_side}"
         );
     }
 }

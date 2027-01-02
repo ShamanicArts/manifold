@@ -100,6 +100,7 @@ export const ADDITIONAL_NODES = {
         choices: ['4/1', '2/1', '1/1', '1/2', '1/4', '1/8', '1/8d', '1/16', '1/16t'],
         discrete: true,
       },
+      { id: 7, label: 'Tempo · BPM' },
     ],
   },
   chorus: {
@@ -253,6 +254,11 @@ export const ADDITIONAL_NODES = {
         discrete: true,
       },
       { id: 6, label: 'Tempo · BPM' },
+      {
+        id: 7,
+        label: 'Stereo spread',
+        description: '0.0 = legacy dual-mono, >0 = staggered stereo reverse grains.',
+      },
     ],
   },
   stutter: {

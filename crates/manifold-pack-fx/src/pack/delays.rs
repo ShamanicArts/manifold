@@ -171,6 +171,7 @@ pub fn reverse_delay_factory() -> ReverseDelayFactory {
             param(4, "tempoSync", 0.0_f32, 1.0_f32, 0.0_f32, true),
             param(5, "division", 0.0_f32, 10.0_f32, 3.0_f32, true),
             param(6, "tempoBpm", 20.0_f32, 300.0_f32, 120.0_f32, false),
+            param(7, "stereoSpread", 0.0_f32, 1.0_f32, 0.0_f32, false),
         ],
     })
 }

@@ -273,12 +273,12 @@ export function validateTopology(signal) {
         !(node.type === 'cv-quantizer' && parameter.id >= 3 && parameter.id <= 4) &&
         !(node.type === 'granulator' && parameter.id === 11) &&
         !(node.type === 'stutter' && parameter.id >= 8 && parameter.id <= 14) &&
-        !(node.type === 'reverse-delay' && parameter.id >= 4 && parameter.id <= 6) &&
+        !(node.type === 'reverse-delay' && parameter.id >= 4 && parameter.id <= 7) &&
         !(node.type === 'reverb' && parameter.id === 5) &&
         !(node.type === 'shimmer' && parameter.id === 6) &&
         !(node.type === 'formant-filter' && parameter.id === 5) &&
         !(node.type === 'chorus' && parameter.id >= 7 && parameter.id <= 8) &&
-        !(node.type === 'phaser' && parameter.id >= 5 && parameter.id <= 6) &&
+        !(node.type === 'phaser' && parameter.id >= 5 && parameter.id <= 7) &&
         !(node.type === 'harmonic-fm-shifter' && parameter.id === 4) &&
         !(node.type === 'phase-vocoder' && parameter.id === 5) &&
         !(node.type === 'sample-instrument' && parameter.id === 14) &&
