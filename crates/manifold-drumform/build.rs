@@ -85,6 +85,8 @@ fn main() {
         .arg("-DDRUMFORM_BUILD_TOOLS=OFF")
         .arg("-DGGML_BACKEND_DL=OFF")
         .arg("-DGGML_NATIVE=OFF")
+        .arg("-DGGML_OPENMP=OFF")
+        .arg("-DCMAKE_POSITION_INDEPENDENT_CODE=ON")
         .arg("-DCMAKE_CXX_VISIBILITY_PRESET=hidden")
         .arg("-DCMAKE_C_VISIBILITY_PRESET=hidden")
         .arg("-DBUILD_SHARED_LIBS=OFF")
