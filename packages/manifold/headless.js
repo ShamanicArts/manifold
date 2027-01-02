@@ -782,6 +782,7 @@ export async function renderDevice(
       }
       return { frame: Math.round(time * sampleRate), ...resolveControl(control, value) };
     })
+    .filter((event) => event.frame < totalFrames)
     .sort((a, b) => a.frame - b.frame);
 
   if (commands !== undefined && !Array.isArray(commands)) {
@@ -848,6 +849,7 @@ export async function renderDevice(
         order: i,
       };
     })
+    .filter((event) => event.frame < totalFrames)
     .sort((a, b) => a.frame - b.frame || a.order - b.order);
   const inputChannels = io ? io.inputs.reduce((sum, b) => sum + b.channels, 0) : 4;
   const outputChannels = io
@@ -885,7 +887,13 @@ export async function renderDevice(
       if (!Number.isInteger(note) || note < 0 || note > 127) {
         throw new RangeError(`notes[${i}].note must be an integer in [0, 127], got ${note}`);
       }
-      if (!Number.isFinite(velocity) || !(velocity >= 0 && velocity <= maxVelocity)) {
+      if (velocityMode === 'midi') {
+        if (!Number.isInteger(velocity) || velocity < 0 || velocity > 127) {
+          throw new RangeError(
+            `notes[${i}].velocity must be an integer in [0, 127] under velocityMode 'midi', got ${velocity}`,
+          );
+        }
+      } else if (!Number.isFinite(velocity) || !(velocity >= 0 && velocity <= maxVelocity)) {
         throw new RangeError(
           `notes[${i}].velocity must be a finite number in [0, ${maxVelocity}], got ${velocity}`,
         );
@@ -909,10 +917,26 @@ export async function renderDevice(
     validateSchedule(notes);
   }
   if (midiNode) {
+    const defaultDemoScale = velocityMode === 'normalized' ? 1 / 127 : 1;
     const schedule = notes ?? [
-      { note: 60, velocity: 100, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
-      { note: 63, velocity: 92, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
-      { note: 67, velocity: 96, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
+      {
+        note: 60,
+        velocity: 100 * defaultDemoScale,
+        start: 0.02,
+        duration: Math.min(0.6, seconds * 0.45),
+      },
+      {
+        note: 63,
+        velocity: 92 * defaultDemoScale,
+        start: 0.02,
+        duration: Math.min(0.6, seconds * 0.45),
+      },
+      {
+        note: 67,
+        velocity: 96 * defaultDemoScale,
+        start: 0.02,
+        duration: Math.min(0.6, seconds * 0.45),
+      },
     ];
     for (const item of schedule) {
       const start = item.start ?? 0;
@@ -943,14 +967,16 @@ export async function renderDevice(
         note: item.note,
         velocity,
       });
-      events.push({
-        frame: offFrame,
-        nodeId: midiNode.id,
-        kind: 1,
-        channel,
-        note: item.note,
-        velocity: 0,
-      });
+      if (offFrame < totalFrames) {
+        events.push({
+          frame: offFrame,
+          nodeId: midiNode.id,
+          kind: 1,
+          channel,
+          note: item.note,
+          velocity: 0,
+        });
+      }
     }
     events.sort((a, b) => a.frame - b.frame);
   }
@@ -1006,7 +1032,9 @@ export async function renderDevice(
         const src = sourceChannels[ch] ?? sourceChannels[ch % Math.max(1, sourceChannels.length)];
         const base = ch * CAPACITY;
         for (let i = 0; i < count; i++) {
-          inputView[base + i] = src && frame + i < src.length ? src[frame + i] : 0;
+          const absFrame = frame + i;
+          inputView[base + i] =
+            src && absFrame < totalFrames && absFrame < src.length ? src[absFrame] : 0;
         }
       }
     }
