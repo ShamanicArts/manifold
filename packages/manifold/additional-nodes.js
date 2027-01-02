@@ -1159,6 +1159,7 @@ export const ADDITIONAL_NODES = {
       { id: 8, label: 'Level' },
       { id: 9, label: 'Trigger', discrete: true },
       { id: 10, label: 'Pitch track', choices: ['Off', 'On'] },
+      { id: 11, label: 'Stereo spread' },
     ],
   },
   'chaos-osc': {

@@ -20,6 +20,7 @@ pub const PARAM_SNARE_BUZZ: u32 = 7; // 0..1 snare wire rattle
 pub const PARAM_LEVEL: u32 = 8;
 pub const PARAM_TRIGGER: u32 = 9;
 pub const PARAM_PITCH_TRACK: u32 = 10; // 0=Off (preserve pitchHz), 1=On (track MIDI note)
+pub const PARAM_STEREO_SPREAD: u32 = 11; // 0=true mono .. 1=full alternating overtone pan (default 0.24 = legacy 0.62/0.38)
 
 const NUM_MODES: usize = 12;
 const REFERENCE_RATE: f32 = 48_000.0;
@@ -52,6 +53,7 @@ pub struct MembraneDrum {
     level: f32,
     last_trig: f32,
     pitch_track: bool,
+    stereo_spread: f32,
 
     modes: [ModeRes; NUM_MODES],
     exciter_env: f32,
@@ -100,6 +102,7 @@ impl MembraneDrum {
             level: 0.7,
             last_trig: 0.0,
             pitch_track: true,
+            stereo_spread: 0.24,
             modes: [ModeRes::default(); NUM_MODES],
             exciter_env: 0.0,
             pitch_env: 0.0,
@@ -145,6 +148,7 @@ impl MembraneDrum {
                 self.last_trig = value;
             }
             PARAM_PITCH_TRACK => self.pitch_track = value >= 0.5,
+            PARAM_STEREO_SPREAD => self.stereo_spread = value.clamp(0.0, 1.0),
             _ => return false,
         }
         true
@@ -169,6 +173,7 @@ impl MembraneDrum {
                     0.0
                 }
             }
+            PARAM_STEREO_SPREAD => self.stereo_spread,
             _ => return None,
         })
     }
@@ -395,6 +400,7 @@ impl MembraneDrum {
 
             let mut sum_l = 0.0f64;
             let mut sum_r = 0.0f64;
+            let spread_half = 0.5 * f64::from(self.stereo_spread);
             for k in 0..NUM_MODES {
                 let a1 = if pitch_moving {
                     let fk = (f0 * mode_ratio[k]).min(max_fk);
@@ -410,12 +416,13 @@ impl MembraneDrum {
                 m.y2 = m.y1;
                 m.y1 = y;
                 // Alternating stereo spatial spread on higher overtones
+                // (default 0.24 => legacy 0.62 / 0.38; 0.0 => exact mono)
                 let pan = if k == 0 {
                     0.5
                 } else if k % 2 == 0 {
-                    0.62
+                    0.5 + spread_half
                 } else {
-                    0.38
+                    0.5 - spread_half
                 };
                 sum_l += y * pan;
                 sum_r += y * (1.0 - pan);
@@ -650,5 +657,32 @@ mod tests {
             velocity: 100,
         });
         assert!((d.target_parameter(PARAM_PITCH_HZ).unwrap() - 440.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn stereo_spread_zero_produces_bit_exact_mono_and_default_keeps_stereo_spread() {
+        let mut mono = MembraneDrum::new(48_000.0);
+        assert!(mono.set_parameter(PARAM_STEREO_SPREAD, 0.0));
+        assert_eq!(mono.target_parameter(PARAM_STEREO_SPREAD), Some(0.0));
+        mono.strike(1.0);
+        let (mut ml, mut mr) = (vec![0.0_f32; 4096], vec![0.0_f32; 4096]);
+        mono.process_planar([&mut ml, &mut mr]);
+        assert!(ml.iter().any(|v| v.abs() > 0.1));
+        assert_eq!(ml, mr, "stereoSpread=0.0 must yield bit-exact mono L==R");
+
+        let mut wide = MembraneDrum::new(48_000.0);
+        assert!((wide.target_parameter(PARAM_STEREO_SPREAD).unwrap() - 0.24).abs() < 1e-6);
+        wide.strike(1.0);
+        let (mut wl, mut wr) = (vec![0.0_f32; 4096], vec![0.0_f32; 4096]);
+        wide.process_planar([&mut wl, &mut wr]);
+        let max_side = wl
+            .iter()
+            .zip(wr.iter())
+            .map(|(l, r)| (l - r).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_side > 1e-3,
+            "default stereoSpread=0.24 must retain stereo overtone spread, got {max_side}"
+        );
     }
 }

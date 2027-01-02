@@ -25,7 +25,7 @@ const fn p(id: u32, min: f64, max: f64, default: f64, discrete: bool) -> Paramet
 // supports this range without changing its smoothing or callback allocation.
 const GAIN: [ParameterSpec; 1] = [p(0, 0.0, 8.0, 0.7, false)];
 const ADSR: [ParameterSpec; 6] = [
-    p(0, 0.001, 5.0, 0.05, false),
+    p(0, 0.0001, 5.0, 0.05, false),
     p(1, 0.001, 5.0, 0.2, false),
     p(2, 0.0, 1.0, 0.7, false),
     p(3, 0.001, 10.0, 0.4, false),
@@ -346,7 +346,7 @@ const DELAY: [ParameterSpec; 4] = [
     p(3, 0.0, 50.0, 0.0, false),
 ];
 const AD_ENVELOPE: [ParameterSpec; 4] = [
-    p(0, 0.001, 5.0, 0.005, false),
+    p(0, 0.0001, 5.0, 0.005, false),
     p(1, 0.001, 10.0, 0.25, false),
     p(2, 0.25, 4.0, 2.0, false),
     p(3, 0.0, 1.0, 0.0, true),

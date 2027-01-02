@@ -101,7 +101,7 @@ function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
       '@shamanicarts/manifold': '/__manifold/index.js',
       '@shamanicarts/manifold/browser': '/__manifold/browser.js',
       '@shamanicarts/manifold/graph': '/__manifold/graph.js',
-      '@shamanicarts/manifold/catalog': '/__manifold/catalog.generated.js',
+      '@shamanicarts/manifold/catalog': '/__manifold/catalog.js',
       ...(hasUiWeb
         ? {
             '@shamanicarts/manifold/ui': '/__manifold/ui/index.js',
