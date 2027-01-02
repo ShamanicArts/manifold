@@ -5570,3 +5570,164 @@ fn custom_node_input_port_demanded_sleeps_and_wakes_fm_source() {
         "FM modulator must go back to sleep once pmIndex returns to 0"
     );
 }
+
+#[test]
+fn rivet_41_post_vca_tail_propagates_to_downstream_nodes_while_pre_vca_svf_still_sleeps() {
+    // 1-voice poly chain:
+    //   osc (10) -> pre_svf (11) -> vca (12, gated by env 13) -> post_svf (14) -> dc (15) -> trim (16) -> out (99)
+    // Pre-VCA `pre_svf` (11) and `vca` (12) may sleep post-release, while post-VCA
+    // `post_svf` (14), `dc` (15), and downstream `trim` (16) MUST NOT sleep post-release.
+    let osc_kind = NodeKind::Oscillator {
+        waveform: 1,
+        frequency: 220.0,
+        amplitude: 0.5,
+    };
+    let osc_freq_port = osc_kind.signal_input_count();
+    let adsr_gate_port = NodeKind::AdsrEnvelope.signal_input_count()
+        + NodeKind::AdsrEnvelope
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 4)
+            .unwrap();
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::MidiInput),
+            node(2, NodeKind::VoiceAllocator { voices: 1 }),
+            node(10, osc_kind),
+            node(11, NodeKind::Svf),
+            node(
+                12,
+                NodeKind::ModulatedGain {
+                    base: 0.0,
+                    depth: 1.0,
+                },
+            ),
+            node(13, NodeKind::AdsrEnvelope),
+            node(14, NodeKind::Svf),
+            node(15, NodeKind::DcBlocker { cutoff_hz: 15.0 }),
+            node(16, NodeKind::Gain { gain: 0.9 }),
+            node(17, NodeKind::CvFeedback),
+            node(99, NodeKind::Output),
+        ],
+        connections: vec![
+            Connection {
+                from: 1,
+                output_port: 0,
+                to: 2,
+                input_port: 0,
+            },
+            // Voice 0 pitch -> osc, gate -> env
+            Connection {
+                from: 2,
+                output_port: 0,
+                to: 10,
+                input_port: osc_freq_port,
+            },
+            Connection {
+                from: 2,
+                output_port: 1,
+                to: 13,
+                input_port: adsr_gate_port,
+            },
+            // env.level -> CvFeedback -> VoiceAllocator level-1 (port 1) & env.level -> vca.cv (port 1)
+            Connection {
+                from: 13,
+                output_port: 1,
+                to: 17,
+                input_port: 0,
+            },
+            Connection {
+                from: 17,
+                output_port: 0,
+                to: 2,
+                input_port: 1,
+            },
+            Connection {
+                from: 13,
+                output_port: 1,
+                to: 12,
+                input_port: 1,
+            },
+            // Audio chain
+            Connection {
+                from: 10,
+                output_port: 0,
+                to: 11,
+                input_port: 0,
+            },
+            Connection {
+                from: 11,
+                output_port: 0,
+                to: 12,
+                input_port: 0,
+            },
+            Connection {
+                from: 12,
+                output_port: 0,
+                to: 14,
+                input_port: 0,
+            },
+            Connection {
+                from: 14,
+                output_port: 0,
+                to: 15,
+                input_port: 0,
+            },
+            Connection {
+                from: 15,
+                output_port: 0,
+                to: 16,
+                input_port: 0,
+            },
+            Connection {
+                from: 16,
+                output_port: 0,
+                to: 99,
+                input_port: 0,
+            },
+        ],
+    };
+    let plan = graph.compile(48_000.0, 128).unwrap();
+    let sleep_flag = |id: u64| {
+        let idx = plan.nodes.iter().position(|n| n.id == id).unwrap();
+        (
+            plan.nodes[idx].voice_owner.is_some(),
+            plan.nodes[idx].voice_sleep_post_release,
+        )
+    };
+    assert_eq!(
+        sleep_flag(10),
+        (true, true),
+        "pre-VCA osc sleeps post-release"
+    );
+    assert_eq!(
+        sleep_flag(11),
+        (true, true),
+        "pre-VCA svf sleeps post-release"
+    );
+    assert_eq!(
+        sleep_flag(12),
+        (true, true),
+        "zero-gated VCA sleeps post-release"
+    );
+    assert_eq!(
+        sleep_flag(13),
+        (true, true),
+        "voice ADSR sleeps post-release"
+    );
+    assert_eq!(
+        sleep_flag(14),
+        (true, false),
+        "post-VCA svf must stay awake for tail"
+    );
+    assert_eq!(
+        sleep_flag(15),
+        (true, false),
+        "post-VCA dcBlocker must stay awake for tail"
+    );
+    assert_eq!(
+        sleep_flag(16),
+        (true, false),
+        "downstream gain must stay awake so it never hard-chops upstream tails"
+    );
+}

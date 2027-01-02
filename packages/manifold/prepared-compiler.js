@@ -171,6 +171,16 @@ const extImports = {
       ? entry.mod.manifold_node_latency(entry.local) >>> 0
       : 0;
   },
+  ext_tail(handle) {
+    const entry = extRecords.get(handle);
+    if (!entry) return 0;
+    if (typeof entry.mod.manifold_node_tail === 'function') {
+      return entry.mod.manifold_node_tail(entry.local) >>> 0;
+    }
+    return typeof entry.mod.manifold_node_latency === 'function'
+      ? entry.mod.manifold_node_latency(entry.local) >>> 0
+      : 0;
+  },
   ext_set_quality_tier(handle, tier) {
     const entry = extRecords.get(handle);
     if (entry && typeof entry.mod.manifold_node_set_quality_tier === 'function') {

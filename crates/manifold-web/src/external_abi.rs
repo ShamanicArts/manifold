@@ -87,6 +87,7 @@ unsafe extern "C" {
     fn ext_reset(handle: u32);
     fn ext_meter(handle: u32, band: u32) -> f32;
     fn ext_latency(handle: u32) -> u32;
+    fn ext_tail(handle: u32) -> u32;
     fn ext_set_quality_tier(handle: u32, tier: u32);
     fn ext_set_transport(
         handle: u32,
@@ -404,6 +405,10 @@ mod native_bridge {
         NATIVE_HOST.with_borrow(|h| h.latency(handle))
     }
 
+    pub(super) unsafe fn ext_tail(handle: u32) -> u32 {
+        NATIVE_HOST.with_borrow(|h| h.tail(handle))
+    }
+
     pub(super) unsafe fn ext_set_quality_tier(_handle: u32, tier: u32) {
         #[cfg(test)]
         QUALITY_TIER_CALLS.set(QUALITY_TIER_CALLS.get() + 1);
@@ -534,7 +539,7 @@ use native_bridge::{
     ext_apply_command, ext_create, ext_destroy, ext_drain_midi, ext_export_resource, ext_latency,
     ext_meter, ext_parameter_target, ext_process, ext_process_with_params, ext_receive_resource,
     ext_reset, ext_send_event, ext_set_parameter, ext_set_parameter_stereo, ext_set_quality_tier,
-    ext_set_transport, ext_transfer_state,
+    ext_set_transport, ext_tail, ext_transfer_state,
 };
 
 struct DynamicWasmNode {
@@ -854,6 +859,12 @@ impl CustomNode for DynamicWasmNode {
     fn latency_samples(&self) -> usize {
         self.flush_pending();
         unsafe { ext_latency(self.handle) as usize }
+    }
+
+    fn tail_samples(&self) -> Option<u32> {
+        self.flush_pending();
+        let raw = unsafe { ext_tail(self.handle) };
+        (raw != u32::MAX).then_some(raw)
     }
 
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {

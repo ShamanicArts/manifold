@@ -540,6 +540,7 @@ class PreparedNodeModules {
       fnReset: mod.manifold_node_reset,
       fnMeter: mod.manifold_node_meter,
       fnLatency: typeof mod.manifold_node_latency === 'function' ? mod.manifold_node_latency : null,
+      fnTail: typeof mod.manifold_node_tail === 'function' ? mod.manifold_node_tail : null,
       fnSetQualityTier:
         typeof mod.manifold_node_set_quality_tier === 'function'
           ? mod.manifold_node_set_quality_tier
@@ -755,6 +756,12 @@ class PreparedNodeModules {
       ext_latency: (handle) => {
         const slot = this.slotArray[handle];
         return slot && slot.fnLatency ? slot.fnLatency(slot.local) >>> 0 : 0;
+      },
+      ext_tail: (handle) => {
+        const slot = this.slotArray[handle];
+        if (!slot) return 0;
+        if (slot.fnTail) return slot.fnTail(slot.local) >>> 0;
+        return slot.fnLatency ? slot.fnLatency(slot.local) >>> 0 : 0;
       },
       ext_set_quality_tier: (handle, tier) => {
         const slot = this.slotArray[handle];

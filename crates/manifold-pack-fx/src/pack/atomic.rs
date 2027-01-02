@@ -8,7 +8,7 @@ use manifold_node::{
 
 use super::{
     LIVE_STATE_STEREO_CAPABILITIES, STEREO_RECONVERGE_SAMPLES, blend_stereo_reconverge, param,
-    sibling,
+    sibling, tail_for_seconds,
 };
 
 // ============================================================================
@@ -20,6 +20,7 @@ struct BiquadNode {
     inner_r: crate::biquad::BiquadFilter,
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
+    tail: u32,
     stereo_mask: u32,
     stereo_split_active: bool,
     reconverge_rem: usize,
@@ -163,6 +164,10 @@ impl CustomNode for BiquadNode {
         true
     }
 
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.tail)
+    }
+
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
     }
@@ -191,6 +196,7 @@ impl CustomNodeFactory for BiquadFactory {
             inner_r: crate::biquad::BiquadFilter::new(sr),
             scratch_l: vec![0.0; cap],
             scratch_r: vec![0.0; cap],
+            tail: tail_for_seconds(sr, 0.5),
             stereo_mask: 0,
             stereo_split_active: false,
             reconverge_rem: 0,

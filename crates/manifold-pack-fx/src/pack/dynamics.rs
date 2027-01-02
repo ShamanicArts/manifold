@@ -3,9 +3,9 @@ use manifold_node::{
     CustomProcessCtx, GraphError, NodeCapabilities,
 };
 
-use super::{LIVE_STATE_CAPABILITIES, param, sibling};
+use super::{LIVE_STATE_CAPABILITIES, param, sibling, tail_for_seconds};
 
-struct CompressorNode(crate::compressor::Compressor);
+struct CompressorNode(crate::compressor::Compressor, u32);
 impl CustomNode for CompressorNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -28,6 +28,9 @@ impl CustomNode for CompressorNode {
     }
     fn latency_samples(&self) -> usize {
         self.0.latency_samples()
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some((self.0.latency_samples() as u32).saturating_add(self.1))
     }
     fn reset(&mut self) {
         self.0.reset();
@@ -56,6 +59,7 @@ impl CustomNodeFactory for CompressorFactory {
                 crate::compressor::defaults(),
                 lookahead_ms,
             ),
+            tail_for_seconds(sr, 0.15),
         )))
     }
 }
@@ -92,7 +96,7 @@ pub fn compressor_factory() -> CompressorFactory {
     })
 }
 
-struct LimiterNode(crate::limiter::Limiter);
+struct LimiterNode(crate::limiter::Limiter, u32);
 impl CustomNode for LimiterNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -113,6 +117,9 @@ impl CustomNode for LimiterNode {
     }
     fn latency_samples(&self) -> usize {
         self.0.latency_samples()
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some((self.0.latency_samples() as u32).saturating_add(self.1))
     }
     fn reset(&mut self) {
         self.0.reset();
@@ -146,6 +153,7 @@ impl CustomNodeFactory for LimiterFactory {
                 lookahead_ms,
                 true_peak,
             ),
+            tail_for_seconds(sr, 0.15),
         )))
     }
 }
@@ -230,7 +238,7 @@ pub fn mid_side_factory() -> MidSideFactory {
     })
 }
 
-struct StereoWidenerNode(crate::stereo_widener::StereoWidener);
+struct StereoWidenerNode(crate::stereo_widener::StereoWidener, u32);
 impl CustomNode for StereoWidenerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -251,6 +259,9 @@ impl CustomNode for StereoWidenerNode {
     }
     fn reset(&mut self) {
         self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
     }
     fn meter(&self, band: usize) -> Option<f32> {
         (band == 0).then(|| self.0.correlation())
@@ -283,6 +294,7 @@ impl CustomNodeFactory for StereoWidenerFactory {
         let _ = (config, max_frames);
         Ok(Box::new(StereoWidenerNode(
             crate::stereo_widener::StereoWidener::new(sr, crate::stereo_widener::DEFAULTS),
+            tail_for_seconds(sr, 0.1),
         )))
     }
 }
@@ -429,7 +441,7 @@ pub fn noise_gate_factory() -> NoiseGateFactory {
     })
 }
 
-struct MultibandDynamicsNode(crate::multiband_dynamics::MultibandDynamics);
+struct MultibandDynamicsNode(crate::multiband_dynamics::MultibandDynamics, u32);
 impl CustomNode for MultibandDynamicsNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let tier = ctx.quality_tier();
@@ -447,6 +459,9 @@ impl CustomNode for MultibandDynamicsNode {
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
         self.0.target_parameter(id)
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
     }
     fn meter(&self, band: usize) -> Option<f32> {
         self.0.meter(band)
@@ -479,6 +494,7 @@ impl CustomNodeFactory for MultibandDynamicsFactory {
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         Ok(Box::new(MultibandDynamicsNode(
             crate::multiband_dynamics::MultibandDynamics::new(sr),
+            tail_for_seconds(sr, 0.15),
         )))
     }
 }

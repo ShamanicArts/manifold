@@ -539,6 +539,7 @@ impl GraphDescription {
                 voice_owner: None,
                 voice_alloc_slot: u16::MAX,
                 voice_sleep_post_release: false,
+                voice_sleep_scratch: 0,
                 is_audio_fx,
                 idle_tail_samples,
                 feeds_idle_tail_fx: false,
@@ -1055,9 +1056,14 @@ pub(super) fn refresh_voice_owners_and_sub_block(
     nodes: &mut [CompiledNode],
     has_feedback_buses: bool,
 ) -> bool {
+    const VCA_GATE_BIT: u8 = 1 << 0;
+    const HAS_AUDIO_CONSUMER_BIT: u8 = 1 << 1;
+    const CONSUMER_UNBLOCKED_BIT: u8 = 1 << 2;
+
     for idx in 0..nodes.len() {
         nodes[idx].voice_owner = None;
         nodes[idx].voice_sleep_post_release = false;
+        nodes[idx].voice_sleep_scratch = 0;
         if !nodes[idx].active || nodes[idx].always_active || nodes[idx].processing_root {
             continue;
         }
@@ -1111,6 +1117,7 @@ pub(super) fn refresh_voice_owners_and_sub_block(
 
         let mut owner: Option<(usize, usize)> = None;
         let mut conflict = false;
+        let mut upstream_keeps_awake = false;
         for (port, source) in nodes[idx].sources.iter().enumerate() {
             let Some((src, out_port)) = *source else {
                 continue;
@@ -1125,6 +1132,10 @@ pub(super) fn refresh_voice_owners_and_sub_block(
                 }
                 _ => nodes[src].voice_owner,
             };
+            let is_audio_in = matches!(
+                nodes[idx].input_signals.get(port),
+                Some(SignalKind::Audio | SignalKind::Ambisonics)
+            );
             if let Some(c) = candidate {
                 match owner {
                     None => owner = Some(c),
@@ -1134,10 +1145,13 @@ pub(super) fn refresh_voice_owners_and_sub_block(
                         break;
                     }
                 }
-            } else if matches!(
-                nodes[idx].input_signals.get(port),
-                Some(SignalKind::Audio | SignalKind::Ambisonics)
-            ) {
+                if is_audio_in
+                    && nodes[src].voice_owner == Some(c)
+                    && !nodes[src].voice_sleep_post_release
+                {
+                    upstream_keeps_awake = true;
+                }
+            } else if is_audio_in {
                 // Mixing an unowned audio stream (e.g. drums/sampler/live input)
                 // with a single-voice synth must never put the shared bus to sleep.
                 conflict = true;
@@ -1145,12 +1159,74 @@ pub(super) fn refresh_voice_owners_and_sub_block(
             }
         }
         if !conflict && let Some(o) = owner {
-            nodes[idx].voice_owner = Some(o);
-            nodes[idx].voice_sleep_post_release = match &nodes[idx].kernel {
-                Kernel::Delay(_) => false,
-                Kernel::Custom { .. } => nodes[idx].kernel.custom_tail_samples() == Some(0),
-                _ => true,
+            let own_tail = match &nodes[idx].kernel {
+                Kernel::Delay(_)
+                | Kernel::DcBlocker(_)
+                | Kernel::Svf(_)
+                | Kernel::ModulatedSvf { .. } => true,
+                Kernel::Custom { .. } => nodes[idx].kernel.custom_tail_samples() != Some(0),
+                _ => false,
             };
+            let zero_gated_vca =
+                match &nodes[idx].kernel {
+                    Kernel::AdsrEnvelope(_) => true,
+                    Kernel::ModulatedGain { target, .. } => {
+                        target[0].abs() <= 1e-6
+                            && nodes[idx].sources.get(1).and_then(|s| *s).is_some_and(
+                                |(cv_src, _)| {
+                                    nodes[cv_src].voice_owner == Some(o)
+                                        && nodes[cv_src].voice_sleep_post_release
+                                },
+                            )
+                    }
+                    _ => false,
+                };
+            if zero_gated_vca {
+                nodes[idx].voice_sleep_scratch |= VCA_GATE_BIT;
+            }
+            nodes[idx].voice_owner = Some(o);
+            nodes[idx].voice_sleep_post_release = if zero_gated_vca {
+                true
+            } else {
+                !own_tail && !upstream_keeps_awake
+            };
+        }
+    }
+
+    // Zero-allocation reverse topological pass: allow pre-VCA resonant `Svf`/`ModulatedSvf`
+    // inside a poly voice (strictly upstream of a voice-owned zero-gated VCA) to keep
+    // sleeping post-release, while post-VCA filters and all downstream FX chains stay
+    // awake so live IIR/reverb/delay tails never hard-chop on release.
+    for idx in (0..nodes.len()).rev() {
+        let flags = nodes[idx].voice_sleep_scratch;
+        let gated = (flags & VCA_GATE_BIT) != 0
+            || (nodes[idx].voice_owner.is_some()
+                && !nodes[idx].processing_root
+                && (flags & HAS_AUDIO_CONSUMER_BIT) != 0
+                && (flags & CONSUMER_UNBLOCKED_BIT) == 0);
+        if gated
+            && matches!(
+                nodes[idx].kernel,
+                Kernel::Svf(_) | Kernel::ModulatedSvf { .. }
+            )
+        {
+            nodes[idx].voice_sleep_post_release = true;
+        }
+        let dst_owner = nodes[idx].voice_owner;
+        let source_count = nodes[idx].sources.len();
+        for port in 0..source_count {
+            let Some((src, _)) = nodes[idx].sources[port] else {
+                continue;
+            };
+            if matches!(
+                nodes[idx].input_signals.get(port),
+                Some(SignalKind::Audio | SignalKind::Ambisonics)
+            ) {
+                nodes[src].voice_sleep_scratch |= HAS_AUDIO_CONSUMER_BIT;
+                if !gated || dst_owner != nodes[src].voice_owner {
+                    nodes[src].voice_sleep_scratch |= CONSUMER_UNBLOCKED_BIT;
+                }
+            }
         }
     }
 
