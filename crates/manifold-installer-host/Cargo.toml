@@ -15,8 +15,8 @@ default = []
 webview-ui = ["dep:wry", "dep:raw-window-handle", "dep:tiny_http", "dep:gtk"]
 
 [dependencies]
-manifold-installer-core = { version = "0.2.69", path = "../manifold-installer-core" }
-manifold-native-gui = { version = "0.2.69", path = "../manifold-native-gui" }
+manifold-installer-core = { version = "0.2.70", path = "../manifold-installer-core" }
+manifold-native-gui = { version = "0.2.70", path = "../manifold-native-gui" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 raw-window-handle = { version = "0.6", optional = true }

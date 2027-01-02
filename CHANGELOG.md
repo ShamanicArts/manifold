@@ -3,6 +3,59 @@
 All notable changes to **Manifold** (`@shamanicarts/manifold` and the Rust workspace crates) are documented in this file.
 Release notes are generated automatically on every `vX.Y.Z` release via `scripts/generate-changelog.mjs`.
 
+## [v0.2.70] - 2027-01-02
+
+> JS/JSR: `0.2.70` · Rust crates: `0.2.70` (lockstep Rust crates + JSR)
+
+### Added
+
+- **daw, fx, web:** Wave 3 live-performance primitives (MidiClip 2..16 quantized bank, Compressor soft-knee & sidechain HPF/LPF) (#149) ([`0461351b`](https://github.com/ShamanicArts/manifold/commit/0461351b28b731188fec6e82ce4acc79c8493a72))
+- **fx, spectral:** Wave 2 live-performance primitives (Stutter SubdivideLatched, MicroLooper tempoSync/4s, PitchSyncMangler retuneMs/confidenceCv) (#148) ([`4c42ec67`](https://github.com/ShamanicArts/manifold/commit/4c42ec67fcca89a1c237313c6893c3aadc5a0e1d))
+- **core, looper, web:** Wave 1 live-performance primitives (multi-slot MorphBank, PCM slice transfer, LoopLayer) (#146) ([`77ea3f74`](https://github.com/ShamanicArts/manifold/commit/77ea3f7402b48a35e622e5c8fc9081fdb67a237c))
+- **installer:** generic MIT packaging factory & reusable installer host adapters (#151) ([`944c4149`](https://github.com/ShamanicArts/manifold/commit/944c4149ed38c5e920fb33f447f4945d02ab7803))
+- **plugin-host, native-gui:** add opt-in host diagnostics reporter, WebView fallback banner, and ubuntu-24.04 shell floor (#145) ([`2bc9d4e2`](https://github.com/ShamanicArts/manifold/commit/2bc9d4e29e3c37ec6034c42063fbefb85b75b7ef))
+- **pattern, morph:** add @shamanicarts/manifold/pattern DSL and JS+Rust headless MorphPhysics (#143) ([`aa72cf36`](https://github.com/ShamanicArts/manifold/commit/aa72cf36498d4f6501e4ebfee46311a347c77928))
+- **daw, looper, sampler:** add AutomationLane A/B bar-deadline arrival, looper undo/crossfade/octave/origin, and sampler live receipt (#140) ([`204ea537`](https://github.com/ShamanicArts/manifold/commit/204ea537404a63150c5bb8a08d341f6c60f894c9))
+- **ydsp:** wire manifold/ydsp pack across native 3-OS shells, call_indirect Wasm, and JS/TS (#139) ([`10e2f79b`](https://github.com/ShamanicArts/manifold/commit/10e2f79b13d6d33504a75b9f42c7d5072d2027df))
+- **ydsp:** add opt-in manifold-ydsp live-JIT adapter crate for YUP yup_dsp_jit ([`2571ae42`](https://github.com/ShamanicArts/manifold/commit/2571ae421c6c0d74fc57f261e3663cc558140993))
+- **cli, test-host, preview:** add manifold lint, createMockPluginHost, and resilient preview hot-reload (#125) ([`6cfd8e5b`](https://github.com/ShamanicArts/manifold/commit/6cfd8e5b89702e9dcf802d42abf21e8008540d7a))
+- **cli:** add manifold verify single-command verification and seeded fuzz gate (#128) ([`6148d177`](https://github.com/ShamanicArts/manifold/commit/6148d177b88e14861303fa66b649728c3dd9926f))
+- **ui:** add plugin-wide GPU toggle and mountShaderSurface primitive (#123) ([`fb8ed631`](https://github.com/ShamanicArts/manifold/commit/fb8ed631032a88911c826e3c6008182562300a92))
+- **clap, vst3, host:** enable CLAP WebView resize/get_resize_hints and VST3 fixed-aspect side-grip checkSizeConstraint (#126) ([`e231cbdd`](https://github.com/ShamanicArts/manifold/commit/e231cbdd6c51299c290780d7e460beb944e3c310))
+- **vst3, clap, ui:** wire native DAW parameter context menus (IComponentHandler3 + CLAP_EXT_CONTEXT_MENU) (#124) ([`abed524c`](https://github.com/ShamanicArts/manifold/commit/abed524c8eaae77470f571a496d7e24c5e9ce115))
+- **host, ui:** persist bounded non-audio editorState across DAW window close/reopen ([`565afc2a`](https://github.com/ShamanicArts/manifold/commit/565afc2aae9c885e7c2c781fd787e5361afdbac9))
+- **host, native-gui:** automatically downgrade parameter-only editor refreshes to parameters-delta frames ([`c43ffe04`](https://github.com/ShamanicArts/manifold/commit/c43ffe04d3290f09deea8f79af7608ebde54238f))
+- **ui, host:** add shared Ctrl+wheel fine control, closed-dropdown wheel, smart unit parsing, native egui wheel, and event-driven parameters-delta push ([`7b236046`](https://github.com/ShamanicArts/manifold/commit/7b236046ad55b22c18930fb6a9448c1b6a9b0f45))
+- **hub, remote:** serve /__manifold/* from manifold hub and honor __MANIFOLD_SESSION_HUB__.wsPath in Rust and JS WS connectors ([`43c6583c`](https://github.com/ShamanicArts/manifold/commit/43c6583c107a4f5c5cc4db09ec5be0959c06e06f))
+- **services, host, cli:** add Stage 1 session registry, single-port manifold hub multiplexer, aggregated OSCQuery, and pure-MIT mDNS ([`65cb8620`](https://github.com/ShamanicArts/manifold/commit/65cb862088bd7f32aaa91d721a95ad55184295b2))
+- **pkg, cli:** export @shamanicarts/manifold/remote-utils subpath and support bundle unwrapping + repeatable --define in manifold bundle-ui ([`21551ed0`](https://github.com/ShamanicArts/manifold/commit/21551ed09b0280c2a9d55de70af2839f7099fbf1))
+- **browser, cli:** add headless createDualHostPlayer, createRemoteViewportFit, encodeQrMatrix, and manifold bundle-ui ([`d2ef59b9`](https://github.com/ShamanicArts/manifold/commit/d2ef59b99b2664b557a625787fdd6ce28a6fff05))
+- **catalog, export:** unify self-documenting primitive metadata and portable 3-OS prebuilt bundle assembler ([`c99af28f`](https://github.com/ShamanicArts/manifold/commit/c99af28fd27f75afbc199838c9bf9af4d86b4b2e))
+
+### Performance
+
+- **ci:** keep all CI jobs under 5 minutes (strip debuginfo, nextest, fix slow test loops) (#144) ([`689e5d64`](https://github.com/ShamanicArts/manifold/commit/689e5d64e08f0603167188c27a17543f960d37e7))
+
+### Fixed
+
+- **plugin-host:** default WEBKIT_DISABLE_DMABUF_RENDERER=1 for Linux manifold-editor on XWayland (#147) ([`9c318ec3`](https://github.com/ShamanicArts/manifold/commit/9c318ec3684851d36cb7b2c14317c12761bcb9d8))
+- **editor, sampler:** bound-queue WebView2 resource uploads, init OLE for Windows drops, and hide startup flash ([`fd7cb8bc`](https://github.com/ShamanicArts/manifold/commit/fd7cb8bc9d468cbee0a7c069ad00d4c40b788df2))
+- **ydsp:** Windows MSVC CMake path handling and YUP/AsmJit/SLEEF/xsimd/zlib third-party notices (#142) ([`9fbc01b2`](https://github.com/ShamanicArts/manifold/commit/9fbc01b2df16a5307ec5382f13a9289135332b17))
+- **cli, lint:** handle MIDI-enabled effects, slow-bloom reverb tail extension, poly node budgets, custom webViews, choiceValues, and --help exit codes ([`001c82af`](https://github.com/ShamanicArts/manifold/commit/001c82af8f42c6318b72c2cd48bc04d17c64163e))
+- **ui, cli:** follow global gpu mode for gpu:'auto', parse unitless [0..1] percentages, and detect zero-input generators in verify ([`8f7d972b`](https://github.com/ShamanicArts/manifold/commit/8f7d972b0d47cd991ce2707c571c443331bc8dd6))
+- **ui, editor:** expose isGestureActive, guard toggle/button right-click, forward WebView errors, and set dark WebView background ([`20a59823`](https://github.com/ShamanicArts/manifold/commit/20a59823eee1e6e4d630c0ad9a19d7b29ca28c0f))
+- **ui, native-ui:** read raw egui MouseWheel for Ctrl+wheel/detents and pass real bounds to percentage parser ([`3ffcce20`](https://github.com/ShamanicArts/manifold/commit/3ffcce20b559c6b60cd0959cc6e611304ca1724c))
+- **mdns, tests:** replace local machine hostname with studio-host in doc comment and mDNS test ([`1e2bfd1f`](https://github.com/ShamanicArts/manifold/commit/1e2bfd1fb386eb23769d8f657b645e0fa3f63de0))
+- **hub:** inject __MANIFOLD_SESSION_HUB__ right after <head> so early boot scripts see wsPath ([`19755995`](https://github.com/ShamanicArts/manifold/commit/19755995fa57a5a6faa1e6d97c6543230375ea67))
+
+### Changed
+
+- optimize release & CI happy path (drop opt-in YDSP CMake/WASM from default shells, parallelize release & verify) ([`6ab172d9`](https://github.com/ShamanicArts/manifold/commit/6ab172d972d0a42ecc6a85aa2a51c4b25c669f3b))
+- **hub:** assert __MANIFOLD_SESSION_HUB__ injects before early <head> scripts ([`d933c326`](https://github.com/ShamanicArts/manifold/commit/d933c32659653703ba2b514be9da52a7251cd22c))
+- **dsp, browser, docs:** fix f32 ULP smoothers, split bridge/host monoliths, lazy-load acorn in package.js, warn on 256-slot mod budget, and add minimal examples ([`d5102779`](https://github.com/ShamanicArts/manifold/commit/d5102779e7631e796b3714ddd06da28bcdcb7da5))
+
+**Full Changelog:** [`v0.2.69...v0.2.70`](https://github.com/ShamanicArts/manifold/compare/v0.2.69...v0.2.70)
+
 ## [v0.2.69] - 2026-12-30
 
 > JS/JSR: `0.2.69` · Rust crates: `0.2.69` (lockstep Rust crates + JSR)
