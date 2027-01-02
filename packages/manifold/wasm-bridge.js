@@ -769,6 +769,13 @@ export const GRAPH_CMD = Object.freeze({
   TRANSFER_STEREO_PCM_SLICE: 20,
 });
 
+/** Canonical `manifold-pack-fx` node command opcodes (`crates/manifold-pack-fx/src/tail.rs`). */
+export const CMD_CLEAR_TAIL = 1;
+export const FX_CMD = Object.freeze({
+  /** Click-free ~3 ms raised-cosine wet fade-out followed by O(1) `clear_history()`. */
+  CLEAR_TAIL: CMD_CLEAR_TAIL,
+});
+
 export const MORPH_MODE = Object.freeze({
   '1d': 0,
   oned: 0,

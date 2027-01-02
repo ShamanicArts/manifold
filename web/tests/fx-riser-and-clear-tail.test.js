@@ -10,10 +10,13 @@ import {
   reverseDelay,
   stereoDelay,
   controlValue,
+  FX_CMD,
+  CMD_CLEAR_TAIL,
 } from '../../packages/manifold/index.js';
 import { renderDevice } from '../../packages/manifold/headless.js';
 
-const CMD_CLEAR_TAIL = 1;
+assert.equal(FX_CMD.CLEAR_TAIL, 1);
+assert.equal(CMD_CLEAR_TAIL, 1);
 
 function makeToneBurst(sampleRate, totalSeconds, burstSeconds, freqHz = 330, amp = 0.6) {
   const total = Math.round(sampleRate * totalSeconds);
@@ -235,4 +238,66 @@ test('stutter supports 1/256 audio-rate floor + cumulative upward pitchRampSemit
   const rAfter = windowPeak(rRes, 0.46, 0.78, sampleRate);
   assert.ok(rBefore > 0.05, `tempo-synced reverseDelay should sound around 200 ms, got ${rBefore}`);
   assert.ok(rAfter < 1e-5, `CMD_CLEAR_TAIL must flush reverseDelay, got ${rAfter}`);
+});
+
+test('RIVET-22: stutter SubdivideLatched expands from 1/32 to 1/8 without stale bleed in Wasm', async () => {
+  const sampleRate = 48_000; // 120 BPM => 1 beat = 24,000 samples (0.5 s)
+  const totalSec = 1.2;
+  const total = Math.round(sampleRate * totalSec);
+  const left = new Float32Array(total);
+  const right = new Float32Array(total);
+  // 0.0..0.4s: negative -0.8 stale history; 0.4..0.5s: +0.6 latched slice; 0.5..1.2s: -0.5 live input.
+  for (let i = 0; i < total; i += 1) {
+    const t = i / sampleRate;
+    const s = t < 0.4 ? -0.8 : t < 0.5 ? 0.6 : -0.5;
+    left[i] = s;
+    right[i] = s;
+  }
+
+  const fx = createEffect({ id: 'stutter-expand', name: 'StutterExpand' });
+  const gateCv = fx.add('gateCv', controlValue, { value: 0 });
+  const st = fx.add('st', stutter, {
+    lengthBeats: 0.125, // 1/32 beat = 62.5 ms (3,000 samples)
+    gate: 1.0,
+    filterDecay: 0.0,
+    pitchDecay: 0.0,
+    probability: 1.0,
+    pattern: 255,
+    tempoBpm: 120,
+    mix: 1.0,
+    triggerMode: 2,
+    holdMode: 1,
+  });
+  fx.connect(fx.inputs.audio, st.inputs.audio);
+  fx.connect(gateCv.outputs.out, st.inputs.gate);
+  fx.connect(st.outputs.out, fx.outputs.audio);
+  fx.control('hold', gateCv.parameters.value, { default: 0, min: 0, max: 1 });
+  fx.control('len', st.parameters.lengthBeats, { default: 0.125, min: 0.015625, max: 8.0 });
+
+  const res = await renderDevice(fx, {
+    sampleRate,
+    seconds: totalSec,
+    input: [left, right],
+    automation: [
+      { time: 0.5, control: 'hold', value: 1 },
+      { time: 0.57, control: 'len', value: 0.5 }, // expand 1/32 -> 1/8 beat (250 ms)
+    ],
+  });
+
+  // After expansion at 0.57s, must never bleed negative stale/live audio, and must repeat +0.6 cleanly.
+  let minAfter = Infinity;
+  let maxAfter = -Infinity;
+  for (let i = Math.round(0.6 * sampleRate); i < total; i += 1) {
+    const v = res.outputs[0][i];
+    if (v < minAfter) minAfter = v;
+    if (v > maxAfter) maxAfter = v;
+  }
+  assert.ok(minAfter >= -0.02, `expanded stutter leaked negative stale/live audio: min=${minAfter}`);
+  assert.ok(maxAfter > 0.45, `expanded stutter must keep repeating frozen +0.6 grain: max=${maxAfter}`);
+  // And the silent gap between expanded 250 ms repeats (at least one 50 ms window) must be quiet!
+  let quietWindows = 0;
+  for (let t = 0.62; t < 1.1; t += 0.05) {
+    if (windowPeak(res, t, t + 0.04, sampleRate) < 0.05) quietWindows += 1;
+  }
+  assert.ok(quietWindows >= 2, `expected expanded silent gaps between 1/8 repeats, got ${quietWindows}`);
 });

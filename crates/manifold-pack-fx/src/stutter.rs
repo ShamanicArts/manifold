@@ -368,10 +368,14 @@ impl Stutter {
                     .filter(|v| v.is_finite())
                     .map(|v| v > 0.5);
                 if fired_trigger {
-                    self.read_start = (self.write_index + size - next_seg) % size;
+                    self.current[0] = self.target[0];
+                    let latch_seg = ((beat_sec * self.target[0] * self.sample_rate).round()
+                        as usize)
+                        .clamp(MIN_SEG_LEN, size - 2);
+                    self.read_start = (self.write_index + size - latch_seg) % size;
                     self.active = true;
-                    self.active_seg_len = next_seg;
-                    self.latched_seg_len = next_seg;
+                    self.active_seg_len = latch_seg;
+                    self.latched_seg_len = latch_seg;
                     self.elapsed = 0;
                     self.read_phase = 0.0;
                     self.resize_xfade_rem = 0;
@@ -381,10 +385,14 @@ impl Stutter {
                     if high {
                         let read_stamped = self.stamps[self.read_start] == self.generation;
                         if !self.active {
-                            self.read_start = (self.write_index + size - next_seg) % size;
+                            self.current[0] = self.target[0];
+                            let latch_seg = ((beat_sec * self.target[0] * self.sample_rate).round()
+                                as usize)
+                                .clamp(MIN_SEG_LEN, size - 2);
+                            self.read_start = (self.write_index + size - latch_seg) % size;
                             self.active = true;
-                            self.active_seg_len = next_seg;
-                            self.latched_seg_len = next_seg;
+                            self.active_seg_len = latch_seg;
+                            self.latched_seg_len = latch_seg;
                             self.elapsed = 0;
                             self.read_phase = 0.0;
                             self.resize_xfade_rem = 0;
@@ -403,8 +411,9 @@ impl Stutter {
                             } else {
                                 1.0
                             };
-                            let target_seg = ((base_seg / accel).round() as usize)
-                                .clamp(MIN_SEG_LEN, self.latched_seg_len.max(MIN_SEG_LEN));
+                            let max_seg = size.saturating_sub(2).max(MIN_SEG_LEN);
+                            let target_seg =
+                                ((base_seg / accel).round() as usize).clamp(MIN_SEG_LEN, max_seg);
                             if self.elapsed >= self.active_seg_len {
                                 self.elapsed = 0;
                                 self.read_phase = 0.0;
@@ -419,7 +428,7 @@ impl Stutter {
                                     1.0
                                 };
                                 self.active_seg_len = ((base_seg / next_accel).round() as usize)
-                                    .clamp(MIN_SEG_LEN, self.latched_seg_len.max(MIN_SEG_LEN));
+                                    .clamp(MIN_SEG_LEN, max_seg);
                             } else if target_seg != self.active_seg_len {
                                 let old_phase = self
                                     .read_phase
@@ -473,7 +482,8 @@ impl Stutter {
                     self.active_seg_len = next_seg;
                     self.active_repeat_count = 0;
                 } else if self.hold_mode == 1 {
-                    let target_seg = next_seg.min(self.latched_seg_len.max(MIN_SEG_LEN));
+                    let target_seg =
+                        next_seg.clamp(MIN_SEG_LEN, size.saturating_sub(2).max(MIN_SEG_LEN));
                     if target_seg != self.active_seg_len {
                         self.resize_xfade_from_phase = self
                             .read_phase
@@ -504,7 +514,20 @@ impl Stutter {
             self.active_blend += (target_blend - self.active_blend) * self.blend_smooth;
 
             let seg_len = self.active_seg_len.max(MIN_SEG_LEN);
-            let gated = ((seg_len as f32 * self.current[1]).round() as usize).clamp(1, seg_len);
+            let latched_cap = self.latched_seg_len.max(MIN_SEG_LEN);
+            let raw_gated = ((seg_len as f32 * self.current[1]).round() as usize).clamp(1, seg_len);
+            // When SubdivideLatched expands active_seg_len past the initial latched slice,
+            // cap the sounding grain at latched_cap so we never read stale ring audio.
+            let gated = if self.hold_mode == 1 {
+                raw_gated.min(latched_cap)
+            } else {
+                raw_gated
+            };
+            let read_cap = if self.hold_mode == 1 {
+                seg_len.min(latched_cap)
+            } else {
+                seg_len
+            };
             // Smooth raised-cosine de-click window on every slice start, gate-off, and wrap edge
             let fade = max_fade.min(gated / 2).max(1);
 
@@ -539,12 +562,12 @@ impl Stutter {
                     let hp_alpha =
                         (self.current[2] * (0.12 + 0.88 * progress) * 0.45).clamp(0.005, 0.65);
                     let read_pos = if pitch_factor > 1.0 {
-                        self.read_phase.rem_euclid(seg_len as f64)
+                        self.read_phase.rem_euclid(read_cap as f64)
                     } else {
-                        self.read_phase.min((seg_len.saturating_sub(1)) as f64)
+                        self.read_phase.min((read_cap.saturating_sub(1)) as f64)
                     };
                     let spread_off = if self.stereo_spread > 1e-5 {
-                        seg_len as f64 * 0.25 * f64::from(self.stereo_spread)
+                        read_cap as f64 * 0.25 * f64::from(self.stereo_spread)
                     } else {
                         0.0
                     };
@@ -555,7 +578,7 @@ impl Stutter {
                     };
                     for ch in 0..2 {
                         let ch_pos = if ch == 1 && spread_off > 0.0 {
-                            (read_pos + spread_off).rem_euclid(seg_len as f64)
+                            (read_pos + spread_off).rem_euclid(read_cap as f64)
                         } else {
                             read_pos
                         };
@@ -601,8 +624,13 @@ impl Stutter {
                     self.resize_xfade_rem -= 1;
 
                     let old_seg = self.resize_xfade_from_seg_len.max(MIN_SEG_LEN);
-                    let old_gated =
+                    let raw_old_gated =
                         ((old_seg as f32 * self.current[1]).round() as usize).clamp(1, old_seg);
+                    let old_gated = if self.hold_mode == 1 {
+                        raw_old_gated.min(latched_cap)
+                    } else {
+                        raw_old_gated
+                    };
                     let old_fade = max_fade.min(old_gated / 2).max(1);
                     let mut old_out = [0.0f32; 2];
                     if self.resize_xfade_from_elapsed < old_gated {
@@ -991,6 +1019,67 @@ mod tests {
         assert!(
             stereo_diff > 0.05,
             "stereoSpread must widen L/R channels on mono source: max_diff={stereo_diff}"
+        );
+    }
+
+    #[test]
+    fn subdivide_latched_expands_past_initial_latch_without_stale_bleed() {
+        let sr = 48_000.0; // 1 beat at 120 BPM = 24,000 samples
+        let mut node = Stutter::new(sr, 128, [0.125, 1.0, 0.0, 0.0, 1.0, 255.0, 120.0, 1.0]);
+        assert!(node.set_parameter(9, 2.0)); // External gate
+        assert!(node.set_parameter(10, 1.0)); // SubdivideLatched
+
+        // Fill ring with negative (-0.8) stale history, then a 3,000-sample (0.125-beat) +0.6 slice.
+        let stale = vec![-0.8_f32; 24_000];
+        let gate_low = vec![0.0_f32; 24_000];
+        let (mut ol, mut or) = (vec![0.0_f32; 24_000], vec![0.0_f32; 24_000]);
+        node.process_planar_with_cv([&stale, &stale], None, Some(&gate_low), [&mut ol, &mut or]);
+
+        let latched_phrase = vec![0.6_f32; 3_000];
+        node.process_planar_with_cv(
+            [&latched_phrase, &latched_phrase],
+            None,
+            Some(&gate_low[..3_000]),
+            [&mut ol[..3_000], &mut or[..3_000]],
+        );
+
+        // Latch at 1/32 (0.125 beats = 3,000 samples).
+        let gate_high = vec![1.0_f32; 24_000];
+        let live_neg = vec![-0.5_f32; 24_000];
+        let (mut hl, mut hr) = (vec![0.0_f32; 3_000], vec![0.0_f32; 3_000]);
+        node.process_planar_with_cv(
+            [&live_neg[..3_000], &live_neg[..3_000]],
+            None,
+            Some(&gate_high[..3_000]),
+            [&mut hl, &mut hr],
+        );
+        assert_eq!(node.latched_seg_len, 3_000);
+        assert_eq!(node.active_seg_len, 3_000);
+
+        // Expand lengthBeats to 0.5 beats (12,000 samples) while holding gate high!
+        assert!(node.set_parameter(0, 0.5));
+        let (mut el, mut er) = (vec![0.0_f32; 24_000], vec![0.0_f32; 24_000]);
+        node.process_planar_with_cv(
+            [&live_neg, &live_neg],
+            None,
+            Some(&gate_high),
+            [&mut el, &mut er],
+        );
+        assert_eq!(
+            node.active_seg_len, 12_000,
+            "SubdivideLatched must expand active_seg_len past initial latched_seg_len"
+        );
+        // Must NEVER bleed negative (-0.8 stale or -0.5 live) audio during the expanded silent gap!
+        let min_sample = el.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(
+            min_sample >= -0.02,
+            "expanded SubdivideLatched leaked stale/live negative audio: min={min_sample}"
+        );
+        // Frozen +0.6 slice must still repeat cleanly at the 12,000-sample expanded interval!
+        let second_hit_peak = el[12_000..15_000].iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            second_hit_peak > 0.45,
+            "frozen slice must repeat cleanly at expanded 0.5-beat interval: peak={second_hit_peak}"
         );
     }
 }
