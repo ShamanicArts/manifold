@@ -221,9 +221,10 @@ export function inspectDeviceSource(source, options = {}) {
     };
   }
 
+  const parseSource = source.startsWith('#!') ? `//${source.slice(2)}` : source;
   let ast;
   try {
-    ast = parse(source, { ecmaVersion: 2022, sourceType: 'module', locations: true });
+    ast = parse(parseSource, { ecmaVersion: 2022, sourceType: 'module', locations: true });
   } catch (err) {
     issues.push({
       code: 'syntax-error',

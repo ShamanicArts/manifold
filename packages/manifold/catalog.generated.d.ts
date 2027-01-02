@@ -709,7 +709,7 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "control" }, { readonly name: "inv"; readonly signal: "control" }, { readonly name: "uni"; readonly signal: "control" }, { readonly name: "phase"; readonly signal: "control" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
-  /** Limits audio peaks to a threshold, with release, makeup gain and soft clipping. (Pack: manifold-fx · Category: Dynamics · Meters: 0: gainReductionDb (dB, <= 0)) */
+  /** Limits audio peaks to a threshold, with release, makeup gain and soft clipping. When softClip > 0, the post-limiter tanh knee rounds peaks below thresholdDb by 20*log10(1 - 0.75*softClip*(1 - tanh(1))) (approx. -0.33 dB at default softClip=0.2, -0.51 dB at 0.32, -1.71 dB at 1.0); set softClip=0 for an exact thresholdDb brickwall ceiling. (Pack: manifold-fx · Category: Dynamics · Meters: 0: gainReductionDb (dB, <= 0)) */
   readonly "limiter": {
     readonly code: 25;
     readonly args: { readonly a: 2; readonly b: 1; };
