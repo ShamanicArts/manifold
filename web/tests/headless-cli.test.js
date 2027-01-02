@@ -9,15 +9,18 @@ import {
   createEffect,
   createInstrument,
   distortion,
+  gain,
   limiter,
   lowPassFilter,
   modulatedSvf,
   lfo,
   membraneDrum,
+  midiClip,
   midiSwitch,
   midiTranspose,
   voiceSynth,
 } from '@shamanicarts/manifold';
+import { lowerDevice } from '../../packages/manifold/device.js';
 import { inspectDeviceSource } from '@shamanicarts/manifold/ui-perception';
 import {
   renderDevice,
@@ -624,6 +627,123 @@ test('renderDevice velocityMode is strictly per-event with no sibling sniffing, 
   };
   assert.ok(peakIdx(raw.outputs[0]) >= raw.latencySamples - 2);
   assert.ok(peakIdx(comp.outputs[0]) <= 2, `expected aligned peak near 0, got ${peakIdx(comp.outputs[0])}`);
+
+  // Dot Overwatch checks:
+  // (1) velocityMode: 'midi' rejects fractional velocities like 0.38 instead of rounding to NoteOff 0.
+  await assert.rejects(
+    () =>
+      renderDevice(synth, {
+        seconds: 0.1,
+        velocityMode: 'midi',
+        notes: [{ note: 60, velocity: 0.38, start: 0.01, duration: 0.05 }],
+      }),
+    RangeError,
+  );
+  // (2) velocityMode: 'normalized' with omitted notes keeps default demo chord unit-aware (not clamped to 127).
+  const defaultMidi = await renderDevice(synth, { seconds: 0.1, velocityMode: 'midi' });
+  const defaultNorm = await renderDevice(synth, { seconds: 0.1, velocityMode: 'normalized' });
+  for (let i = 0; i < defaultMidi.outputs[0].length; i++) {
+    assert.equal(defaultNorm.outputs[0][i], defaultMidi.outputs[0][i]);
+  }
+  // (3) compensateLatency: true delivers a near-end impulse cleanly inside [0, totalFrames),
+  // ignores exact-end (time === seconds) automation during tail drain, and zero-pads input past totalFrames.
+  const fxAuto = createEffect({ id: 'pdc-tail-fx', name: 'PdcTailFx' });
+  const gNode = fxAuto.add('g', gain, { level: 1 });
+  const lim2 = fxAuto.add('lim', limiter, {
+    thresholdDb: 0,
+    softClip: 0,
+    config: { lookaheadMs: 2, truePeak: 1 },
+  });
+  fxAuto.control('level', gNode.parameters.level, { min: 0, max: 1, default: 1 });
+  fxAuto.connect(fxAuto.inputs.audio, lim2.inputs.audio);
+  fxAuto.connect(lim2.outputs.out, gNode.inputs.audio);
+  fxAuto.connect(gNode.outputs.out, fxAuto.outputs.audio);
+
+  const sr = 48000;
+  const seconds = 0.02;
+  const totalFrames = Math.round(sr * seconds); // 960
+  const nearEndIdx = totalFrames - 20;
+  // Intentionally pass an oversized input buffer with an extra impulse past totalFrames
+  // to verify deterministic zero-padding during the PDC drain tail.
+  const oversizedIn = new Float32Array(totalFrames + 256);
+  oversizedIn[nearEndIdx] = 0.8;
+  oversizedIn[totalFrames + 10] = 0.95;
+
+  const tailClean = await renderDevice(fxAuto, {
+    sampleRate: sr,
+    seconds,
+    input: [oversizedIn, oversizedIn],
+    compensateLatency: true,
+  });
+  const tailWithExactEndDrop = await renderDevice(fxAuto, {
+    sampleRate: sr,
+    seconds,
+    input: [oversizedIn, oversizedIn],
+    compensateLatency: true,
+    automation: [{ time: seconds, control: 'level', value: 0 }],
+  });
+  assert.ok(
+    Math.abs(tailClean.outputs[0][nearEndIdx]) > 0.5,
+    `near-end impulse at ${nearEndIdx} must land inside compensated window, got ${tailClean.outputs[0][nearEndIdx]}`,
+  );
+  // Exact-end automation at t === seconds must NOT fire during the PDC drain tail.
+  for (let i = 0; i < totalFrames; i++) {
+    assert.equal(tailWithExactEndDrop.outputs[0][i], tailClean.outputs[0][i]);
+  }
+});
+
+test('legacy midi-clip saved project omitting param 9 recalls 1/8 swing (beat 0.5 -> 0.625) while swingGrid 1/16 keeps 8th offbeats on-grid', async () => {
+  const buildClipDevice = (swingGrid) => {
+    const dev = createInstrument({ id: 'legacy-swing-recall', name: 'LegacySwing' });
+    const params = { play: 1, lengthBeats: 2, tempo: 120, swing: 0.5, preset: 0 };
+    if (swingGrid !== undefined) params.swingGrid = swingGrid;
+    const clip = dev.add('clip', midiClip, params);
+    const drum = dev.add('drum', membraneDrum, { pitchHz: 180, decayS: 0.05 });
+    dev.connect(clip.outputs.midi, drum.inputs.midi);
+    dev.connect(drum.outputs.out, dev.outputs.audio);
+    return dev;
+  };
+
+  // Strip param 9 completely from the lowered project JSON to simulate a pre-v0.2.71 saved project.
+  const legacyProject = structuredClone(lowerDevice(buildClipDevice()).project);
+  const clipNode = legacyProject.signal.nodes.find((n) => n.type === 'midi-clip');
+  assert.ok(clipNode);
+  if (Array.isArray(legacyProject.signal.parameters)) {
+    legacyProject.signal.parameters = legacyProject.signal.parameters.filter(
+      (entry) => !(entry.node === clipNode.id && entry.parameter === 9),
+    );
+  }
+
+  // Single note at beat 0.5 (120 BPM -> 0.25s unswung, 0.3125s swung by 1/8 @ 0.5).
+  const loadNote = [{ time: 0, node: 'midi-clip', opcode: 1, args: [0.5, 0.1, 60, 120, 1.0] }];
+  const firstOnsetSec = (buf, sr) => {
+    for (let i = 0; i < buf.length; i++) {
+      if (Math.abs(buf[i]) > 0.02) return i / sr;
+    }
+    return -1;
+  };
+
+  const legacyRender = await renderDevice(legacyProject, {
+    sampleRate: 48000,
+    seconds: 0.5,
+    commands: loadNote,
+  });
+  const mpcRender = await renderDevice(buildClipDevice('1/16'), {
+    sampleRate: 48000,
+    seconds: 0.5,
+    commands: loadNote,
+  });
+
+  const legacyOnset = firstOnsetSec(legacyRender.outputs[0], 48000);
+  const mpcOnset = firstOnsetSec(mpcRender.outputs[0], 48000);
+  assert.ok(
+    Math.abs(legacyOnset - 0.3125) < 0.01,
+    `legacy omitted param 9 must swing beat 0.5 -> 0.625 (0.3125s), got ${legacyOnset}s`,
+  );
+  assert.ok(
+    Math.abs(mpcOnset - 0.25) < 0.01,
+    `explicit swingGrid='1/16' must keep 8th-note beat 0.5 on-grid (0.25s), got ${mpcOnset}s`,
+  );
 });
 
 test('inspectDeviceSource accepts executable POSIX shebangs while preserving line numbers', () => {

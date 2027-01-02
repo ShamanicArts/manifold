@@ -623,7 +623,7 @@ export const NODE_METADATA = {
   'midi-clip': {
     category: 'DAW & Mixing',
     description:
-      'Host-PPQ synced MIDI pattern with configurable 1/16 or 1/8 swingGrid (preserving swung legato note durations), transpose, velocity/gate scaling, live note editing, and 2..16 quantized patternSlot banks.',
+      'Host-PPQ synced MIDI pattern with configurable 1/8 (default) or 1/16 MPC swingGrid (preserving swung legato note durations), transpose, velocity/gate scaling, live note editing, and 2..16 quantized patternSlot banks.',
   },
   'automation-lane': {
     category: 'DAW & Mixing',

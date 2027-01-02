@@ -857,7 +857,7 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "match"; readonly signal: "midi" }, { readonly name: "other"; readonly signal: "midi" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
-  /** Host-PPQ synced MIDI pattern with configurable 1/16 or 1/8 swingGrid (preserving swung legato note durations), transpose, velocity/gate scaling, live note editing, and 2..16 quantized patternSlot banks. (Pack: manifold-daw · Category: DAW & Mixing) */
+  /** Host-PPQ synced MIDI pattern with configurable 1/8 (default) or 1/16 MPC swingGrid (preserving swung legato note durations), transpose, velocity/gate scaling, live note editing, and 2..16 quantized patternSlot banks. (Pack: manifold-daw · Category: DAW & Mixing) */
   readonly "midi-clip": {
     readonly code: 144;
     readonly args: { readonly a: 2; };

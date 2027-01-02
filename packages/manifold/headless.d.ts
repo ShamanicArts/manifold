@@ -56,7 +56,11 @@ export interface HeadlessRenderOptions {
    * - `'normalized'`: strict `0..1` normalized velocity (`1` -> MIDI `127`).
    */
   readonly velocityMode?: 'auto' | 'midi' | 'normalized';
-  /** When true, pre-roll and trim `latencySamples` so offline renders align sample-accurately with input/MIDI. */
+  /**
+   * When true, renders `totalFrames + latencySamples` (feeding zero-padded silence past `totalFrames`
+   * and clamping scheduled automation, commands, and MIDI events strictly to `< totalFrames`) and
+   * discards the leading `latencySamples` frames so outputs align sample-accurately with `[0, totalFrames)`.
+   */
   readonly compensateLatency?: boolean;
   readonly wasmUrl?: string | URL;
   readonly modules?: readonly (string | URL | WebAssembly.Module | ArrayBuffer | Uint8Array)[];

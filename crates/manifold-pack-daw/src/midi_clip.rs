@@ -23,7 +23,7 @@ pub const PARAM_PRESET: u32 = 7; // 0=Custom, 1=BassGroove, 2=ChordStabs, 3=Acid
 
 /// Multi-slot quantized pattern bank selector (`0..slots-1`, default 2 slots A/B, up to 16).
 pub const PARAM_PATTERN_SLOT: u32 = 8;
-/// Swing pair grid (`0 = 1/16` MPC 16th-note pairs [0.5-beat pair], `1 = 1/8` eighth-note pairs [1-beat pair]).
+/// Swing pair grid (`0 = 1/8` eighth-note pairs [legacy default, 1-beat pair], `1 = 1/16` MPC 16th-note pairs [0.5-beat pair]).
 pub const PARAM_SWING_GRID: u32 = 9;
 
 pub const CMD_SET_NOTES: u32 = 1;
@@ -396,11 +396,11 @@ impl MidiClip {
 
     #[inline]
     fn swung_beat_f64(&self, b: f64) -> f64 {
-        // Monotone piecewise-linear swing over each pair (`0.5` beat for 1/16 MPC swing,
-        // `1.0` beat for 1/8 swing): maps [0, 0.5] -> [0, mid] and [0.5, 1.0] -> [mid, 1.0]
-        // with mid = 0.5 + 0.25 * swing strictly inside (0, 1), preserving strict
+        // Monotone piecewise-linear swing over each pair (`1.0` beat for legacy default 1/8
+        // swing, `0.5` beat for 1/16 MPC swing): maps [0, 0.5] -> [0, mid] and [0.5, 1.0] ->
+        // [mid, 1.0] with mid = 0.5 + 0.25 * swing strictly inside (0, 1), preserving strict
         // note ordering for arbitrary microtiming.
-        let pair_len = if self.swing_grid == 0 { 0.5 } else { 1.0 };
+        let pair_len = if self.swing_grid == 1 { 0.5 } else { 1.0 };
         let pair_start = (b / pair_len).floor() * pair_len;
         let u = (b - pair_start) / pair_len;
         let mid = 0.5 + f64::from(self.swing.clamp(0.0, 0.75)) * 0.25;
@@ -1006,14 +1006,8 @@ mod tests {
         assert!(clip.set_parameter(PARAM_LENGTH_BEATS, 4.0));
         assert!(clip.set_parameter(PARAM_SWING, 0.5));
 
-        // Default swingGrid = 0 (1/16): 8th-note offbeats (0.5) stay on-grid,
-        // while odd 16ths (0.25) delay by 0.125 * 0.5 = 0.0625 beats -> 0.3125.
-        assert!((clip.swung_beat(0.5) - 0.5).abs() < 1e-12);
-        assert!((clip.swung_beat(0.25) - 0.3125).abs() < 1e-12);
-        assert!(clip.swung_beat(0.274) < clip.swung_beat(0.276));
-
-        // Explicit swingGrid = 1 (1/8): offbeat eighth (0.5) shifts to 0.5 + 0.25 * 0.5 = 0.625.
-        assert!(clip.set_parameter(PARAM_SWING_GRID, 1.0));
+        // Default swingGrid = 0 (legacy 1/8): offbeat eighth (0.5) shifts to
+        // 0.5 + 0.25 * 0.5 = 0.625, preserving pre-v0.2.71 saved-project recall.
         assert!((clip.swung_beat(0.5) - 0.625).abs() < 1e-12);
         // Adjacent microtimed notes straddling the legacy 0.55 cutoff preserve strict order.
         let s_early = clip.swung_beat(0.549);
@@ -1022,6 +1016,16 @@ mod tests {
             s_early < s_late,
             "swing must remain strictly monotone: 0.549 -> {s_early}, 0.551 -> {s_late}"
         );
+
+        // Explicit swingGrid = 1 (1/16 MPC swing): 8th-note offbeats (0.5) stay on-grid,
+        // while odd 16ths (0.25) delay by 0.125 * 0.5 = 0.0625 beats -> 0.3125.
+        assert!(clip.set_parameter(PARAM_SWING_GRID, 1.0));
+        assert!((clip.swung_beat(0.5) - 0.5).abs() < 1e-12);
+        assert!((clip.swung_beat(0.25) - 0.3125).abs() < 1e-12);
+        assert!(clip.swung_beat(0.274) < clip.swung_beat(0.276));
+
+        // Switch back to legacy 1/8 for the rendered playback monotonicity check at 0.549 / 0.551.
+        assert!(clip.set_parameter(PARAM_SWING_GRID, 0.0));
 
         // Verify in rendered playback that velocity 20 (at 0.549) arrives before velocity 80 (at 0.551).
         assert!(clip.apply_command(
@@ -1064,7 +1068,7 @@ mod tests {
         let mut clip = MidiClip::new(sr as f32);
         assert!(clip.set_parameter(PARAM_LENGTH_BEATS, 2.0));
         assert!(clip.set_parameter(PARAM_SWING, 0.14));
-        assert!(clip.set_parameter(PARAM_SWING_GRID, 0.0)); // 1/16 MPC swing
+        assert!(clip.set_parameter(PARAM_SWING_GRID, 1.0)); // 1/16 MPC swing
         assert!(clip.set_parameter(PARAM_GATE_SCALE, 1.06));
 
         // Two adjacent 16th notes (0.0 and 0.25) with duration 0.25 and gate 1.06.
