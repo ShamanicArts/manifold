@@ -308,6 +308,7 @@ export function createExternalNodeBridge() {
           fnMeter: mod.manifold_node_meter,
           fnLatency:
             typeof mod.manifold_node_latency === 'function' ? mod.manifold_node_latency : null,
+          fnTail: typeof mod.manifold_node_tail === 'function' ? mod.manifold_node_tail : null,
           fnSetQualityTier:
             typeof mod.manifold_node_set_quality_tier === 'function'
               ? mod.manifold_node_set_quality_tier
@@ -451,6 +452,13 @@ export function createExternalNodeBridge() {
       ext_latency(handle) {
         const slot = slots[handle];
         return slot && slot.fnLatency ? slot.fnLatency(slot.modHandle) >>> 0 : 0;
+      },
+
+      ext_tail(handle) {
+        const slot = slots[handle];
+        if (!slot) return 0;
+        if (slot.fnTail) return slot.fnTail(slot.modHandle) >>> 0;
+        return slot.fnLatency ? slot.fnLatency(slot.modHandle) >>> 0 : 0;
       },
 
       ext_set_quality_tier(handle, tier) {

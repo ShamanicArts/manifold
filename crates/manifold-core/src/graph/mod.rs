@@ -1231,6 +1231,8 @@ struct CompiledNode {
     /// True when this voice-owned node has no independent post-envelope tail and
     /// may also sleep once its voice's `level` feedback decays to silence.
     voice_sleep_post_release: bool,
+    /// Zero-allocation scratch bits used by `refresh_voice_owners_and_sub_block`.
+    voice_sleep_scratch: u8,
     /// True for audio-input FX processors eligible for universal opt-in idle sleep
     /// (and clean state reset on wake from demand-sleep).
     is_audio_fx: bool,

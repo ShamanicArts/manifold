@@ -609,6 +609,7 @@ struct MultibandSplitNode {
     mid_r: Vec<f32>,
     high_l: Vec<f32>,
     high_r: Vec<f32>,
+    tail: u32,
 }
 
 impl CustomNode for MultibandSplitNode {
@@ -653,6 +654,9 @@ impl CustomNode for MultibandSplitNode {
     fn reset(&mut self) {
         self.dsp.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.tail)
+    }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         sibling::<Self>(previous).is_some_and(|prev| self.dsp.transfer_state_from(&prev.dsp))
     }
@@ -684,6 +688,7 @@ impl CustomNodeFactory for MultibandSplitFactory {
             mid_r: vec![0.0; cap],
             high_l: vec![0.0; cap],
             high_r: vec![0.0; cap],
+            tail: tail_for_seconds(sr, 0.1),
         }))
     }
 }

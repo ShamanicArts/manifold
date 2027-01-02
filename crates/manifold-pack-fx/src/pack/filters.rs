@@ -13,6 +13,7 @@ struct FormantFilterNode {
     inner_r: crate::formant_filter::FormantFilter,
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
+    tail: u32,
     stereo_mask: u32,
     stereo_split_active: bool,
     reconverge_rem: usize,
@@ -128,6 +129,9 @@ impl CustomNode for FormantFilterNode {
         self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.tail)
+    }
 }
 
 pub struct FormantFilterFactory(CustomNodeSpec);
@@ -151,6 +155,7 @@ impl CustomNodeFactory for FormantFilterFactory {
             inner_r: crate::formant_filter::FormantFilter::new(sr, crate::formant_filter::DEFAULTS),
             scratch_l: vec![0.0; cap],
             scratch_r: vec![0.0; cap],
+            tail: tail_for_seconds(sr, 0.25),
             stereo_mask: 0,
             stereo_split_active: false,
             reconverge_rem: 0,
@@ -1564,6 +1569,7 @@ mod analog_filter_stereo_tests {
             inner_r: crate::formant_filter::FormantFilter::new(sr, crate::formant_filter::DEFAULTS),
             scratch_l: vec![0.0; 128],
             scratch_r: vec![0.0; 128],
+            tail: tail_for_seconds(sr, 0.25),
             stereo_mask: 0,
             stereo_split_active: false,
             reconverge_rem: 0,

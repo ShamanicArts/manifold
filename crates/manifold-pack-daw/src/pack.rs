@@ -32,7 +32,7 @@ fn param(
 // ---------------------------------------------------------------------------
 // manifold/channel-strip
 // ---------------------------------------------------------------------------
-struct ChannelStripNode(crate::channel_strip::ChannelStrip);
+struct ChannelStripNode(crate::channel_strip::ChannelStrip, u32);
 impl CustomNode for ChannelStripNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let Some(input) = ctx.input_audio(0) else {
@@ -81,6 +81,9 @@ impl CustomNode for ChannelStripNode {
     }
     fn reset(&mut self) {
         self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
     }
 }
 
@@ -198,6 +201,7 @@ impl CustomNodeFactory for ChannelStripFactory {
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         Ok(Box::new(ChannelStripNode(
             crate::channel_strip::ChannelStrip::new(sample_rate),
+            (sample_rate.max(1.0) * 0.5).ceil() as u32,
         )))
     }
 }

@@ -84,7 +84,7 @@ fn stereo_spec(type_id: &str, display: &str, parameters: Vec<CustomParamSpec>) -
 /// Shared adapter for 1-in/1-out planar stereo kernels.
 macro_rules! stereo_node {
     ($node:ident, $inner:ty, $factory:ident, $make:expr, meter = $meter:expr, target = $target:expr) => {
-        struct $node($inner);
+        struct $node($inner, u32);
         impl CustomNode for $node {
             fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
                 let Some(input) = ctx.input_audio(0) else {
@@ -107,6 +107,9 @@ macro_rules! stereo_node {
             fn reset(&mut self) {
                 self.0.reset();
             }
+            fn tail_samples(&self) -> Option<u32> {
+                Some(self.1)
+            }
         }
         pub struct $factory(CustomNodeSpec);
         impl CustomNodeFactory for $factory {
@@ -120,7 +123,10 @@ macro_rules! stereo_node {
                 max_frames: usize,
             ) -> Result<Box<dyn CustomNode>, GraphError> {
                 let make: fn(&CustomNodeConfig, f32, usize) -> $inner = $make;
-                Ok(Box::new($node(make(config, sr, max_frames))))
+                Ok(Box::new($node(
+                    make(config, sr, max_frames),
+                    (sr.max(1.0) * 0.5).ceil() as u32,
+                )))
             }
         }
     };
@@ -171,7 +177,7 @@ macro_rules! stereo_node {
     };
     // Same adapter, plus identity-matched live-edit carry of the filter history.
     ($node:ident, $inner:ty, $factory:ident, $make:expr, meter = $meter:expr, target = $target:expr, live = $live:expr) => {
-        struct $node($inner);
+        struct $node($inner, u32);
         impl CustomNode for $node {
             fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
                 let Some(input) = ctx.input_audio(0) else {
@@ -193,6 +199,9 @@ macro_rules! stereo_node {
             }
             fn reset(&mut self) {
                 self.0.reset();
+            }
+            fn tail_samples(&self) -> Option<u32> {
+                Some(self.1)
             }
             fn transfer_state_from(
                 &mut self,
@@ -225,7 +234,10 @@ macro_rules! stereo_node {
                 max_frames: usize,
             ) -> Result<Box<dyn CustomNode>, GraphError> {
                 let make: fn(&CustomNodeConfig, f32, usize) -> $inner = $make;
-                Ok(Box::new($node(make(config, sr, max_frames))))
+                Ok(Box::new($node(
+                    make(config, sr, max_frames),
+                    ((sr.max(1.0) * 0.5).ceil() as u32),
+                )))
             }
         }
     };
