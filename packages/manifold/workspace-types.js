@@ -989,6 +989,28 @@ export function configuredWorkspaceType(node) {
       }),
     };
   }
+  if (node.type === 'micro-looper') {
+    const capacitySec = node.a ?? base.args.a;
+    const limitMs = Math.abs(capacitySec - 0.6) < 1e-6 ? 500 : Math.min(4000, capacitySec * 1000);
+    return {
+      ...base,
+      parameters: base.parameters.map((p) => {
+        if (p.id !== 0) return p;
+        const max = Math.min(p.max, limitMs);
+        return {
+          ...p,
+          prepared: {
+            min: p.min,
+            max,
+            default: Math.min(p.default, max),
+            parameterUpdate: 'live',
+            capacityUpdate: 'reprepare',
+            capacityField: 'maxLoopSeconds',
+          },
+        };
+      }),
+    };
+  }
   if (node.type !== 'mixer') return base;
   const count = node.a ?? base.args.a;
   if (!validMixerInputs(count))

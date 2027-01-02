@@ -782,6 +782,9 @@ struct MicroLooperNode {
 
 impl CustomNode for MicroLooperNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let transport = ctx.transport();
+        self.inner.apply_host_transport(transport);
+        self.inner_r.apply_host_transport(transport);
         let frames = ctx.frames();
         let Some(input) = ctx.input_audio(0) else {
             return;
@@ -935,14 +938,17 @@ impl CustomNodeFactory for MicroLooperFactory {
 
     fn prepare(
         &self,
-        _config: &CustomNodeConfig,
+        config: &CustomNodeConfig,
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let cap = max_frames.max(64);
+        let max_loop_seconds = config
+            .get_f32("maxLoopSeconds")
+            .unwrap_or(crate::micro_looper::DEFAULT_MAX_LOOP_SEC as f32);
         Ok(Box::new(MicroLooperNode {
-            inner: crate::micro_looper::MicroLooper::new(sr),
-            inner_r: crate::micro_looper::MicroLooper::new(sr),
+            inner: crate::micro_looper::MicroLooper::with_max_loop_seconds(sr, max_loop_seconds),
+            inner_r: crate::micro_looper::MicroLooper::with_max_loop_seconds(sr, max_loop_seconds),
             scratch_l: vec![0.0; cap],
             scratch_r: vec![0.0; cap],
             stereo_mask: 0,
@@ -962,11 +968,14 @@ pub fn micro_looper_factory() -> MicroLooperFactory {
         inputs: vec![CustomPortSpec::audio("audio")],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
-            param(0, "loopMs", 1.0, 500.0, d[0], false),
+            param(0, "loopMs", 1.0, 4000.0, d[0], false),
             param(1, "speed", -2.0, 4.0, d[1], false),
             param(2, "freeze", 0.0, 1.0, d[2], true),
             param(3, "crossfade", 0.02, 0.5, d[3], false),
             param(4, "mix", 0.0, 1.0, d[4], false),
+            param(5, "tempoSync", 0.0, 1.0, d[5], true),
+            param(6, "division", 0.0, 7.0, d[6], true),
+            param(7, "bpm", 20.0, 300.0, d[7], false),
         ],
     })
 }

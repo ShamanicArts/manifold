@@ -16,11 +16,30 @@ pub const PARAM_SPEED: u32 = 1;
 pub const PARAM_FREEZE: u32 = 2;
 pub const PARAM_CROSSFADE: u32 = 3;
 pub const PARAM_MIX: u32 = 4;
+pub const PARAM_TEMPO_SYNC: u32 = 5;
+pub const PARAM_DIVISION: u32 = 6;
+pub const PARAM_BPM: u32 = 7;
 
-pub const PARAM_COUNT: usize = 5;
-pub const DEFAULTS: [f32; PARAM_COUNT] = [40.0, 1.0, 0.0, 0.2, 1.0];
+pub const PARAM_COUNT: usize = 8;
+pub const DEFAULTS: [f32; PARAM_COUNT] = [40.0, 1.0, 0.0, 0.2, 1.0, 0.0, 3.0, 120.0];
 
-const MAX_LOOP_SEC: f64 = 0.6;
+pub const DEFAULT_MAX_LOOP_SEC: f64 = 0.6;
+pub const MAX_CONFIG_LOOP_SEC: f64 = 4.0;
+
+#[inline]
+fn division_to_beats(index: u32) -> f64 {
+    match index {
+        0 => 0.125,     // 1/32
+        1 => 0.25,      // 1/16
+        2 => 0.5,       // 1/8
+        3 => 1.0,       // 1/4
+        4 => 2.0,       // 1/2
+        5 => 4.0,       // 1/1
+        6 => 8.0,       // 2/1
+        7 => 1.0 / 3.0, // 1/8T
+        _ => 1.0,
+    }
+}
 
 #[inline]
 fn read_linear(buf: &[f32], len: usize, pos: f64) -> f32 {
@@ -37,6 +56,7 @@ fn read_linear(buf: &[f32], len: usize, pos: f64) -> f32 {
 #[derive(Clone)]
 pub struct MicroLooper {
     sample_rate: f64,
+    max_loop_ms: f32,
     ring_l: Vec<f32>,
     ring_r: Vec<f32>,
     ring_mask: usize,
@@ -50,18 +70,34 @@ pub struct MicroLooper {
     has_capture: bool,
 
     target: [f32; PARAM_COUNT],
+    host_bpm: Option<f64>,
     cur_mix: f32,
     mix_alpha: f32,
 }
 
 impl MicroLooper {
     pub fn new(sample_rate: f32) -> Self {
+        Self::with_max_loop_seconds(sample_rate, DEFAULT_MAX_LOOP_SEC as f32)
+    }
+
+    pub fn with_max_loop_seconds(sample_rate: f32, max_loop_seconds: f32) -> Self {
         let sr = f64::from(sample_rate.max(1000.0));
-        let hold_cap = (sr * MAX_LOOP_SEC).ceil() as usize + 64;
+        let max_sec = if max_loop_seconds.is_finite() {
+            f64::from(max_loop_seconds).clamp(DEFAULT_MAX_LOOP_SEC, MAX_CONFIG_LOOP_SEC)
+        } else {
+            DEFAULT_MAX_LOOP_SEC
+        };
+        let max_loop_ms = if (max_sec - DEFAULT_MAX_LOOP_SEC).abs() < 1e-6 {
+            500.0_f32
+        } else {
+            (max_sec * 1000.0) as f32
+        };
+        let hold_cap = (sr * max_sec).ceil() as usize + 64;
         let ring_cap = (hold_cap * 2).next_power_of_two().max(1024);
         let mix_alpha = (1.0 - (-1.0 / (0.005 * sr)).exp()) as f32;
         Self {
             sample_rate: sr,
+            max_loop_ms,
             ring_l: vec![0.0; ring_cap],
             ring_r: vec![0.0; ring_cap],
             ring_mask: ring_cap - 1,
@@ -73,8 +109,17 @@ impl MicroLooper {
             frozen_latched: false,
             has_capture: false,
             target: DEFAULTS,
+            host_bpm: None,
             cur_mix: DEFAULTS[4],
             mix_alpha: mix_alpha.clamp(1e-5, 1.0),
+        }
+    }
+
+    pub fn apply_host_transport(&mut self, transport: manifold_node::TransportState) {
+        if transport.valid && transport.tempo_bpm.is_finite() && transport.tempo_bpm > 1.0 {
+            self.host_bpm = Some(transport.tempo_bpm.clamp(20.0, 300.0));
+        } else {
+            self.host_bpm = None;
         }
     }
 
@@ -84,7 +129,7 @@ impl MicroLooper {
         }
         match id {
             PARAM_LOOP_MS => {
-                self.target[0] = value.clamp(1.0, 500.0);
+                self.target[0] = value.clamp(1.0, self.max_loop_ms);
                 true
             }
             PARAM_SPEED => {
@@ -101,6 +146,18 @@ impl MicroLooper {
             }
             PARAM_MIX => {
                 self.target[4] = value.clamp(0.0, 1.0);
+                true
+            }
+            PARAM_TEMPO_SYNC => {
+                self.target[5] = if value >= 0.5 { 1.0 } else { 0.0 };
+                true
+            }
+            PARAM_DIVISION => {
+                self.target[6] = value.round().clamp(0.0, 7.0);
+                true
+            }
+            PARAM_BPM => {
+                self.target[7] = value.clamp(20.0, 300.0);
                 true
             }
             _ => false,
@@ -184,8 +241,15 @@ impl MicroLooper {
             return;
         }
 
-        let desired_len = ((f64::from(self.target[0]) * 0.001 * self.sample_rate).round() as usize)
-            .clamp(32, self.hold_l.len());
+        let desired_sec = if self.target[5] >= 0.5 {
+            let bpm = self.host_bpm.unwrap_or_else(|| f64::from(self.target[7]));
+            let beats = division_to_beats(self.target[6].round() as u32);
+            (60.0 / bpm.max(20.0)) * beats
+        } else {
+            f64::from(self.target[0]) * 0.001
+        };
+        let desired_len =
+            ((desired_sec * self.sample_rate).round() as usize).clamp(32, self.hold_l.len());
         let speed = f64::from(self.target[1]);
         let want_freeze = self.target[2] >= 0.5;
         let xfade = f64::from(self.target[3]).clamp(0.02, 0.5);
@@ -307,5 +371,49 @@ mod tests {
             "frozen reverse micro-loop must sustain (rms={rms})"
         );
         assert!(fl.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn micro_looper_extended_capacity_and_tempo_sync_capture_two_beat_phrase() {
+        let sr = 10_000.0; // 2 beats at 131 BPM ≈ 0.916 s ≈ 9,160 samples
+        let mut ml = MicroLooper::with_max_loop_seconds(sr, 2.0);
+        assert!(ml.set_parameter(PARAM_TEMPO_SYNC, 1.0));
+        assert!(ml.set_parameter(PARAM_DIVISION, 4.0)); // 1/2 note = 2 beats
+        assert!(ml.set_parameter(PARAM_MIX, 1.0));
+        let transport = manifold_node::TransportState {
+            playing: true,
+            tempo_bpm: 131.0,
+            ppq_position: 0.0,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: true,
+        };
+        ml.apply_host_transport(transport);
+
+        // Feed 1.2s of tone so the full 2-beat window is populated, then freeze.
+        let n = 12_000;
+        let tone: Vec<f32> = (0..n)
+            .map(|i| (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin() * 0.5)
+            .collect();
+        let (mut ol, mut or) = (vec![0.0_f32; n], vec![0.0_f32; n]);
+        ml.process_planar([&tone, &tone], [&mut ol, &mut or]);
+
+        ml.set_parameter(PARAM_FREEZE, 1.0);
+        let silence = vec![0.0_f32; 2_000];
+        let (mut fl, mut fr) = (vec![0.0_f32; 2_000], vec![0.0_f32; 2_000]);
+        ml.process_planar([&silence, &silence], [&mut fl, &mut fr]);
+
+        let expected_len = ((60.0 / 131.0) * 2.0 * f64::from(sr)).round() as usize;
+        assert!(
+            (ml.hold_len as isize - expected_len as isize).abs() <= 2,
+            "expected ~2-beat hold_len {expected_len}, got {}",
+            ml.hold_len
+        );
+        let rms = (fl.iter().map(|&v| v * v).sum::<f32>() / fl.len() as f32).sqrt();
+        assert!(
+            rms > 0.15,
+            "2-beat tempo-synced freeze must sustain (rms={rms})"
+        );
     }
 }

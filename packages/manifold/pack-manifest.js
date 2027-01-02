@@ -24,6 +24,7 @@ export const PACK_CONSTRUCTOR_ARGS = Object.freeze({
   'wave-shaper': Object.freeze(['oversample']),
   wavefolder: Object.freeze(['oversample']),
   'main-voice-bank': Object.freeze(['fftOrder']),
+  'micro-looper': Object.freeze(['maxLoopSeconds']),
   'retrospective-capture': Object.freeze(['capacitySeconds']),
   'mid-side': Object.freeze(['mode', 'width']),
   'mod-delay': Object.freeze(['maxDelayMs']),

@@ -244,6 +244,12 @@ export const ADDITIONAL_NODES = {
         choices: ['Auto', 'Internal', 'External'],
         discrete: true,
       },
+      {
+        id: 10,
+        label: 'Hold mode',
+        choices: ['RecaptureOnResize', 'SubdivideLatched'],
+        discrete: true,
+      },
     ],
   },
   'pitch-shifter': {
@@ -1402,6 +1408,8 @@ export const ADDITIONAL_NODES = {
       { id: 6, label: 'Target MIDI' },
       { id: 7, label: 'MIDI lock' },
       { id: 8, label: 'Mix' },
+      { id: 9, label: 'Retune', unit: 'ms' },
+      { id: 10, label: 'Unvoiced bypass' },
     ],
   },
   'harmonic-fm-shifter': {
@@ -1547,6 +1555,14 @@ export const ADDITIONAL_NODES = {
       { id: 2, label: 'Freeze', choices: ['Off', 'On'] },
       { id: 3, label: 'Crossfade' },
       { id: 4, label: 'Mix' },
+      { id: 5, label: 'Tempo sync', choices: ['Off', 'Sync'], discrete: true },
+      {
+        id: 6,
+        label: 'Division',
+        choices: ['1/32', '1/16', '1/8', '1/4', '1/2', '1/1', '2/1', '1/8T'],
+        discrete: true,
+      },
+      { id: 7, label: 'BPM', unit: 'BPM' },
     ],
   },
   'spectral-features': {
