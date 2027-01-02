@@ -634,6 +634,7 @@ export function addPoly(
     ...(options.mpeMode !== undefined ? { mpeMode: options.mpeMode } : {}),
     ...(options.mpeBendRange !== undefined ? { mpeBendRange: options.mpeBendRange } : {}),
     ...(options.voiceMode !== undefined ? { voiceMode: options.voiceMode } : {}),
+    ...(options.glideMs !== undefined ? { glideMs: options.glideMs } : {}),
   });
   poly.connect(poly.inputs.midi, alloc.inputs.midi);
 
@@ -813,6 +814,9 @@ export function addPoly(
 
   if (options.voiceMode !== undefined && !voiceControls.has('voiceMode')) {
     poly.control('voiceMode', alloc.parameters.voiceMode, { label: 'Voice Mode' });
+  }
+  if (options.glideMs !== undefined && !voiceControls.has('glideMs')) {
+    poly.control('glideMs', alloc.parameters.glideMs, { label: 'Glide' });
   }
 
   const instance = device.add(key, poly);

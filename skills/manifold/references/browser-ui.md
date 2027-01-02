@@ -119,7 +119,7 @@ When serving plain HTML without a bundler:
     "@shamanicarts/manifold": "/node_modules/@shamanicarts/manifold/index.js",
     "@shamanicarts/manifold/browser": "/node_modules/@shamanicarts/manifold/browser.js",
     "@shamanicarts/manifold/graph": "/node_modules/@shamanicarts/manifold/graph.js",
-    "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.generated.js",
+    "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.js",
     "@shamanicarts/manifold/ui": "/node_modules/@shamanicarts/manifold/ui/index.js",
     "@shamanicarts/manifold/ui/theme": "/node_modules/@shamanicarts/manifold/ui/theme.js",
     "@shamanicarts/manifold/ui/widgets": "/node_modules/@shamanicarts/manifold/ui/widgets.js",

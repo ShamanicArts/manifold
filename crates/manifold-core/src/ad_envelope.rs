@@ -44,7 +44,7 @@ impl AdEnvelope {
             return false;
         }
         match id {
-            0 => self.attack_s = value.clamp(0.001, 5.0),
+            0 => self.attack_s = value.clamp(0.0001, 5.0),
             1 => self.decay_s = value.clamp(0.001, 10.0),
             2 => self.curve = value.clamp(0.25, 4.0),
             3 => self.loop_mode = value >= 0.5,
@@ -160,5 +160,26 @@ mod tests {
         }
         assert!((peak - 1.0).abs() < 1e-4);
         assert_eq!(env.step(0.0), 0.0);
+    }
+
+    #[test]
+    fn sub_millisecond_attack_reaches_peak_within_point_two_ms() {
+        let mut env = AdEnvelope::new(48_000.0);
+        assert!(env.set_parameter(0, 0.0001));
+        assert!((env.target_parameter(0).unwrap() - 0.0001).abs() < 1e-7);
+        assert!(env.set_parameter(1, 0.05));
+        let mut peak_sample = None;
+        for i in 0..48 {
+            let v = env.step(if i == 0 { 1.0 } else { 0.0 });
+            if v >= 0.999 {
+                peak_sample = Some(i);
+                break;
+            }
+        }
+        let peak_idx = peak_sample.expect("ad-envelope should reach peak");
+        assert!(
+            peak_idx <= 8,
+            "0.1 ms attack at 48 kHz should peak within ~5 samples, peaked at {peak_idx}"
+        );
     }
 }

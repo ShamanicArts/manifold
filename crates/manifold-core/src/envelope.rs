@@ -121,7 +121,7 @@ impl AdsrEnvelope {
             return false;
         }
         match id {
-            0 => self.attack = value.max(0.001),
+            0 => self.attack = value.max(0.0001),
             1 => self.decay = value.max(0.001),
             2 => self.sustain = value.clamp(0.0, 1.0),
             3 => self.release = value.max(0.001),
@@ -383,6 +383,27 @@ mod tests {
         assert!(
             (previous - 0.1).abs() < 1e-3,
             "envelope should settle smoothly on new sustain, got {previous}"
+        );
+    }
+
+    #[test]
+    fn sub_millisecond_attack_reaches_peak_within_point_two_ms() {
+        let mut env = AdsrEnvelope::new(48_000.0);
+        assert!(env.set_parameter(0, 0.0001));
+        assert!((env.target_parameter(0).unwrap() - 0.0001).abs() < 1e-7);
+        env.set_gate(true);
+        let mut peak_sample = None;
+        for i in 0..48 {
+            let v = env.process_sample();
+            if v >= 0.999 {
+                peak_sample = Some(i);
+                break;
+            }
+        }
+        let peak_idx = peak_sample.expect("adsr should reach peak");
+        assert!(
+            peak_idx <= 8,
+            "0.1 ms attack at 48 kHz should peak within ~5 samples, peaked at {peak_idx}"
         );
     }
 }

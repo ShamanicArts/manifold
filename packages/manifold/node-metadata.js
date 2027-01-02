@@ -381,7 +381,8 @@ export const NODE_METADATA = {
   },
   reverb: {
     category: 'Time & spectral',
-    description: 'Adds a stereo room tail with size, damping and independent wet and dry levels.',
+    description:
+      'Adds a stereo room tail with size, damping, freeze, and independent wet and dry levels. Note: internal dry gain is 2.0 * dry (dry = 0.50 is exact 0 dB unity; dry = 1.0 boosts +6.02 dB).',
   },
   'multitap-delay': {
     category: 'Time & spectral',

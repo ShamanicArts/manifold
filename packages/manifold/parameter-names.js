@@ -1216,6 +1216,7 @@ export const PARAMETER_NAMES = {
     8: 'level',
     9: 'trigger',
     10: 'pitchTrack',
+    11: 'stereoSpread',
   },
   'chaos-osc': {
     0: 'mode',

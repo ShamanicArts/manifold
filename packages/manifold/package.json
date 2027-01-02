@@ -93,8 +93,8 @@
       "default": "./analysis.js"
     },
     "./catalog": {
-      "types": "./catalog.generated.d.ts",
-      "default": "./catalog.generated.js"
+      "types": "./catalog.d.ts",
+      "default": "./catalog.js"
     },
     "./presentation": {
       "types": "./presentation.d.ts",
@@ -405,6 +405,8 @@
     "prepared-compiler.js",
     "prepared-processor.js",
     "sample-assets.js",
+    "catalog.js",
+    "catalog.d.ts",
     "catalog.generated.js",
     "catalog.generated.d.ts",
     "workspace-types.js",

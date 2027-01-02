@@ -693,6 +693,7 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
       readonly mpeMode?: number;
       readonly mpeBendRange?: number;
       readonly voiceMode?: 'Poly' | 'Mono' | 'Legato' | 0 | 1 | 2;
+      readonly glideMs?: number;
       readonly gain?: number;
       readonly inputs?:
         | readonly string[]
@@ -733,6 +734,7 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
       readonly mpeMode?: number;
       readonly mpeBendRange?: number;
       readonly voiceMode?: 'Poly' | 'Mono' | 'Legato' | 0 | 1 | 2;
+      readonly glideMs?: number;
       readonly gain?: number;
       readonly inputs?:
         | readonly string[]

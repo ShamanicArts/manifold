@@ -873,6 +873,7 @@ pub fn membrane_drum_factory() -> MembraneDrumFactory {
             param(8, "level", 0.0, 1.5, 0.7, false),
             param(9, "trigger", 0.0, 1.0, 0.0, true),
             param(10, "pitchTrack", 0.0, 1.0, 1.0, true),
+            param(11, "stereoSpread", 0.0, 1.0, 0.24, false),
         ],
     })
 }
