@@ -5,7 +5,7 @@
 //! smooth clock modulation. Voices are read with 4-point cubic interpolation.
 
 use crate::ring::{Clock, MAX_CHUNK as CHUNK, Ring};
-use crate::tail::{SILENCE, SleepGate, block_peak, glide, glide_coefficient};
+use crate::tail::{SILENCE, SleepGate, TailFlusher, block_peak, glide, glide_coefficient};
 use manifold_node::TransportState;
 use manifold_node::dsp_math::{fast_sin_unit, fast_tanh, wrap_unit_f32};
 
@@ -103,6 +103,7 @@ pub struct Chorus {
     ext_mod_active: bool,
     ext_mod_a: f32,
     ext_mod_b: f32,
+    flusher: TailFlusher,
 }
 
 impl Chorus {
@@ -132,7 +133,13 @@ impl Chorus {
             ext_mod_active: false,
             ext_mod_a: 0.0,
             ext_mod_b: 0.0,
+            flusher: TailFlusher::new(),
         }
+    }
+
+    /// Arm a click-free ~3 ms wet fade-out followed by an atomic O(1) delay/filter clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
     }
 
     /// Set the active per-block quality tier (`0` = Studio, `1` = Live, `2` = Eco).
@@ -153,9 +160,8 @@ impl Chorus {
         self.rest();
     }
 
-    /// Land every control and forget the delay contents.
-    fn rest(&mut self) {
-        self.current = self.target;
+    /// Seal the delay lines and zero filter feedback state in O(1) without touching parameters.
+    fn clear_history(&mut self) {
         self.clock.clear();
         for line in &mut self.lines {
             line.seal(self.clock);
@@ -163,7 +169,14 @@ impl Chorus {
         self.anti_alias.state = [[0.0; 2]; 2];
         self.reconstruct.state = [[0.0; 2]; 2];
         self.gate.reset();
+    }
+
+    /// Land every control and forget the delay contents.
+    fn rest(&mut self) {
+        self.current = self.target;
+        self.clear_history();
         self.eco_mix = if self.quality_tier >= 2 { 1.0 } else { 0.0 };
+        self.flusher.reset();
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -236,6 +249,7 @@ impl Chorus {
         self.tempo_sync = previous.tempo_sync;
         self.division = previous.division;
         self.host_bpm = previous.host_bpm;
+        self.flusher = previous.flusher;
     }
 
     fn advance_phases(&mut self, frames: usize) {
@@ -290,7 +304,7 @@ impl Chorus {
         let eco_after = self.eco_mix;
         let extra_voices = voices > 2;
         let mut peak = 0.0f32;
-        for (channel, (dry, out)) in dry.into_iter().zip(out).enumerate() {
+        for channel in 0..2 {
             let mut sum = [0.0; CHUNK];
             if !extra_voices || (eco_before == 0.0 && eco_after == 0.0) {
                 for voice in 0..voices {
@@ -374,15 +388,38 @@ impl Chorus {
             let mut mix = before[6];
             for i in 0..frames {
                 let wet = self.reconstruct.process(channel, sum[i] * average);
-                let fed = self.anti_alias.process(channel, dry[i] + wet * feedback);
+                let dry_s = dry[channel][i];
+                let fed = self.anti_alias.process(channel, dry_s + wet * feedback);
                 stored[i] = fast_tanh(fed * (1.0 / BBD_HEADROOM)) * BBD_HEADROOM;
                 mix += mix_step;
-                out[i] = dry[i] * (1.0 - mix) + wet * makeup * mix;
+                out[channel][i] = dry_s * (1.0 - mix) + wet * makeup * mix;
                 peak = peak.max(wet.abs());
             }
             self.lines[channel].put_block(self.clock, &stored[..frames]);
         }
         self.clock.advance(frames);
+        if self.flusher.is_active() {
+            let mut cleared = false;
+            let mut mix = before[6];
+            for i in 0..frames {
+                mix += mix_step;
+                let dry_gain = 1.0 - mix;
+                let dry_term_l = dry[0][i] * dry_gain;
+                let dry_term_r = dry[1][i] * dry_gain;
+                if cleared {
+                    out[0][i] = dry_term_l;
+                    out[1][i] = dry_term_r;
+                } else {
+                    let (flush_scale, flush_done) = self.flusher.step();
+                    out[0][i] = dry_term_l + (out[0][i] - dry_term_l) * flush_scale;
+                    out[1][i] = dry_term_r + (out[1][i] - dry_term_r) * flush_scale;
+                    if flush_done {
+                        self.clear_history();
+                        cleared = true;
+                    }
+                }
+            }
+        }
         peak
     }
 
@@ -435,7 +472,7 @@ impl Chorus {
             return;
         }
         let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
-        if self.gate.skip(input_peak) {
+        if !self.flusher.is_active() && self.gate.skip(input_peak) {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.current = self.target;
@@ -453,7 +490,10 @@ impl Chorus {
             start = end;
         }
         let memory = self.lines[0].max_delay() as usize;
-        if input_peak <= SILENCE && self.gate.settle(activity, frames, memory) {
+        if !self.flusher.is_active()
+            && input_peak <= SILENCE
+            && self.gate.settle(activity, frames, memory)
+        {
             self.rest();
         }
     }
@@ -479,7 +519,7 @@ impl Chorus {
             return;
         }
         let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
-        if self.gate.skip(input_peak) {
+        if !self.flusher.is_active() && self.gate.skip(input_peak) {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.current = self.target;
@@ -517,7 +557,10 @@ impl Chorus {
         }
         self.ext_mod_active = false;
         let memory = self.lines[0].max_delay() as usize;
-        if input_peak <= SILENCE && self.gate.settle(activity, frames, memory) {
+        if !self.flusher.is_active()
+            && input_peak <= SILENCE
+            && self.gate.settle(activity, frames, memory)
+        {
             self.rest();
         }
     }
@@ -574,5 +617,37 @@ mod tests {
             assert!(l.iter().chain(&r).all(|s| s.abs() < 3.5));
         }
         assert!(chorus.gate.skip(0.0));
+    }
+
+    #[test]
+    fn clear_tail_fades_and_flushes_delay_history() {
+        let mut chorus = Chorus::new(48_000.0, [0.8, 0.7, 4.0, 1.0, 0.92, 0.0, 1.0]);
+        let hot: [f32; 256] = std::array::from_fn(|i| {
+            0.6 * (std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0).sin()
+        });
+        let quiet = [0.0f32; 256];
+        let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
+        for _ in 0..32 {
+            chorus.process_planar([&hot, &hot], [&mut l, &mut r]);
+        }
+        // Verify loud tail before flush.
+        chorus.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        let pre_peak = l.iter().chain(&r).fold(0.0f32, |m, &x| m.max(x.abs()));
+        assert!(
+            pre_peak > 0.1,
+            "expected loud chorus feedback tail, got {pre_peak}"
+        );
+
+        chorus.trigger_clear_tail();
+        // ~3 ms fade (~144 samples) fits inside one 256-sample block.
+        chorus.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+        // Subsequent silent blocks must be bit-exact 0.0.
+        chorus.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        let post_peak = l.iter().chain(&r).fold(0.0f32, |m, &x| m.max(x.abs()));
+        assert!(
+            post_peak <= 1e-6,
+            "expected cleared chorus tail <= 1e-6, got {post_peak}"
+        );
     }
 }

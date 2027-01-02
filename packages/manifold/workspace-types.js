@@ -769,8 +769,20 @@ const NODE_PRESENTATION = {
       { id: 2, label: 'Reverse', choices: ['Forward', 'Reverse'] },
       { id: 3, label: 'Choke', choices: ['Poly', 'Mono'] },
       { id: 4, label: 'One shot', choices: ['Gate', 'One shot'] },
-      { id: 5, label: 'Slices', discrete: true },
-      { id: 6, label: 'Base note', discrete: true },
+      {
+        id: 5,
+        label: 'Slices',
+        discrete: true,
+        description:
+          'Active slice count N (1..32). Total MIDI note footprint is 2 * N: [baseNote .. baseNote + N - 1] play forward and [baseNote + N .. baseNote + 2*N - 1] play reverse.',
+      },
+      {
+        id: 6,
+        label: 'Base note',
+        discrete: true,
+        description:
+          'Starting MIDI note for slice 0. Forward slices use [baseNote .. baseNote + sliceCount - 1] and reverse slices use [baseNote + sliceCount .. baseNote + 2 * sliceCount - 1].',
+      },
       { id: 7, label: 'Attack', unit: 'ms' },
       { id: 8, label: 'Release', unit: 'ms' },
       { id: 9, label: 'Gain' },

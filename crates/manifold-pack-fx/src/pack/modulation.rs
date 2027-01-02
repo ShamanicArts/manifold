@@ -136,6 +136,15 @@ impl CustomNode for ChorusNode {
         self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.inner.trigger_clear_tail();
+            self.inner_r.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
+    }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.tail)
     }
@@ -468,6 +477,14 @@ impl CustomNode for PitchShifterNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.0.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
+    }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.1)
     }
@@ -779,6 +796,71 @@ mod tests {
         assert!(
             switch_step <= (baseline_step * 2.5).max(0.15),
             "Chorus click on Studio<->Eco switch: switch={switch_step:.4}, baseline={baseline_step:.4}"
+        );
+    }
+
+    #[test]
+    fn chorus_and_pitch_shifter_nodes_support_clear_tail_command() {
+        let sr = 48_000.0;
+        let frames = 256;
+        let hot: Vec<f32> = (0..frames)
+            .map(|i| 0.6 * (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin())
+            .collect();
+        let quiet = vec![0.0_f32; frames];
+        let (mut ol, mut or) = (vec![0.0_f32; frames], vec![0.0_f32; frames]);
+
+        // ChorusNode (including stereo-split mode: flushes both inner and inner_r)
+        let mut chorus = chorus_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        assert!(chorus.set_parameter(4, 0.92)); // feedback
+        assert!(chorus.set_parameter(6, 1.0)); // mix
+        assert!(chorus.set_parameter_stereo(0, 0.4, 2.2)); // trigger stereo split
+        for _ in 0..32 {
+            run_stereo_block(chorus.as_mut(), &hot, &hot, &mut ol, &mut or);
+        }
+        run_stereo_block(chorus.as_mut(), &quiet, &quiet, &mut ol, &mut or);
+        let pre_l = ol.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+        let pre_r = or.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+        assert!(
+            pre_l > 0.05 && pre_r > 0.05,
+            "expected stereo chorus tail: L={pre_l}, R={pre_r}"
+        );
+        assert!(!chorus.apply_command(999, &[]));
+        assert!(chorus.apply_command(crate::tail::CMD_CLEAR_TAIL, &[]));
+        run_stereo_block(chorus.as_mut(), &quiet, &quiet, &mut ol, &mut or);
+        run_stereo_block(chorus.as_mut(), &quiet, &quiet, &mut ol, &mut or);
+        let post_l = ol.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+        let post_r = or.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+        assert!(
+            post_l <= 1e-6 && post_r <= 1e-6,
+            "expected cleared stereo chorus tail <= 1e-6: L={post_l}, R={post_r}"
+        );
+
+        // PitchShifterNode
+        let mut ps = pitch_shifter_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        assert!(ps.set_parameter(0, 7.0)); // +7 st
+        assert!(ps.set_parameter(2, 0.88)); // feedback
+        assert!(ps.set_parameter(3, 1.0)); // mix
+        for _ in 0..40 {
+            run_stereo_block(ps.as_mut(), &hot, &hot, &mut ol, &mut or);
+        }
+        run_stereo_block(ps.as_mut(), &quiet, &quiet, &mut ol, &mut or);
+        let ps_pre = ol.iter().chain(&or).fold(0.0_f32, |m, &x| m.max(x.abs()));
+        assert!(
+            ps_pre > 0.05,
+            "expected loud pitch-shifter feedback tail, got {ps_pre}"
+        );
+        assert!(!ps.apply_command(999, &[]));
+        assert!(ps.apply_command(crate::tail::CMD_CLEAR_TAIL, &[]));
+        run_stereo_block(ps.as_mut(), &quiet, &quiet, &mut ol, &mut or);
+        run_stereo_block(ps.as_mut(), &quiet, &quiet, &mut ol, &mut or);
+        let ps_post = ol.iter().chain(&or).fold(0.0_f32, |m, &x| m.max(x.abs()));
+        assert!(
+            ps_post <= 1e-6,
+            "expected cleared pitch-shifter tail <= 1e-6, got {ps_post}"
         );
     }
 }

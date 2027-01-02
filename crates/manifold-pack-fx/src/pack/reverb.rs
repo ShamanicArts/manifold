@@ -507,6 +507,14 @@ impl CustomNode for EarlyReflectionsNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.0.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
+    }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.1)
     }
