@@ -1,12 +1,15 @@
 //! Pure-Rust, MIT-clean neural audio generation port, RIFF 24-bit WAV + `DFRM` codec,
 //! process-wide shared worker, verified model store, and lock-free RT `manifold/neural-sampler`.
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod model_store;
 pub mod port;
 pub mod sampler;
 pub mod wav_recipe;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod worker;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use model_store::{ModelAssetStore, ModelSpec, StoreError, sha256_file};
 pub use port::{
     GeneratedAudio, GenerationRequest, GeneratorError, NeuralAudioGenerator, ONSET_PREROLL_FRAMES,
@@ -16,13 +19,15 @@ pub use sampler::{
     AudioTake, CMD_CLEAR_TAKES, CMD_RELOAD_NOW, CMD_SET_OFFLINE, LOOKAHEAD_TAKES, MAX_AUDIO_SLOTS,
     MAX_VOICES, NEURAL_SAMPLER_TYPE_ID, NeuralSamplerFactory, NeuralSamplerHandle,
     NeuralSamplerNode, PARAM_GAIN, PARAM_OFFLINE_WAIT, PARAM_RELOAD_EVERY_HIT, PARAM_TONE_AIR_DB,
-    PARAM_TONE_BASS_DB, PARAM_TUNE_SEMITONES, PARAM_VARIATION, PARAM_WIDTH, neural_sampler_spec,
+    PARAM_TONE_BASS_DB, PARAM_TUNE_SEMITONES, PARAM_VARIATION, PARAM_WIDTH, RESOURCE_SLOT_REQUEST,
+    RESOURCE_SLOT_STATE, RESOURCE_SLOT_WAV, neural_sampler_spec,
 };
 pub use wav_recipe::{
     DFRM_FOURCC, MAX_RECIPE_BYTES, MAX_RIFF_CHUNKS, MAX_WAV_BYTES, WavError,
     compute_pre_tag_wav_sha256, decode_wav_with_recipe, encode_wav_24bit,
     encode_wav_24bit_with_digest, quantize_pcm24, quantize_sample_24bit,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use worker::{DEFAULT_IDLE_UNLOAD_TIMEOUT, JobHandle, SharedGenWorker};
 
 #[cfg(test)]
@@ -591,5 +596,87 @@ mod tests {
         assert_eq!(a32.sample_rate, 48_000);
         assert_eq!(a32.channels, 2);
         assert_eq!(&*a32.samples, &[0.25_f32, -0.75_f32]);
+    }
+
+    #[test]
+    fn resource_slot_1_request_submit_and_slot_2_wav_round_trip() {
+        let generator = Arc::new(MockGenerator::new(MockMode::Normal));
+        let worker = SharedGenWorker::acquire(
+            "slot1-slot2-roundtrip-test",
+            generator,
+            Duration::from_secs(30),
+        );
+        let factory = NeuralSamplerFactory::with_worker(worker);
+        let (mut node, _handle) = factory
+            .prepare_with_handle(&CustomNodeConfig::new(), 44_100.0, 256)
+            .unwrap();
+
+        let encode = |bytes: &[u8]| {
+            let meta = resource::encode_opaque_meta(bytes.len());
+            let mut data = vec![0.0_f32; resource::opaque_state_float_len(bytes.len())];
+            resource::encode_opaque_bytes_at(bytes, 0, &mut data);
+            (meta, data)
+        };
+        let export_bytes = |n: &NeuralSamplerNode, slot: u32| -> Vec<u8> {
+            let (ml, dl) = n
+                .export_resource(slot, resource::OPAQUE_STATE, 0, &mut [], &mut [])
+                .expect("probe must succeed");
+            let mut meta = vec![0.0_f32; ml];
+            let mut data = vec![0.0_f32; dl];
+            let _ = n
+                .export_resource(slot, resource::OPAQUE_STATE, 0, &mut meta, &mut data)
+                .expect("export must succeed");
+            let mut out = Vec::new();
+            assert!(resource::decode_opaque_bytes(&meta, &data, &mut out));
+            out
+        };
+
+        // Submit partial GenerationRequest JSON on slot 1.
+        let req_json = br#"{"instrument":"snare","prompt":"tight papery snare","seed":701}"#;
+        let (req_meta, req_data) = encode(req_json);
+        assert!(node.receive_resource(
+            RESOURCE_SLOT_REQUEST,
+            resource::OPAQUE_STATE,
+            &req_meta,
+            &req_data
+        ));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while node.meter(4).unwrap_or(0.0) < 1.0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(node.meter(3), Some(2.0)); // ready
+        let _ = process_block(&mut node, 128);
+
+        // Export status JSON on slot 1 and raw 24-bit DFRM WAV on slot 2.
+        let status_bytes = export_bytes(&node, RESOURCE_SLOT_REQUEST);
+        let status: serde_json::Value = serde_json::from_slice(&status_bytes).unwrap();
+        assert_eq!(status["hasBackend"], true);
+        assert_eq!(status["backend"], "mock-gen");
+        assert_eq!(status["status"], 2);
+        assert_eq!(status["frames"], 256);
+        assert_eq!(status["peaks"].as_array().unwrap().len(), 64);
+
+        let wav_bytes = export_bytes(&node, RESOURCE_SLOT_WAV);
+        assert!(wav_bytes.starts_with(b"RIFF"));
+
+        // Import raw DFRM WAV directly into a model-free node on slot 2 and trigger audio.
+        let mf_factory = NeuralSamplerFactory::model_free();
+        let (mut mf_node, _) = mf_factory
+            .prepare_with_handle(&CustomNodeConfig::new(), 44_100.0, 256)
+            .unwrap();
+        let (wm, wd) = encode(&wav_bytes);
+        assert!(mf_node.receive_resource(RESOURCE_SLOT_WAV, resource::OPAQUE_STATE, &wm, &wd));
+        mf_node.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 38,
+            velocity: 120,
+        });
+        let (l, r) = process_block(&mut mf_node, 256);
+        let peak = l.iter().chain(&r).fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+        assert!(
+            peak > 0.2,
+            "expected audible playback from slot-2 WAV, peak={peak}"
+        );
     }
 }

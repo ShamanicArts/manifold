@@ -119,6 +119,7 @@ export const musicalQuantizer = getPrimitive('musical-quantizer');
 export const neuralAmp = getPrimitive('neural-amp');
 export const neuralClassifier = getPrimitive('neural-classifier');
 export const neuralMlp = getPrimitive('neural-mlp');
+export const neuralSampler = getPrimitive('neural-sampler');
 export const noise = getPrimitive('noise');
 export const noiseGate = getPrimitive('noise-gate');
 export const oscillator = getPrimitive('oscillator');

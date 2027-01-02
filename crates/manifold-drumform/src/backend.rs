@@ -539,3 +539,72 @@ pub fn register_official(
     let factory = NeuralSamplerFactory::with_worker(worker);
     registry.register_or_match(factory)
 }
+
+/// Resolve the default `drumform-v1-f16.gguf` model path from `MANIFOLD_DRUMFORM_MODEL`
+/// or the standard per-user Manifold models directory.
+pub fn resolve_default_model_path() -> Option<std::path::PathBuf> {
+    if let Some(raw) = std::env::var_os("MANIFOLD_DRUMFORM_MODEL") {
+        let p = std::path::PathBuf::from(raw);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let filename = crate::DRUMFORM_V1_F16_FILENAME;
+    let mut candidates = Vec::new();
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        candidates.push(
+            std::path::PathBuf::from(xdg)
+                .join("manifold")
+                .join("models")
+                .join(filename),
+        );
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = std::path::PathBuf::from(home);
+        candidates.push(
+            home.join(".local")
+                .join("share")
+                .join("manifold")
+                .join("models")
+                .join(filename),
+        );
+        candidates.push(
+            home.join("Library")
+                .join("Application Support")
+                .join("Manifold")
+                .join("models")
+                .join(filename),
+        );
+    }
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            std::path::PathBuf::from(local_app_data)
+                .join("Manifold")
+                .join("models")
+                .join(filename),
+        );
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Register `manifold/neural-sampler` backed by [`NativeDrumformBackend`] when a
+/// verified GGUF model is discoverable via `MANIFOLD_DRUMFORM_MODEL` or the user
+/// models folder, falling back gracefully to [`NeuralSamplerFactory::model_free`]
+/// when no weights file is installed yet.
+pub fn register_official_from_env(registry: &mut NodeRegistry) -> Result<(), GraphError> {
+    let Some(model_path) = resolve_default_model_path() else {
+        return registry.register_or_match(NeuralSamplerFactory::model_free());
+    };
+    let device = std::env::var("MANIFOLD_DRUMFORM_DEVICE").unwrap_or_default();
+    let threads = std::env::var("MANIFOLD_DRUMFORM_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(0);
+    let config = DrumformConfig {
+        model_path,
+        device,
+        threads,
+        ..DrumformConfig::default()
+    };
+    register_official(registry, config)
+}

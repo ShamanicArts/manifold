@@ -132,7 +132,13 @@ export const PACK_TYPES_BY_ID = Object.freeze({
     'tempo-inference',
     'transport-state',
   ]),
-  'manifold-neural': Object.freeze(['ddsp-voice', 'neural-amp', 'neural-classifier', 'neural-mlp']),
+  'manifold-neural': Object.freeze([
+    'ddsp-voice',
+    'neural-amp',
+    'neural-classifier',
+    'neural-mlp',
+    'neural-sampler',
+  ]),
   // Standalone packs loaded explicitly by URL (no built-in catalog type maps here).
   'manifold-tape': Object.freeze([]),
   'manifold-analysis': Object.freeze([]),

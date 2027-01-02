@@ -353,4 +353,6 @@ export interface NamedParameters {
   'ddsp-voice': 'inputMode' | 'pitchShift' | 'harmonicGain' | 'noiseGain' | 'timbreBias' | 'clarityGate' | 'preset';
   /** onThresholdDb [2..24, def 9], offThresholdDb [0.5..12, def 3], noiseFloorDb [-80..-15, def -50], refractoryMs [15..150, def 45], minConfidence [0.3..0.95, def 0.6], oneEuroMinCutoff [0.2..10, def 1.2], oneEuroBeta [0..0.5, def 0.08], calibrationMode [int 0..1, def 0] */
   'neural-classifier': 'onThresholdDb' | 'offThresholdDb' | 'noiseFloorDb' | 'refractoryMs' | 'minConfidence' | 'oneEuroMinCutoff' | 'oneEuroBeta' | 'calibrationMode';
+  /** gain [0..2, def 1], tuneSemitones [-12..12, def 0], reloadEveryHit [int 0..1, def 0], variation [0..1, def 0.5], toneBassDb [-12..12, def 0], toneAirDb [-12..12, def 0], width [0..2, def 1], offlineWait [int 0..1, def 1] */
+  'neural-sampler': 'gain' | 'tuneSemitones' | 'reloadEveryHit' | 'variation' | 'toneBassDb' | 'toneAirDb' | 'width' | 'offlineWait';
 }

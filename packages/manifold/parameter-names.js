@@ -1565,4 +1565,14 @@ export const PARAMETER_NAMES = {
     6: 'oneEuroBeta',
     7: 'calibrationMode',
   },
+  'neural-sampler': {
+    0: 'gain',
+    1: 'tuneSemitones',
+    2: 'reloadEveryHit',
+    3: 'variation',
+    4: 'toneBassDb',
+    5: 'toneAirDb',
+    6: 'width',
+    7: 'offlineWait',
+  },
 };

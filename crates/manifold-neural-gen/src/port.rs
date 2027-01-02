@@ -18,6 +18,7 @@ pub const ONSET_PREROLL_FRAMES: usize = 8;
 
 /// Backend-agnostic generation request describing a single neural audio render.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GenerationRequest {
     pub instrument: String,
     pub prompt: String,

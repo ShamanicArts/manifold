@@ -23,7 +23,7 @@ use manifold_node::{GraphError, NodeRegistry};
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "native-ggml")]
-pub use backend::{NativeDrumformBackend, register_official};
+pub use backend::{NativeDrumformBackend, register_official, register_official_from_env};
 
 /// Native Drumform synthesis sample rate (44.1 kHz).
 pub const DRUMFORM_SAMPLE_RATE: u32 = 44_100;
@@ -56,7 +56,7 @@ pub const DRUMFORM_V1_F16_FILENAME: &str = "drumform-v1-f16.gguf";
 
 /// Official download URL for `drumform-v1-f16.gguf`.
 pub const DRUMFORM_V1_F16_URL: &str =
-    "https://huggingface.co/betweentwomidnights/drumform-v1/resolve/main/drumform-v1-f16.gguf";
+    "https://huggingface.co/thepatch/drumform-v1-GGUF/resolve/main/drumform-v1-f16.gguf";
 
 /// Verified [`ModelSpec`] for Drumform v1 FP16 weights.
 pub static DRUMFORM_V1_F16_SPEC: LazyLock<ModelSpec> = LazyLock::new(|| ModelSpec {

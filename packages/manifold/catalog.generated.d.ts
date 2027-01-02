@@ -1090,6 +1090,16 @@ export declare const PORT_CATALOG: {
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly unit?: string; readonly description?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];
     readonly capabilities: { readonly transfersLiveState: true; readonly transfersState: true };
   };
+  /** 12-voice lock-free real-time neural one-shot sampler with 24-tap sinc transposition, 8-take Reload-Every-Hit lookahead ring, RIFF 24-bit WAV + DFRM recipe recall (slot 0 MNS1 state, slot 1 GenerationRequest JSON/status, slot 2 raw DFRM WAV), and optional native Drumform GGML generation backend. (Pack: manifold-neural · Category: Neural Audio · Meters: 0: outputPeak, 1: readyUnheardTakes (0..8), 2: activeVoices (0..12), 3: genStatus (0=Idle,1=Generating,2=Ready,3=Error), 4: genVersion) */
+  readonly "neural-sampler": {
+    readonly code: 201;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "midi"; readonly signal: "midi" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }];
+    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly unit?: string; readonly description?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];
+    readonly capabilities: { readonly supportsNoteOccurrenceId: true; readonly supportsPanic: true; readonly transfersLiveState: true; readonly transfersState: true };
+  };
   /** Generates colored noise as an audio source. Polarity: color = 0.0 is bright white noise (16 kHz lowpass), color = 1.0 is dark filtered noise (600 Hz lowpass). stereoSpread = 0.0 outputs bit-exact mono (L == R), 1.0 (default) outputs independent stereo noise. (Pack: core · Category: Sources & voices) */
   readonly "noise": {
     readonly code: 13;

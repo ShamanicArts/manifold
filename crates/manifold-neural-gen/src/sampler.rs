@@ -9,19 +9,28 @@
 
 use std::any::Any;
 use std::f64::consts::PI;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Condvar, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 use crossbeam_queue::ArrayQueue;
 use manifold_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, EventKind, GraphError, NodeCapabilities, resource,
 };
+use serde::Serialize;
 
-use crate::port::{GeneratedAudio, GenerationRequest, NeuralAudioGenerator};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::port::NeuralAudioGenerator;
+use crate::port::{GeneratedAudio, GenerationRequest};
 use crate::wav_recipe::{DFRM_FOURCC, decode_wav_with_recipe, encode_wav_24bit};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::worker::{JobHandle, SharedGenWorker};
 
 /// Canonical `manifold-node-v1` type ID for the neural sampler node.
@@ -54,6 +63,21 @@ pub const CMD_SET_OFFLINE: u32 = 1;
 pub const CMD_RELOAD_NOW: u32 = 2;
 /// Command opcode: clear lookahead takes (retiring audio off-thread).
 pub const CMD_CLEAR_TAKES: u32 = 3;
+
+/// `resource::OPAQUE_STATE` slot `0`: full `MNS1` state save/restore (params + 24-bit `DFRM` WAV).
+pub const RESOURCE_SLOT_STATE: u32 = 0;
+/// `resource::OPAQUE_STATE` slot `1`: `GenerationRequest` JSON submit / status + waveform peaks export.
+pub const RESOURCE_SLOT_REQUEST: u32 = 1;
+/// `resource::OPAQUE_STATE` slot `2`: raw RIFF `.wav` (with optional `DFRM` chunk) import / 24-bit export.
+pub const RESOURCE_SLOT_WAV: u32 = 2;
+
+const GEN_STATUS_IDLE: u32 = 0;
+#[cfg(not(target_arch = "wasm32"))]
+const GEN_STATUS_GENERATING: u32 = 1;
+const GEN_STATUS_READY: u32 = 2;
+#[cfg(not(target_arch = "wasm32"))]
+const GEN_STATUS_ERROR: u32 = 3;
+const STATUS_WAVEFORM_BINS: usize = 64;
 
 const SINC_TAPS: usize = 24;
 const SINC_HALF: isize = 11;
@@ -153,11 +177,13 @@ impl AudioTake {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct OfflineSync {
     refill_needed: bool,
     take_seq: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct RefillConfigState {
     base_request: Option<GenerationRequest>,
     take_struck: [Option<Arc<AtomicU64>>; LOOKAHEAD_TAKES],
@@ -167,6 +193,7 @@ struct RefillConfigState {
 }
 
 struct SamplerExchange {
+    #[cfg(not(target_arch = "wasm32"))]
     instance_id: u64,
     incoming_active: ArrayQueue<AudioTake>,
     incoming_takes: ArrayQueue<(usize, AudioTake)>,
@@ -174,15 +201,25 @@ struct SamplerExchange {
     reload_every_hit: AtomicBool,
     variation_bits: AtomicU32,
     clear_takes_flag: AtomicBool,
+    gen_status: AtomicU32,
+    gen_version: AtomicU32,
     has_backend: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    last_error: Mutex<Option<String>>,
+    #[cfg(not(target_arch = "wasm32"))]
     offline_lock: Mutex<OfflineSync>,
+    #[cfg(not(target_arch = "wasm32"))]
     offline_cv: Condvar,
+    #[cfg(not(target_arch = "wasm32"))]
     refill_state: Mutex<RefillConfigState>,
+    #[cfg(not(target_arch = "wasm32"))]
     refill_wake: Condvar,
+    #[cfg(not(target_arch = "wasm32"))]
     worker: Option<Arc<SharedGenWorker>>,
 }
 
 impl SamplerExchange {
+    #[cfg(not(target_arch = "wasm32"))]
     fn new(worker: Option<Arc<SharedGenWorker>>) -> Arc<Self> {
         let has_backend = worker.is_some();
         Arc::new(Self {
@@ -193,7 +230,10 @@ impl SamplerExchange {
             reload_every_hit: AtomicBool::new(false),
             variation_bits: AtomicU32::new(0.5_f32.to_bits()),
             clear_takes_flag: AtomicBool::new(false),
+            gen_status: AtomicU32::new(GEN_STATUS_IDLE),
+            gen_version: AtomicU32::new(0),
             has_backend,
+            last_error: Mutex::new(None),
             offline_lock: Mutex::new(OfflineSync {
                 refill_needed: false,
                 take_seq: 0,
@@ -211,6 +251,22 @@ impl SamplerExchange {
         })
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn new_model_free() -> Arc<Self> {
+        let _ = NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
+        Arc::new(Self {
+            incoming_active: ArrayQueue::new(MAX_AUDIO_SLOTS),
+            incoming_takes: ArrayQueue::new(MAX_AUDIO_SLOTS),
+            retired: ArrayQueue::new(MAX_AUDIO_SLOTS * 2),
+            reload_every_hit: AtomicBool::new(false),
+            variation_bits: AtomicU32::new(0.5_f32.to_bits()),
+            clear_takes_flag: AtomicBool::new(false),
+            gen_status: AtomicU32::new(GEN_STATUS_IDLE),
+            gen_version: AtomicU32::new(0),
+            has_backend: false,
+        })
+    }
+
     fn drain_retired(&self) -> usize {
         let mut count = 0usize;
         while self.retired.pop().is_some() {
@@ -219,18 +275,37 @@ impl SamplerExchange {
         count
     }
 
+    fn mark_ready(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            *self.last_error.lock().unwrap() = None;
+        }
+        self.gen_status.store(GEN_STATUS_READY, Ordering::Release);
+        self.gen_version.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mark_error(&self, message: String) {
+        *self.last_error.lock().unwrap() = Some(message);
+        self.gen_status.store(GEN_STATUS_ERROR, Ordering::Release);
+        self.gen_version.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn notify_take_published(&self) {
         let mut guard = self.offline_lock.lock().unwrap();
         guard.take_seq = guard.take_seq.wrapping_add(1);
         self.offline_cv.notify_all();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn wake_refill(&self) {
         let mut guard = self.refill_state.lock().unwrap();
         let _ = &mut *guard;
         self.refill_wake.notify_all();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn request_offline_refill_and_wait(&self, timeout: Duration) -> bool {
         if !self.has_backend {
             return false;
@@ -262,11 +337,13 @@ impl SamplerExchange {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct RefillThreadGuard {
     exchange: Arc<SamplerExchange>,
     thread: Option<JoinHandle<()>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl RefillThreadGuard {
     fn spawn(exchange: Arc<SamplerExchange>) -> Self {
         let thread_exchange = Arc::clone(&exchange);
@@ -281,6 +358,7 @@ impl RefillThreadGuard {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for RefillThreadGuard {
     fn drop(&mut self) {
         {
@@ -298,6 +376,7 @@ impl Drop for RefillThreadGuard {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn derive_varied_request(base: &GenerationRequest, seq: u64, variation: f32) -> GenerationRequest {
     let mut req = base.clone();
     let step = seq.wrapping_mul(7_919).wrapping_add(1);
@@ -311,6 +390,7 @@ fn derive_varied_request(base: &GenerationRequest, seq: u64, variation: f32) -> 
     req
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn refill_loop(exchange: Arc<SamplerExchange>) {
     let Some(worker) = exchange.worker.clone() else {
         return;
@@ -390,6 +470,7 @@ fn refill_loop(exchange: Arc<SamplerExchange>) {
 #[derive(Clone)]
 pub struct NeuralSamplerHandle {
     exchange: Arc<SamplerExchange>,
+    #[cfg(not(target_arch = "wasm32"))]
     _refill: Option<Arc<RefillThreadGuard>>,
 }
 
@@ -397,14 +478,20 @@ impl NeuralSamplerHandle {
     /// Publish a ready [`GeneratedAudio`] as the active hit (draining retired takes off-thread).
     pub fn publish_active(&self, audio: Arc<GeneratedAudio>) -> bool {
         self.exchange.drain_retired();
-        self.exchange
+        let ok = self
+            .exchange
             .incoming_active
             .push(AudioTake::new(audio))
-            .is_ok()
+            .is_ok();
+        if ok {
+            self.exchange.mark_ready();
+        }
+        ok
     }
 
     /// Publish a ready [`GeneratedAudio`] directly into lookahead ring index `0..8`.
     /// Returns the atomic strike counter (`0` = unheard) if queued.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn publish_take(
         &self,
         ring_index: usize,
@@ -435,6 +522,7 @@ impl NeuralSamplerHandle {
     }
 
     /// Configure the base [`GenerationRequest`] used for primary generation and lookahead refills.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_base_request(&self, request: GenerationRequest) {
         {
             let mut state = self.exchange.refill_state.lock().unwrap();
@@ -448,6 +536,7 @@ impl NeuralSamplerHandle {
     }
 
     /// Enable automatic background 8-take lookahead refills for `base_request`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn enable_lookahead_refill(&self, base_request: GenerationRequest) {
         self.exchange
             .reload_every_hit
@@ -457,20 +546,30 @@ impl NeuralSamplerHandle {
 
     /// Submit an immediate generation job for `request` on the attached [`SharedGenWorker`]
     /// and publish the finished audio into the sampler's active slot automatically.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn request_generate(&self, request: GenerationRequest) -> Option<JobHandle> {
         let worker = self.exchange.worker.as_ref()?;
         {
             let mut state = self.exchange.refill_state.lock().unwrap();
             state.base_request = Some(request.clone());
         }
+        self.exchange
+            .gen_status
+            .store(GEN_STATUS_GENERATING, Ordering::Release);
         let ex = Arc::clone(&self.exchange);
         let handle =
             worker.submit_observed(self.exchange.instance_id, 0, request, move |outcome| {
                 ex.drain_retired();
-                if let Ok(audio) = outcome {
-                    let _ = ex
-                        .incoming_active
-                        .push(AudioTake::new(Arc::new(audio.clone())));
+                match outcome {
+                    Ok(audio) => {
+                        let _ = ex
+                            .incoming_active
+                            .push(AudioTake::new(Arc::new(audio.clone())));
+                        ex.mark_ready();
+                    }
+                    Err(err) => {
+                        ex.mark_error(err.to_string());
+                    }
                 }
             });
         Some(handle)
@@ -675,6 +774,7 @@ pub struct NeuralSamplerNode {
     sample_rate: f32,
     sinc: SincTable,
     exchange: Arc<SamplerExchange>,
+    #[cfg(not(target_arch = "wasm32"))]
     _refill: Option<Arc<RefillThreadGuard>>,
 
     // Fixed 16-slot immutable audio pool owned exclusively by the audio thread.
@@ -711,6 +811,7 @@ pub struct NeuralSamplerNode {
 }
 
 impl NeuralSamplerNode {
+    #[cfg(not(target_arch = "wasm32"))]
     fn new(sample_rate: f32, worker: Option<Arc<SharedGenWorker>>) -> (Self, NeuralSamplerHandle) {
         let exchange = SamplerExchange::new(worker);
         let refill = if exchange.has_backend {
@@ -722,7 +823,24 @@ impl NeuralSamplerNode {
             exchange: Arc::clone(&exchange),
             _refill: refill.clone(),
         };
+        Self::finish_new(sample_rate, exchange, refill, handle)
+    }
 
+    #[cfg(target_arch = "wasm32")]
+    fn new_model_free(sample_rate: f32) -> (Self, NeuralSamplerHandle) {
+        let exchange = SamplerExchange::new_model_free();
+        let handle = NeuralSamplerHandle {
+            exchange: Arc::clone(&exchange),
+        };
+        Self::finish_new(sample_rate, exchange, handle)
+    }
+
+    fn finish_new(
+        sample_rate: f32,
+        exchange: Arc<SamplerExchange>,
+        #[cfg(not(target_arch = "wasm32"))] refill: Option<Arc<RefillThreadGuard>>,
+        handle: NeuralSamplerHandle,
+    ) -> (Self, NeuralSamplerHandle) {
         let mut bass_shelf = StereoBiquad::default();
         bass_shelf.set_low_shelf(sample_rate, 120.0, 0.0);
         let mut air_shelf = StereoBiquad::default();
@@ -732,6 +850,7 @@ impl NeuralSamplerNode {
             sample_rate,
             sinc: SincTable::build(),
             exchange,
+            #[cfg(not(target_arch = "wasm32"))]
             _refill: refill,
             slots: std::array::from_fn(|_| None),
             active_slot: None,
@@ -903,6 +1022,7 @@ impl NeuralSamplerNode {
             }
 
             // Offline bounce mode: wait boundedly for the worker to publish a fresh unique take.
+            #[cfg(not(target_arch = "wasm32"))]
             if self.is_offline && self.offline_wait >= 0.5 && self.exchange.has_backend {
                 let deadline = Instant::now() + self.offline_wait_timeout;
                 loop {
@@ -943,6 +1063,7 @@ impl NeuralSamplerNode {
             .or_else(|| self.find_any_lookahead().map(|(_, s)| s))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn free_oldest_voice_slot_offline(&mut self) {
         let mut oldest: Option<(usize, u64)> = None;
         for (i, voice) in self.voices.iter().enumerate() {
@@ -1083,8 +1204,165 @@ impl NeuralSamplerNode {
         if let Some(audio) = decoded_audio {
             self.slots[0] = Some(AudioTake::new(audio));
             self.active_slot = Some(0);
+            self.exchange.mark_ready();
         }
         true
+    }
+
+    fn install_wav_bytes(&mut self, bytes: &[u8]) -> bool {
+        let Ok((audio, _)) = decode_wav_with_recipe(bytes, DFRM_FOURCC) else {
+            return false;
+        };
+        let take = AudioTake::new(Arc::new(audio));
+        if self.exchange.incoming_active.push(take).is_ok() {
+            self.sync_incoming_rt();
+            self.exchange.drain_retired();
+            self.exchange.mark_ready();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn submit_request_json(&mut self, bytes: &[u8]) -> bool {
+        let Ok(req) = serde_json::from_slice::<GenerationRequest>(bytes) else {
+            return false;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(worker) = &self.exchange.worker else {
+                return false;
+            };
+            {
+                let mut state = self.exchange.refill_state.lock().unwrap();
+                state.base_request = Some(req.clone());
+                for slot in 0..LOOKAHEAD_TAKES {
+                    state.take_struck[slot] = None;
+                    state.in_flight[slot] = false;
+                }
+            }
+            self.exchange
+                .gen_status
+                .store(GEN_STATUS_GENERATING, Ordering::Release);
+            let ex = Arc::clone(&self.exchange);
+            worker.submit_with_callback(self.exchange.instance_id, 0, req, move |res| {
+                ex.drain_retired();
+                match res {
+                    Ok(audio) => {
+                        let _ = ex.incoming_active.push(AudioTake::new(Arc::new(audio)));
+                        ex.mark_ready();
+                    }
+                    Err(err) => {
+                        ex.mark_error(err.to_string());
+                    }
+                }
+            });
+            self.exchange.wake_refill();
+            true
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = req;
+            false
+        }
+    }
+
+    fn export_status_json(&self) -> Option<Vec<u8>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct StatusSnapshot<'a> {
+            has_backend: bool,
+            backend: &'a str,
+            status: u32,
+            version: u32,
+            error: Option<String>,
+            ready_takes: usize,
+            active_voices: usize,
+            sample_rate: u32,
+            frames: usize,
+            onset_frame: usize,
+            audio_sha256: &'a str,
+            recipe: &'a str,
+            peaks: Vec<f32>,
+        }
+
+        let ready_takes = self
+            .lookahead_slots
+            .iter()
+            .flatten()
+            .filter(|&&idx| {
+                self.slots[idx]
+                    .as_ref()
+                    .is_some_and(|t| t.struck.load(Ordering::Acquire) == 0)
+            })
+            .count();
+        let active_voices = self.voices.iter().filter(|v| v.active).count();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let backend_name: &str = self
+            .exchange
+            .worker
+            .as_ref()
+            .map_or("model-free", |w| w.backend_name());
+        #[cfg(target_arch = "wasm32")]
+        let backend_name: &str = "model-free";
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let error = self.exchange.last_error.lock().unwrap().clone();
+        #[cfg(target_arch = "wasm32")]
+        let error: Option<String> = None;
+
+        let (sample_rate, frames, onset_frame, audio_sha256, recipe, peaks) =
+            if let Some(audio) = self.active_audio() {
+                let total_frames = audio.frames();
+                let ch = usize::from(audio.channels).max(1);
+                let mut peaks = Vec::with_capacity(STATUS_WAVEFORM_BINS);
+                if total_frames > 0 {
+                    for bin in 0..STATUS_WAVEFORM_BINS {
+                        let f0 = (bin * total_frames) / STATUS_WAVEFORM_BINS;
+                        let f1 = (((bin + 1) * total_frames) / STATUS_WAVEFORM_BINS)
+                            .max(f0 + 1)
+                            .min(total_frames);
+                        let mut p = 0.0_f32;
+                        for frame in f0..f1 {
+                            let base = frame * ch;
+                            for c in 0..ch {
+                                if let Some(&s) = audio.samples.get(base + c) {
+                                    p = p.max(s.abs());
+                                }
+                            }
+                        }
+                        peaks.push((p * 10_000.0).round() / 10_000.0);
+                    }
+                }
+                (
+                    audio.sample_rate,
+                    total_frames,
+                    audio.onset_frame,
+                    audio.audio_sha256.as_str(),
+                    audio.recipe_json.as_str(),
+                    peaks,
+                )
+            } else {
+                (0, 0, 0, "", "", Vec::new())
+            };
+
+        serde_json::to_vec(&StatusSnapshot {
+            has_backend: self.exchange.has_backend,
+            backend: backend_name,
+            status: self.exchange.gen_status.load(Ordering::Acquire),
+            version: self.exchange.gen_version.load(Ordering::Acquire),
+            error,
+            ready_takes,
+            active_voices,
+            sample_rate,
+            frames,
+            onset_frame,
+            audio_sha256,
+            recipe,
+            peaks,
+        })
+        .ok()
     }
 }
 
@@ -1305,6 +1583,8 @@ impl CustomNode for NeuralSamplerNode {
                 let active_voices = self.voices.iter().filter(|v| v.active).count();
                 Some(active_voices as f32)
             }
+            3 => Some(self.exchange.gen_status.load(Ordering::Acquire) as f32),
+            4 => Some(self.exchange.gen_version.load(Ordering::Acquire) as f32),
             _ => None,
         }
     }
@@ -1331,6 +1611,7 @@ impl CustomNode for NeuralSamplerNode {
                 true
             }
             CMD_RELOAD_NOW => {
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(worker) = &self.exchange.worker {
                     let base = self
                         .exchange
@@ -1340,6 +1621,9 @@ impl CustomNode for NeuralSamplerNode {
                         .base_request
                         .clone();
                     if let Some(req) = base {
+                        self.exchange
+                            .gen_status
+                            .store(GEN_STATUS_GENERATING, Ordering::Release);
                         let ex = Arc::clone(&self.exchange);
                         worker.submit_with_callback(
                             self.exchange.instance_id,
@@ -1347,9 +1631,16 @@ impl CustomNode for NeuralSamplerNode {
                             req,
                             move |res| {
                                 ex.drain_retired();
-                                if let Ok(audio) = res {
-                                    let _ =
-                                        ex.incoming_active.push(AudioTake::new(Arc::new(audio)));
+                                match res {
+                                    Ok(audio) => {
+                                        let _ = ex
+                                            .incoming_active
+                                            .push(AudioTake::new(Arc::new(audio)));
+                                        ex.mark_ready();
+                                    }
+                                    Err(err) => {
+                                        ex.mark_error(err.to_string());
+                                    }
                                 }
                             },
                         );
@@ -1362,10 +1653,13 @@ impl CustomNode for NeuralSamplerNode {
                 self.exchange
                     .clear_takes_flag
                     .store(true, Ordering::Release);
-                let mut state = self.exchange.refill_state.lock().unwrap();
-                for slot in 0..LOOKAHEAD_TAKES {
-                    state.take_struck[slot] = None;
-                    state.in_flight[slot] = false;
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let mut state = self.exchange.refill_state.lock().unwrap();
+                    for slot in 0..LOOKAHEAD_TAKES {
+                        state.take_struck[slot] = None;
+                        state.in_flight[slot] = false;
+                    }
                 }
                 true
             }
@@ -1374,14 +1668,19 @@ impl CustomNode for NeuralSamplerNode {
     }
 
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
-        if slot != 0 || kind != resource::OPAQUE_STATE {
+        if kind != resource::OPAQUE_STATE {
             return false;
         }
         let mut bytes = Vec::new();
         if !resource::decode_opaque_bytes(meta, data, &mut bytes) {
             return false;
         }
-        self.decode_opaque_state(&bytes)
+        match slot {
+            RESOURCE_SLOT_STATE => self.decode_opaque_state(&bytes),
+            RESOURCE_SLOT_REQUEST => self.submit_request_json(&bytes),
+            RESOURCE_SLOT_WAV => self.install_wav_bytes(&bytes),
+            _ => false,
+        }
     }
 
     fn export_resource(
@@ -1392,10 +1691,18 @@ impl CustomNode for NeuralSamplerNode {
         meta_out: &mut [f32],
         data_out: &mut [f32],
     ) -> Option<(usize, usize)> {
-        if slot != 0 || kind != resource::OPAQUE_STATE {
+        if kind != resource::OPAQUE_STATE {
             return None;
         }
-        let bytes = self.encode_opaque_state()?;
+        let bytes = match slot {
+            RESOURCE_SLOT_STATE => self.encode_opaque_state()?,
+            RESOURCE_SLOT_REQUEST => self.export_status_json()?,
+            RESOURCE_SLOT_WAV => {
+                let audio = self.active_audio()?;
+                encode_wav_24bit(audio, Some(DFRM_FOURCC)).ok()?
+            }
+            _ => return None,
+        };
         let total_floats = resource::opaque_state_float_len(bytes.len());
         if meta_out.is_empty() && data_out.is_empty() {
             return Some((2, total_floats));
@@ -1412,6 +1719,7 @@ impl CustomNode for NeuralSamplerNode {
             return false;
         };
         std::mem::swap(&mut self.exchange, &mut prev.exchange);
+        #[cfg(not(target_arch = "wasm32"))]
         std::mem::swap(&mut self._refill, &mut prev._refill);
         std::mem::swap(&mut self.slots, &mut prev.slots);
         std::mem::swap(&mut self.active_slot, &mut prev.active_slot);
@@ -1445,6 +1753,7 @@ impl CustomNode for NeuralSamplerNode {
 /// `CustomNodeFactory` for `manifold/neural-sampler`.
 pub struct NeuralSamplerFactory {
     spec: CustomNodeSpec,
+    #[cfg(not(target_arch = "wasm32"))]
     worker: Option<Arc<SharedGenWorker>>,
 }
 
@@ -1454,11 +1763,13 @@ impl NeuralSamplerFactory {
     pub fn model_free() -> Self {
         Self {
             spec: neural_sampler_spec(),
+            #[cfg(not(target_arch = "wasm32"))]
             worker: None,
         }
     }
 
     /// Construct a factory backed by an existing [`SharedGenWorker`].
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_worker(worker: Arc<SharedGenWorker>) -> Self {
         Self {
             spec: neural_sampler_spec(),
@@ -1467,6 +1778,7 @@ impl NeuralSamplerFactory {
     }
 
     /// Construct a factory acquiring a process-wide [`SharedGenWorker`] for `worker_key`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_generator(
         worker_key: impl Into<String>,
         generator: Arc<dyn NeuralAudioGenerator>,
@@ -1489,7 +1801,10 @@ impl NeuralSamplerFactory {
         if max_frames == 0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
             return Err(GraphError::InvalidPreparation);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let (mut node, handle) = NeuralSamplerNode::new(sample_rate, self.worker.clone());
+        #[cfg(target_arch = "wasm32")]
+        let (mut node, handle) = NeuralSamplerNode::new_model_free(sample_rate);
         for param in &self.spec.parameters {
             if let Some(value) = config.get_f32(&param.name) {
                 let _ = node.set_parameter(param.id, value);
