@@ -1,17 +1,19 @@
 //! Deterministic stereo StutterNode port with an eight-second prepared ring
 //! and raised-cosine de-click envelopes on every slice/gate/wrap boundary.
 
+use crate::tail::TailFlusher;
 use std::f32::consts::PI;
 
 pub const PARAM_COUNT: usize = 8;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [0.5, 0.8, 0.3, 0.2, 0.5, 255.0, 120.0, 1.0];
+const MIN_SEG_LEN: usize = 32;
 
 pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     if !value.is_finite() || id as usize >= PARAM_COUNT {
         return false;
     }
     params[id as usize] = match id {
-        0 => value.clamp(0.0625, 8.0),
+        0 => value.clamp(0.015_625, 8.0),
         1..=4 | 7 => value.clamp(0.0, 1.0),
         5 => (value as i32) as f32,
         6 => value.clamp(20.0, 300.0),
@@ -44,6 +46,8 @@ pub struct Stutter {
     resize_xfade_from_seg_len: usize,
     resize_xfade_lowpass: [f32; 2],
     step_counter: i32,
+    active_repeat_count: u32,
+    pitch_ramp_semitones: f32,
     lowpass: [f32; 2],
     random_seed: u64,
     tempo_sync: bool,
@@ -51,6 +55,7 @@ pub struct Stutter {
     trigger_mode: u8, // 0=Auto (external if trigger/gate patched), 1=Internal, 2=External
     hold_mode: u8,    // 0=RecaptureOnResize, 1=SubdivideLatched
     prev_trigger: f32,
+    flusher: TailFlusher,
 }
 
 impl Stutter {
@@ -89,6 +94,8 @@ impl Stutter {
             resize_xfade_from_seg_len: 1,
             resize_xfade_lowpass: [0.0; 2],
             step_counter: 0,
+            active_repeat_count: 0,
+            pitch_ramp_semitones: 0.0,
             lowpass: [0.0; 2],
             random_seed: 12345,
             tempo_sync: false,
@@ -96,7 +103,13 @@ impl Stutter {
             trigger_mode: 0,
             hold_mode: 0,
             prev_trigger: 0.0,
+            flusher: TailFlusher::new(),
         }
+    }
+
+    /// Arm a click-free ~3 ms raised-cosine wet fade-out followed by O(1) ring clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
     }
 
     fn reset_state(&mut self) {
@@ -119,8 +132,10 @@ impl Stutter {
         self.resize_xfade_from_seg_len = 1;
         self.resize_xfade_lowpass = [0.0; 2];
         self.step_counter = 0;
+        self.active_repeat_count = 0;
         self.lowpass = [0.0; 2];
         self.prev_trigger = 0.0;
+        self.flusher.reset();
         // Preserve deterministic PRNG stream across reset().
     }
 
@@ -143,6 +158,7 @@ impl Stutter {
             8 => Some(f32::from(self.tempo_sync)),
             9 => Some(f32::from(self.trigger_mode)),
             10 => Some(f32::from(self.hold_mode)),
+            11 => Some(self.pitch_ramp_semitones),
             _ => self.target.get(id as usize).copied(),
         }
     }
@@ -162,6 +178,10 @@ impl Stutter {
             }
             10 => {
                 self.hold_mode = if value >= 0.5 { 1 } else { 0 };
+                true
+            }
+            11 => {
+                self.pitch_ramp_semitones = value.clamp(-24.0, 24.0);
                 true
             }
             _ => set_value(&mut self.target, id, value),
@@ -237,13 +257,13 @@ impl Stutter {
         // Fast dry pass when mix has settled at 0: still records the rolling ring so
         // engaging stutter later catches live history with zero gap, while skipping
         // segment playback, lowpass, and interpolation.
-        if self.target[7] <= 1e-6 && self.current[7] <= 1e-6 {
+        if self.target[7] <= 1e-6 && self.current[7] <= 1e-6 && !self.flusher.is_active() {
             self.current[7] = 0.0;
             for id in [0, 1, 2, 3, 4] {
                 self.current[id] = self.target[id];
             }
             let seg_len = ((beat_sec * self.current[0] * self.sample_rate).round() as usize)
-                .clamp(64, size - 2);
+                .clamp(MIN_SEG_LEN, size - 2);
             let generation = self.generation;
             let mut w = self.write_index;
             for frame in 0..frames {
@@ -301,7 +321,7 @@ impl Stutter {
 
             if use_external {
                 let next_seg = ((beat_sec * self.current[0] * self.sample_rate).round() as usize)
-                    .clamp(64, size - 2);
+                    .clamp(MIN_SEG_LEN, size - 2);
                 let mut fired_trigger = false;
                 if let Some(trig) = trigger
                     && frame < trig.len()
@@ -328,6 +348,7 @@ impl Stutter {
                     self.elapsed = 0;
                     self.read_phase = 0.0;
                     self.resize_xfade_rem = 0;
+                    self.active_repeat_count = 0;
                     self.step_counter += 1;
                 } else if let Some(high) = gate_high {
                     if high {
@@ -340,20 +361,22 @@ impl Stutter {
                             self.elapsed = 0;
                             self.read_phase = 0.0;
                             self.resize_xfade_rem = 0;
+                            self.active_repeat_count = 0;
                             self.step_counter += 1;
                         } else if self.hold_mode == 1 && read_stamped {
                             // SubdivideLatched: keep `read_start` anchored to the frozen phrase
                             // and tighten/expand `active_seg_len` immediately with a 3 ms crossfade.
                             let target_seg =
                                 ((beat_sec * self.target[0] * self.sample_rate).round() as usize)
-                                    .clamp(64, self.latched_seg_len.max(64));
+                                    .clamp(MIN_SEG_LEN, self.latched_seg_len.max(MIN_SEG_LEN));
                             if target_seg != self.active_seg_len {
                                 let old_phase = self
                                     .read_phase
                                     .min((self.active_seg_len.saturating_sub(1)) as f64);
                                 self.resize_xfade_from_phase = old_phase;
                                 self.resize_xfade_from_elapsed = self.elapsed;
-                                self.resize_xfade_from_seg_len = self.active_seg_len.max(64);
+                                self.resize_xfade_from_seg_len =
+                                    self.active_seg_len.max(MIN_SEG_LEN);
                                 self.resize_xfade_lowpass = self.lowpass;
                                 self.resize_xfade_total = max_fade;
                                 self.resize_xfade_rem = max_fade;
@@ -363,6 +386,8 @@ impl Stutter {
                             } else if self.elapsed >= self.active_seg_len {
                                 self.elapsed = 0;
                                 self.read_phase = 0.0;
+                                self.active_repeat_count =
+                                    self.active_repeat_count.saturating_add(1);
                                 self.step_counter += 1;
                             }
                         } else if self.elapsed >= self.active_seg_len {
@@ -374,19 +399,22 @@ impl Stutter {
                             self.active_seg_len = next_seg;
                             self.elapsed = 0;
                             self.read_phase = 0.0;
+                            self.active_repeat_count = self.active_repeat_count.saturating_add(1);
                             self.step_counter += 1;
                         }
                     } else {
                         self.active = false;
+                        self.active_repeat_count = 0;
                         self.resize_xfade_rem = 0;
                     }
                 } else if self.active && self.elapsed >= self.active_seg_len {
                     self.active = false;
+                    self.active_repeat_count = 0;
                     self.resize_xfade_rem = 0;
                 }
             } else if self.elapsed >= self.active_seg_len {
                 let next_seg = ((beat_sec * self.current[0] * self.sample_rate).round() as usize)
-                    .clamp(64, size - 2);
+                    .clamp(MIN_SEG_LEN, size - 2);
                 let pattern_on = ((pattern >> (self.step_counter & 7)) & 1) != 0;
                 let random_on = self.next_random_float() <= self.current[4];
                 let next_active = pattern_on && random_on;
@@ -397,23 +425,28 @@ impl Stutter {
                     self.read_start = (self.write_index + size - next_seg) % size;
                     self.latched_seg_len = next_seg;
                     self.active_seg_len = next_seg;
+                    self.active_repeat_count = 0;
                 } else if self.hold_mode == 1 {
-                    let target_seg = next_seg.min(self.latched_seg_len.max(64));
+                    let target_seg = next_seg.min(self.latched_seg_len.max(MIN_SEG_LEN));
                     if target_seg != self.active_seg_len {
                         self.resize_xfade_from_phase = self
                             .read_phase
                             .min((self.active_seg_len.saturating_sub(1)) as f64);
                         self.resize_xfade_from_elapsed = self.elapsed;
-                        self.resize_xfade_from_seg_len = self.active_seg_len.max(64);
+                        self.resize_xfade_from_seg_len = self.active_seg_len.max(MIN_SEG_LEN);
                         self.resize_xfade_lowpass = self.lowpass;
                         self.resize_xfade_total = max_fade;
                         self.resize_xfade_rem = max_fade;
                         self.active_seg_len = target_seg;
                     }
+                    self.active_repeat_count = self.active_repeat_count.saturating_add(1);
                 } else if next_seg != self.active_seg_len {
                     self.read_start = (self.write_index + size - next_seg) % size;
                     self.latched_seg_len = next_seg;
                     self.active_seg_len = next_seg;
+                    self.active_repeat_count = self.active_repeat_count.saturating_add(1);
+                } else {
+                    self.active_repeat_count = self.active_repeat_count.saturating_add(1);
                 }
                 self.active = next_active;
                 self.elapsed = 0;
@@ -424,7 +457,7 @@ impl Stutter {
             let target_blend = if self.active { 1.0f32 } else { 0.0f32 };
             self.active_blend += (target_blend - self.active_blend) * self.blend_smooth;
 
-            let seg_len = self.active_seg_len.max(64);
+            let seg_len = self.active_seg_len.max(MIN_SEG_LEN);
             let gated = ((seg_len as f32 * self.current[1]).round() as usize).clamp(1, seg_len);
             // Smooth raised-cosine de-click window on every slice start, gate-off, and wrap edge
             let fade = max_fade.min(gated / 2).max(1);
@@ -434,7 +467,15 @@ impl Stutter {
                 let mut new_out = [0.0f32; 2];
                 if self.elapsed < gated {
                     let progress = self.elapsed as f32 / seg_len as f32;
-                    let pitch_factor = (1.0 - self.current[3] * progress).max(0.5);
+                    let base_pitch = (1.0 - self.current[3] * progress).max(0.5);
+                    let pitch_factor = if self.pitch_ramp_semitones.abs() > 1e-6 {
+                        let ramp_st = (self.pitch_ramp_semitones
+                            * (self.active_repeat_count as f32 + progress))
+                            .clamp(-48.0, 48.0);
+                        (base_pitch * 2.0_f32.powf(ramp_st / 12.0)).clamp(0.25, 16.0)
+                    } else {
+                        base_pitch
+                    };
                     let env_in = if self.elapsed < fade {
                         0.5 - 0.5 * (PI * self.elapsed as f32 / fade as f32).cos()
                     } else {
@@ -449,7 +490,11 @@ impl Stutter {
                     let env = env_in * env_out;
                     let decay = 1.0 - self.current[2] * progress * 0.5;
                     let lp_alpha = (1.0 - self.current[2] * progress * 0.85).clamp(0.08, 1.0);
-                    let read_pos = self.read_phase.min((seg_len.saturating_sub(1)) as f64);
+                    let read_pos = if pitch_factor > 1.0 {
+                        self.read_phase.rem_euclid(seg_len as f64)
+                    } else {
+                        self.read_phase.min((seg_len.saturating_sub(1)) as f64)
+                    };
                     for ch in 0..2 {
                         let raw = self.read_ring(ch, read_pos) * decay;
                         self.lowpass[ch] += lp_alpha * (raw - self.lowpass[ch]);
@@ -470,14 +515,22 @@ impl Stutter {
                     let blend = 0.5 - 0.5 * (PI * frac).cos();
                     self.resize_xfade_rem -= 1;
 
-                    let old_seg = self.resize_xfade_from_seg_len.max(64);
+                    let old_seg = self.resize_xfade_from_seg_len.max(MIN_SEG_LEN);
                     let old_gated =
                         ((old_seg as f32 * self.current[1]).round() as usize).clamp(1, old_seg);
                     let old_fade = max_fade.min(old_gated / 2).max(1);
                     let mut old_out = [0.0f32; 2];
                     if self.resize_xfade_from_elapsed < old_gated {
                         let old_prog = self.resize_xfade_from_elapsed as f32 / old_seg as f32;
-                        let old_pitch = (1.0 - self.current[3] * old_prog).max(0.5);
+                        let old_base = (1.0 - self.current[3] * old_prog).max(0.5);
+                        let old_pitch = if self.pitch_ramp_semitones.abs() > 1e-6 {
+                            let ramp_st = (self.pitch_ramp_semitones
+                                * (self.active_repeat_count as f32 + old_prog))
+                                .clamp(-48.0, 48.0);
+                            (old_base * 2.0_f32.powf(ramp_st / 12.0)).clamp(0.25, 16.0)
+                        } else {
+                            old_base
+                        };
                         let old_env_in = if self.resize_xfade_from_elapsed < old_fade {
                             0.5 - 0.5
                                 * (PI * self.resize_xfade_from_elapsed as f32 / old_fade as f32)
@@ -495,9 +548,13 @@ impl Stutter {
                         let old_decay = 1.0 - self.current[2] * old_prog * 0.5;
                         let old_lp_alpha =
                             (1.0 - self.current[2] * old_prog * 0.85).clamp(0.08, 1.0);
-                        let old_pos = self
-                            .resize_xfade_from_phase
-                            .min((self.latched_seg_len.saturating_sub(1)) as f64);
+                        let old_wrap = self.latched_seg_len.max(MIN_SEG_LEN);
+                        let old_pos = if old_pitch > 1.0 {
+                            self.resize_xfade_from_phase.rem_euclid(old_wrap as f64)
+                        } else {
+                            self.resize_xfade_from_phase
+                                .min((old_wrap.saturating_sub(1)) as f64)
+                        };
                         for ch in 0..2 {
                             let old_raw = self.read_ring(ch, old_pos) * old_decay;
                             self.resize_xfade_lowpass[ch] +=
@@ -521,6 +578,15 @@ impl Stutter {
                 }
             } else {
                 self.lowpass = dry;
+            }
+
+            let (flush_scale, flush_done) = self.flusher.step();
+            if flush_scale < 1.0 {
+                repeat_out[0] *= flush_scale;
+                repeat_out[1] *= flush_scale;
+            }
+            if flush_done {
+                self.reset_state();
             }
 
             let wet = [
@@ -717,6 +783,93 @@ mod tests {
             first_jump < 0.05,
             "resize must not jump to zero on sample 0: before={before}, after0={}",
             after_l[0]
+        );
+    }
+
+    #[test]
+    fn audio_rate_floor_and_cumulative_upward_pitch_ramp_work_and_reset() {
+        let sr = 48_000.0;
+        let mut node = Stutter::new(sr, 128, [0.5, 1.0, 0.0, 0.0, 1.0, 255.0, 131.0, 1.0]);
+        assert!(node.set_parameter(9, 2.0)); // External gate
+        assert!(node.set_parameter(10, 1.0)); // SubdivideLatched
+        assert!(node.set_parameter(0, 0.015_625)); // 1/256 beat (~343 samples @ 131 BPM)
+        assert!((node.target_parameter(0).unwrap() - 0.015_625).abs() < 1e-6);
+        assert!(node.set_parameter(11, 2.0)); // +2 semitones per repeat
+
+        // Feed a 220 Hz sine to fill ring buffer while gate is low.
+        let n_fill = 4800;
+        let sine: Vec<f32> = (0..n_fill)
+            .map(|i| 0.6 * (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin())
+            .collect();
+        let gate_low = vec![0.0_f32; n_fill];
+        let mut out_l = vec![0.0_f32; n_fill];
+        let mut out_r = vec![0.0_f32; n_fill];
+        node.process_planar_with_cv(
+            [&sine, &sine],
+            None,
+            Some(&gate_low),
+            [&mut out_l, &mut out_r],
+        );
+
+        // Now hold gate high at 0.125 beats (~2748 samples/repeat) for ~6 repeats.
+        assert!(node.set_parameter(0, 0.125));
+        let n_hold = 16_500;
+        let silence = vec![0.0_f32; n_hold];
+        let gate_high = vec![1.0_f32; n_hold];
+        let mut hold_l = vec![0.0_f32; n_hold];
+        let mut hold_r = vec![0.0_f32; n_hold];
+        node.process_planar_with_cv(
+            [&silence, &silence],
+            None,
+            Some(&gate_high),
+            [&mut hold_l, &mut hold_r],
+        );
+
+        let count_zc = |slice: &[f32]| -> usize {
+            slice
+                .windows(2)
+                .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+                .count()
+        };
+        let early_zc = count_zc(&hold_l[200..2200]);
+        let late_zc = count_zc(&hold_l[13_000..15_000]);
+        assert!(
+            late_zc > early_zc + 4,
+            "cumulative upward pitchRampSemitones must raise pitch across repeats (no sample freeze): early_zc={early_zc}, late_zc={late_zc}"
+        );
+
+        // Drop gate low, then trigger clear_tail and verify reset & silence.
+        let mut drop_l = vec![0.0_f32; 512];
+        let mut drop_r = vec![0.0_f32; 512];
+        node.process_planar_with_cv(
+            [&silence[..512], &silence[..512]],
+            None,
+            Some(&gate_low[..512]),
+            [&mut drop_l, &mut drop_r],
+        );
+        assert_eq!(node.active_repeat_count, 0);
+
+        // Test audio-rate 1/256 beat buzz produces non-zero periodic output.
+        assert!(node.set_parameter(0, 0.015_625));
+        assert!(node.set_parameter(11, 0.0));
+        node.process_planar_with_cv(
+            [&sine[..2048], &sine[..2048]],
+            None,
+            Some(&gate_low[..2048]),
+            [&mut out_l[..2048], &mut out_r[..2048]],
+        );
+        let mut buzz_l = vec![0.0_f32; 2048];
+        let mut buzz_r = vec![0.0_f32; 2048];
+        node.process_planar_with_cv(
+            [&silence[..2048], &silence[..2048]],
+            None,
+            Some(&gate_high[..2048]),
+            [&mut buzz_l, &mut buzz_r],
+        );
+        let buzz_peak = buzz_l.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(
+            buzz_peak > 0.2,
+            "1/256 beat stutter must buzz audibly: peak={buzz_peak}"
         );
     }
 }

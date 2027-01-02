@@ -5,12 +5,16 @@
 //! a full-depth tremolo at the grain rate.
 
 use crate::ring::{Clock, Ring};
-use crate::tail::{SleepGate, block_peak, glide, glide_coefficient};
+use crate::tail::{SleepGate, TailFlusher, block_peak, glide, glide_coefficient};
 use manifold_node::dsp_math::fast_sin_unit;
 
 pub const PARAM_COUNT: usize = 4;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [420.0, 120.0, 0.35, 0.5];
 const LIMITS: [(f32, f32); PARAM_COUNT] = [(50.0, 2000.0), (20.0, 400.0), (0.0, 0.95), (0.0, 1.0)];
+/// Beat multipliers matching `StereoDelay` divisions (`0..=10`).
+const DIVISION_BEATS: [f32; 11] = [
+    0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 0.75, 1.5, 0.166_666, 0.333_333, 0.666_666,
+];
 /// Pool of overlapping grain slots so shrinking `timeMs` / `grainMs` under LFO
 /// modulation never overwrites an active grain mid-window.
 const MAX_GRAINS: usize = 8;
@@ -46,6 +50,10 @@ pub struct ReverseDelay {
     until_next: usize,
     dormant_bypass: bool,
     gate: SleepGate,
+    tempo_sync: bool,
+    division: u8,
+    tempo_bpm: f32,
+    flusher: TailFlusher,
 }
 
 impl ReverseDelay {
@@ -71,6 +79,25 @@ impl ReverseDelay {
             until_next: 0,
             dormant_bypass: false,
             gate: SleepGate::new(),
+            tempo_sync: false,
+            division: 3,
+            tempo_bpm: 120.0,
+            flusher: TailFlusher::new(),
+        }
+    }
+
+    /// Arm a click-free ~3 ms raised-cosine wet fade-out followed by O(1) history clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
+    }
+
+    fn effective_time_ms(&self) -> f32 {
+        if self.tempo_sync {
+            let beats = DIVISION_BEATS[(self.division as usize).min(DIVISION_BEATS.len() - 1)];
+            let ms = beats * 60_000.0 / self.tempo_bpm.clamp(20.0, 300.0);
+            ms.clamp(LIMITS[0].0, LIMITS[0].1)
+        } else {
+            self.target[0]
         }
     }
 
@@ -95,16 +122,39 @@ impl ReverseDelay {
         }
         self.current = self.target;
         self.clear_history();
+        self.flusher.reset();
         self.dormant_bypass = false;
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
-        self.target.get(id as usize).copied()
+        match id {
+            4 => Some(f32::from(self.tempo_sync)),
+            5 => Some(f32::from(self.division)),
+            6 => Some(self.tempo_bpm),
+            _ => self.target.get(id as usize).copied(),
+        }
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        set_value(&mut self.target, id, value)
+        if !value.is_finite() {
+            return false;
+        }
+        match id {
+            4 => {
+                self.tempo_sync = value >= 0.5;
+                true
+            }
+            5 => {
+                self.division = value.round().clamp(0.0, 10.0) as u8;
+                true
+            }
+            6 => {
+                self.tempo_bpm = value.clamp(20.0, 300.0);
+                true
+            }
+            _ => set_value(&mut self.target, id, value),
+        }
     }
 
     fn start_grain(&mut self) {
@@ -138,7 +188,8 @@ impl ReverseDelay {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
         let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
-        let dormant = self.target[3] <= 1.0e-4
+        let dormant = !self.flusher.is_active()
+            && self.target[3] <= 1.0e-4
             && self.current[3] <= 1.0e-4
             && self.target[2] <= 1.0e-4
             && self.current[2] <= 1.0e-4;
@@ -151,18 +202,24 @@ impl ReverseDelay {
             out_r[..frames].copy_from_slice(&in_r[..frames]);
             return;
         }
+        let target_time = self.effective_time_ms();
         let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
-        if self.gate.skip(input_peak) {
+        if !self.flusher.is_active() && self.gate.skip(input_peak) {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.current = self.target;
+            self.current[0] = target_time;
             return;
         }
-        let gliding = self.current != self.target;
+        let gliding = self.current[0] != target_time
+            || self.current[1] != self.target[1]
+            || self.current[2] != self.target[2]
+            || self.current[3] != self.target[3];
         let mut activity = input_peak;
         for frame in 0..frames {
             if gliding {
-                for id in 0..PARAM_COUNT {
+                glide(&mut self.current[0], target_time, self.smooth, 1e-5);
+                for id in 1..PARAM_COUNT {
                     glide(&mut self.current[id], self.target[id], self.smooth, 1e-5);
                 }
             }
@@ -182,14 +239,20 @@ impl ReverseDelay {
                 grain.delay += 2;
                 grain.age += 1;
             }
+            let (flush_scale, flush_done) = self.flusher.step();
+            let wet_out = [wet[0] * flush_scale, wet[1] * flush_scale];
             let [_, _, feedback, mix] = self.current;
             let dry = [in_l[frame], in_r[frame]];
-            self.lines[0].put(self.clock, dry[0] + wet[0] * feedback);
-            self.lines[1].put(self.clock, dry[1] + wet[1] * feedback);
-            self.clock.advance(1);
-            out_l[frame] = dry[0] + (wet[0] - dry[0]) * mix;
-            out_r[frame] = dry[1] + (wet[1] - dry[1]) * mix;
-            activity = activity.max(wet[0].abs().max(wet[1].abs()));
+            if flush_done {
+                self.clear_history();
+            } else {
+                self.lines[0].put(self.clock, dry[0] + wet[0] * feedback);
+                self.lines[1].put(self.clock, dry[1] + wet[1] * feedback);
+                self.clock.advance(1);
+            }
+            out_l[frame] = dry[0] + (wet_out[0] - dry[0]) * mix;
+            out_r[frame] = dry[1] + (wet_out[1] - dry[1]) * mix;
+            activity = activity.max(wet_out[0].abs().max(wet_out[1].abs()));
         }
         let memory =
             (self.sample_rate * 0.001 * (self.current[0] + 2.0 * self.current[1])) as usize;
@@ -298,6 +361,47 @@ mod tests {
         assert!(
             max_d2 < 0.02,
             "ReverseDelay LFO modulation clicked mid-grain (max_d2={max_d2:.5})"
+        );
+    }
+
+    #[test]
+    fn tempo_sync_and_clear_tail_work_cleanly() {
+        let sr = 48_000.0_f32;
+        let mut node = ReverseDelay::new(sr, [420.0, 120.0, 0.85, 1.0]);
+        // Enable tempoSync (param 4), division 2 = 1/8 note (0.5 beats, param 5), tempo 150 BPM (param 6).
+        // 0.5 beats @ 150 BPM = 200 ms.
+        assert!(node.set_parameter(4, 1.0));
+        assert!(node.set_parameter(5, 2.0));
+        assert!(node.set_parameter(6, 150.0));
+        assert!((node.effective_time_ms() - 200.0).abs() < 1e-3);
+
+        // Excite with a tone burst so the delay feedback tail rings loudly.
+        let n = 24_000;
+        let mut inp = vec![0.0_f32; n];
+        for (i, s) in inp.iter_mut().take(4800).enumerate() {
+            *s = 0.7 * (std::f32::consts::TAU * 330.0 * i as f32 / sr).sin();
+        }
+        let (mut ol, mut or) = (vec![0.0_f32; n], vec![0.0_f32; n]);
+        node.process_planar([&inp, &inp], [&mut ol, &mut or]);
+        let pre_peak = ol[n - 1024..].iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(
+            pre_peak > 0.05,
+            "expected live reverse delay tail, got {pre_peak}"
+        );
+
+        // Arm CMD_CLEAR_TAIL and process 10 ms (480 samples) of silence.
+        node.trigger_clear_tail();
+        let silence = vec![0.0_f32; 480];
+        let (mut fl, mut fr) = (vec![0.0_f32; 480], vec![0.0_f32; 480]);
+        node.process_planar([&silence, &silence], [&mut fl, &mut fr]);
+        // After 4 ms (192 samples), wet tail must be exact 0.0.
+        let after_peak = fl[192..]
+            .iter()
+            .chain(&fr[192..])
+            .fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(
+            after_peak < 1e-6,
+            "CMD_CLEAR_TAIL must flush reverse delay tail within 4 ms, got {after_peak}"
         );
     }
 }

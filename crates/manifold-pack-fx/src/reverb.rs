@@ -12,7 +12,7 @@
 //! - damping is applied per second rather than per loop, so long and short lines
 //!   darken together.
 
-use crate::tail::{DcBlocker, SleepGate, block_peak, glide_coefficient};
+use crate::tail::{DcBlocker, SleepGate, TailFlusher, block_peak, glide_coefficient};
 use crate::tank::{
     BlockAllpass, CHUNK, DelayBank, LEFT_SIGNS, LINES, RIGHT_SIGNS, Row, Rows, SILENT_ROWS, Wander,
     collect, scatter_hadamard,
@@ -98,6 +98,8 @@ pub struct Reverb {
     quality_tier: u8,
     eco_mix: f32,
     eco_smooth: f32,
+    freeze: bool,
+    flusher: TailFlusher,
 }
 
 impl Reverb {
@@ -136,15 +138,32 @@ impl Reverb {
             quality_tier: 0,
             eco_mix: 0.0,
             eco_smooth: glide_coefficient(sr, 0.01),
+            freeze: false,
+            flusher: TailFlusher::new(),
         }
+    }
+
+    /// Arm a click-free ~3 ms raised-cosine wet fade-out followed by O(1) tank clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        if id == 5 {
+            return Some(f32::from(self.freeze));
+        }
         self.target.get(id as usize).copied()
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        if id == 5 {
+            self.freeze = value >= 0.5;
+            return true;
+        }
         set_value(&mut self.target, id, value)
     }
 
@@ -167,6 +186,7 @@ impl Reverb {
         self.sway_phase = [0.0; 2];
         self.wander.iter_mut().for_each(Wander::reset);
         self.clear_history();
+        self.flusher.reset();
         self.land_controls();
     }
 
@@ -206,6 +226,8 @@ impl Reverb {
         self.gate = previous.gate;
         self.quality_tier = previous.quality_tier;
         self.eco_mix = previous.eco_mix;
+        self.freeze = previous.freeze;
+        self.flusher = previous.flusher;
         true
     }
 
@@ -218,8 +240,13 @@ impl Reverb {
             .min(out_r.len());
         let input = [&input[0][..frames], &input[1][..frames]];
         let input_peak = block_peak(input);
-        let mut start = self.gate.wake_offset(input, input_peak);
-        if self.gate.skip(input_peak) {
+        let flushing = self.flusher.is_active();
+        let mut start = if self.freeze || flushing {
+            0
+        } else {
+            self.gate.wake_offset(input, input_peak)
+        };
+        if !self.freeze && !flushing && self.gate.skip(input_peak) {
             start = frames;
         }
         if start > 0 {
@@ -232,22 +259,44 @@ impl Reverb {
         }
         let mut activity = input_peak;
         while start < frames {
-            let end = (start + self.chunk).min(frames);
+            let chunk_limit = if self.flusher.is_active() {
+                self.chunk.min(self.flusher.remaining())
+            } else {
+                self.chunk
+            };
+            let end = (start + chunk_limit).min(frames);
+            let n = end - start;
             let dry = [&input[0][start..end], &input[1][start..end]];
             let before = self.current;
-            self.approach_targets(end - start);
-            let wet = self.process_tank(dry);
+            self.approach_targets(n);
+            let mut wet = self.process_tank(dry);
+            let mut flush_done = false;
+            if self.flusher.is_active() {
+                for i in 0..n {
+                    let (scale, done) = self.flusher.step();
+                    wet[0][i] *= scale;
+                    wet[1][i] *= scale;
+                    if done {
+                        flush_done = true;
+                    }
+                }
+            }
             let out = [&mut out_l[start..end], &mut out_r[start..end]];
             activity = activity.max(self.mix(dry, &wet, out, before));
+            if flush_done {
+                self.clear_history();
+            }
             start = end;
         }
-        let hidden = self
-            .damped
-            .iter()
-            .fold(activity, |peak, state| peak.max(state.abs()));
-        let memory = 0.15 * self.sample_rate;
-        if self.gate.settle(hidden, frames, memory as usize) {
-            self.clear_history();
+        if !self.freeze {
+            let hidden = self
+                .damped
+                .iter()
+                .fold(activity, |peak, state| peak.max(state.abs()));
+            let memory = 0.15 * self.sample_rate;
+            if self.gate.settle(hidden, frames, memory as usize) {
+                self.clear_history();
+            }
         }
     }
 
@@ -325,18 +374,24 @@ impl Reverb {
         let delays = self.swaying_delays(frames);
         let mut rows = SILENT_ROWS;
         self.lines.read(delays, frames, &mut rows);
-        self.damp(&mut rows, frames);
+        if !self.freeze {
+            self.damp(&mut rows, frames);
+        }
         let mut wet = collect(&rows);
         scatter_hadamard(&mut rows);
-        for pair in 0..4 {
-            for i in 0..CHUNK {
-                rows[2 * pair][i] += 0.5 * LEFT_SIGNS[pair] * diffused[0][i];
-                rows[2 * pair + 1][i] += 0.5 * RIGHT_SIGNS[pair] * diffused[1][i];
+        if !self.freeze {
+            for pair in 0..4 {
+                for i in 0..CHUNK {
+                    rows[2 * pair][i] += 0.5 * LEFT_SIGNS[pair] * diffused[0][i];
+                    rows[2 * pair + 1][i] += 0.5 * RIGHT_SIGNS[pair] * diffused[1][i];
+                }
             }
         }
         self.lines.write(&rows, frames);
-        for (wet, early) in wet.iter_mut().flatten().zip(diffused.iter().flatten()) {
-            *wet += EARLY_LEVEL * early;
+        if !self.freeze {
+            for (wet, early) in wet.iter_mut().flatten().zip(diffused.iter().flatten()) {
+                *wet += EARLY_LEVEL * early;
+            }
         }
         wet
     }
@@ -521,5 +576,41 @@ mod tests {
             reverb.process_planar([&quiet, &quiet], [&mut l, &mut r]);
         }
         assert!(reverb.gate.skip(0.0), "0.8 s room still running after 4 s");
+    }
+
+    #[test]
+    fn freeze_holds_tail_and_clear_tail_flushes_even_while_frozen() {
+        let mut reverb = Reverb::new(48_000.0, [0.95, 0.2, 1.0, 0.0, 1.0]);
+        let burst: Vec<f32> = (0..4800)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let (mut l, mut r) = (vec![0.0_f32; 4800], vec![0.0_f32; 4800]);
+        reverb.process_planar([&burst, &burst], [&mut l, &mut r]);
+
+        // Engage freeze (param 5) and feed 1 second of silence: energy must sustain!
+        assert!(reverb.set_parameter(5, 1.0));
+        let quiet = vec![0.0_f32; 4800];
+        for _ in 0..10 {
+            reverb.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        }
+        let frozen_rms = (l.iter().map(|s| s * s).sum::<f32>() / l.len() as f32).sqrt();
+        assert!(
+            frozen_rms > 0.02,
+            "frozen reverb must hold energy indefinitely: rms={frozen_rms}"
+        );
+
+        // Trigger clear_tail while STILL frozen: must fade smoothly & hit exact 0.0 within 4 ms.
+        reverb.trigger_clear_tail();
+        let silence = [0.0_f32; 512];
+        let (mut fl, mut fr) = ([0.0_f32; 512], [0.0_f32; 512]);
+        reverb.process_planar([&silence, &silence], [&mut fl, &mut fr]);
+        let after_4ms = fl[192..]
+            .iter()
+            .chain(&fr[192..])
+            .fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(
+            after_4ms < 1e-6,
+            "CMD_CLEAR_TAIL must flush frozen reverb within 4 ms, got {after_4ms}"
+        );
     }
 }

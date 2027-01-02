@@ -633,6 +633,7 @@ export const PARAMETER_NAMES = {
     2: 'wet',
     3: 'dry',
     4: 'width',
+    5: 'freeze',
   },
   'multitap-delay': {
     0: 'taps',
@@ -704,6 +705,9 @@ export const PARAMETER_NAMES = {
     1: 'windowMs',
     2: 'feedback',
     3: 'mix',
+    4: 'tempoSync',
+    5: 'division',
+    6: 'tempoBpm',
   },
   stutter: {
     0: 'lengthBeats',
@@ -717,6 +721,7 @@ export const PARAMETER_NAMES = {
     8: 'tempoSync',
     9: 'triggerMode',
     10: 'holdMode',
+    11: 'pitchRampSemitones',
   },
   'pitch-shifter': {
     0: 'pitchSemitones',
@@ -731,6 +736,7 @@ export const PARAMETER_NAMES = {
     3: 'mix',
     4: 'modulation',
     5: 'cutoffHz',
+    6: 'freeze',
   },
   'spectrum-analyzer': {
     0: 'sensitivity',

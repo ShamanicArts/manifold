@@ -248,6 +248,30 @@ const SHIMMER_PARAMS: &[ParamPresentationSpec] = &[
         role: ParamRole::User,
         mode_roles: &[],
     },
+    ParamPresentationSpec {
+        param_id: 6,
+        group_id: "space",
+        tier: PresentationTier::Secondary,
+        label: "Freeze",
+        help: "Infinite lossless hold of the shimmer tank (still flushable via CMD_CLEAR_TAIL).",
+        unit: "",
+        display_scale: 1.0,
+        scale: ParamScale::Linear,
+        step: ParamStepHint::NONE,
+        choices: &[
+            ChoiceLabel {
+                value: 0,
+                label: "Off",
+            },
+            ChoiceLabel {
+                value: 1,
+                label: "On",
+            },
+        ],
+        widget: WidgetHint::Toggle,
+        role: ParamRole::User,
+        mode_roles: &[],
+    },
 ];
 
 /// Static presentation specification v1 for `manifold/shimmer`.

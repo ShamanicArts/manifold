@@ -22,7 +22,7 @@
 //!   allocation and no buffer clearing in `process`.
 
 use crate::ring::{Clock, Ring};
-use crate::tail::{DcBlocker, SleepGate, block_peak, glide_coefficient, soft_ceiling};
+use crate::tail::{DcBlocker, SleepGate, TailFlusher, block_peak, glide_coefficient, soft_ceiling};
 use crate::tank::{
     BlockAllpass, CHUNK, DelayBank, LEFT_SIGNS, LINES, MIN_DELAY, RIGHT_SIGNS, Row, Rows,
     SILENT_ROWS, Wander, collect, scatter_hadamard, scatter_householder, scatter_plate,
@@ -243,6 +243,7 @@ pub struct FdnTank {
     quality_tier: u8,
     eco_mix: f32,
     eco_smooth: f32,
+    flusher: TailFlusher,
 }
 
 impl FdnTank {
@@ -296,7 +297,13 @@ impl FdnTank {
             quality_tier: 0,
             eco_mix: 0.0,
             eco_smooth: glide_coefficient(sr, 0.01),
+            flusher: TailFlusher::new(),
         }
+    }
+
+    /// Arm a click-free ~3 ms raised-cosine wet fade-out followed by O(1) tank clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -317,6 +324,7 @@ impl FdnTank {
 
     pub fn reset(&mut self) {
         self.clear_history();
+        self.flusher.reset();
         self.land_controls();
         self.lfo_phase = 0.0;
         self.wander.iter_mut().for_each(Wander::reset);
@@ -368,6 +376,7 @@ impl FdnTank {
         self.gate = previous.gate;
         self.quality_tier = previous.quality_tier;
         self.eco_mix = previous.eco_mix;
+        self.flusher = previous.flusher;
         true
     }
 
@@ -393,12 +402,14 @@ impl FdnTank {
         let inserting = goal.insert_mix > 1e-5 || self.glides.insert_mix > 1e-5;
         let phase_step = TAU * f64::from(self.target[7]) / f64::from(self.sample_rate);
 
-        let bypassed = goal.mix <= 1e-5 && self.glides.mix <= 1e-5 && !frozen && !inserting;
+        let flushing = self.flusher.is_active();
+        let bypassed =
+            !flushing && goal.mix <= 1e-5 && self.glides.mix <= 1e-5 && !frozen && !inserting;
         let mut input_peak = block_peak(input);
         if inserting && let Some(insert) = insert {
             input_peak = input_peak.max(block_peak([&insert[0][..frames], &insert[1][..frames]]));
         }
-        let mut start = if frozen {
+        let mut start = if frozen || flushing {
             0
         } else {
             self.gate.wake_offset(input, input_peak)
@@ -412,7 +423,7 @@ impl FdnTank {
                     .wake_offset([&bus[0][..frames], &bus[1][..frames]], input_peak),
             );
         }
-        if bypassed || self.gate.skip(if frozen { 1.0 } else { input_peak }) {
+        if bypassed || (!flushing && self.gate.skip(if frozen { 1.0 } else { input_peak })) {
             if bypassed {
                 self.clear_history();
                 out_l[..frames].copy_from_slice(input[0]);
@@ -443,24 +454,44 @@ impl FdnTank {
             }
         }
         while start < frames {
-            let end = (start + self.chunk).min(frames);
+            let chunk_limit = if self.flusher.is_active() {
+                self.chunk.min(self.flusher.remaining())
+            } else {
+                self.chunk
+            };
+            let end = (start + chunk_limit).min(frames);
+            let n = end - start;
             let dry = [&input[0][start..end], &input[1][start..end]];
             let insert = insert.map(|insert| [&insert[0][start..end], &insert[1][start..end]]);
             let before = self.glides;
             if before != goal {
-                let amount = 1.0 - (1.0 - self.smooth).powi((end - start) as i32);
+                let amount = 1.0 - (1.0 - self.smooth).powi(n as i32);
                 self.glides.approach(&goal, amount);
             }
-            let wet = self.process_chunk(dry, insert, before, phase_step);
+            let mut wet = self.process_chunk(dry, insert, before, phase_step);
+            let mut flush_done = false;
+            if self.flusher.is_active() {
+                for i in 0..n {
+                    let (scale, done) = self.flusher.step();
+                    wet[0][i] *= scale;
+                    wet[1][i] *= scale;
+                    if done {
+                        flush_done = true;
+                    }
+                }
+            }
             if let Some(send) = &mut send {
                 for (side, wet) in send.iter_mut().zip(&wet) {
                     if let Some(side) = side.get_mut(start..end) {
-                        side.copy_from_slice(&wet[..end - start]);
+                        side.copy_from_slice(&wet[..n]);
                     }
                 }
             }
             let outs = [&mut out_l[start..end], &mut out_r[start..end]];
             activity = activity.max(self.mix_chunk(dry, wet, outs, before));
+            if flush_done {
+                self.clear_history();
+            }
             start = end;
         }
 
@@ -1092,6 +1123,55 @@ mod tests {
         assert!(
             max_err < 1e-6,
             "FdnTank::damp_and_inject Simd4 vs scalar max_err={max_err:.2e}"
+        );
+    }
+
+    #[test]
+    fn clear_tail_flushes_parallel_aux_and_frozen_tank_within_4ms() {
+        let mut init = DEFAULTS;
+        init[1] = 12.0; // long 12s decay
+        init[12] = 1.0; // 100% wet (parallel aux send topology)
+        let mut tank = FdnTank::new(48_000.0, init);
+
+        let burst: Vec<f32> = (0..4800)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let (mut l, mut r) = (vec![0.0_f32; 4800], vec![0.0_f32; 4800]);
+        tank.process_planar([&burst, &burst], None, [&mut l, &mut r], None);
+
+        // Also enable freeze so we prove clear_tail kills even frozen parallel aux tanks!
+        assert!(tank.set_parameter(11, 1.0));
+        let silence = [0.0_f32; 512];
+        let (mut ol, mut or) = ([0.0_f32; 512], [0.0_f32; 512]);
+        let (mut sl, mut sr) = ([0.0_f32; 512], [0.0_f32; 512]);
+        tank.process_planar(
+            [&silence, &silence],
+            None,
+            [&mut ol, &mut or],
+            Some([&mut sl, &mut sr]),
+        );
+        let pre_peak = ol.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(
+            pre_peak > 0.05,
+            "expected hot FDN tail before flush: {pre_peak}"
+        );
+
+        tank.trigger_clear_tail();
+        tank.process_planar(
+            [&silence, &silence],
+            None,
+            [&mut ol, &mut or],
+            Some([&mut sl, &mut sr]),
+        );
+        let after_4ms = ol[192..]
+            .iter()
+            .chain(&or[192..])
+            .chain(&sl[192..])
+            .chain(&sr[192..])
+            .fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(
+            after_4ms < 1e-6,
+            "CMD_CLEAR_TAIL must flush FDN main + send within 4 ms, got {after_4ms}"
         );
     }
 }

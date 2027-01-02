@@ -291,9 +291,9 @@ export const regionSelector: AuthorPrimitive<'region-selector'>;
 export const resonator: AuthorPrimitive<'resonator'>;
 /** Manifold DSP primitive `retrospective-capture`. Inputs: audio(audio). Outputs: out(audio). */
 export const retrospectiveCapture: AuthorPrimitive<'retrospective-capture'>;
-/** Manifold DSP primitive `reverb`. Inputs: audio(audio). Outputs: out(audio). Parameters: roomSize, damping, wet, dry, width. */
+/** Manifold DSP primitive `reverb`. Inputs: audio(audio). Outputs: out(audio). Parameters: roomSize, damping, wet, dry, width, freeze. */
 export const reverb: AuthorPrimitive<'reverb'>;
-/** Manifold DSP primitive `reverse-delay`. Inputs: audio(audio). Outputs: out(audio). Parameters: timeMs, windowMs, feedback, mix. */
+/** Manifold DSP primitive `reverse-delay`. Inputs: audio(audio). Outputs: out(audio). Parameters: timeMs, windowMs, feedback, mix, tempoSync, division, tempoBpm. */
 export const reverseDelay: AuthorPrimitive<'reverse-delay'>;
 /** Manifold DSP primitive `ring-modulator`. Inputs: carrier(audio), modulator(audio). Outputs: out(audio). Parameters: carrierHz, depth, wetMix, spread, enabled. */
 export const ringModulator: AuthorPrimitive<'ring-modulator'>;
@@ -309,7 +309,7 @@ export const sampleSlicer: AuthorPrimitive<'sample-slicer'>;
 export const scannedBank: AuthorPrimitive<'scanned-bank'>;
 /** Manifold DSP primitive `schmitt-trigger`. Inputs: cv(control). Outputs: gate(control), rise(control), fall(control). Parameters: highThreshold, lowThreshold, refractoryMs, invert. */
 export const schmittTrigger: AuthorPrimitive<'schmitt-trigger'>;
-/** Manifold DSP primitive `shimmer`. Inputs: audio(audio). Outputs: out(audio). Parameters: size, pitchSemitones, feedback, mix, modulation, cutoffHz. */
+/** Manifold DSP primitive `shimmer`. Inputs: audio(audio). Outputs: out(audio). Parameters: size, pitchSemitones, feedback, mix, modulation, cutoffHz, freeze. */
 export const shimmer: AuthorPrimitive<'shimmer'>;
 /** Manifold DSP primitive `signal-analysis`. Inputs: audio(audio). Outputs: rms(control), peak(control), pitch(control), clarity(control). Parameters: rmsWindowMs, peakReleaseMs, minPitchHz, maxPitchHz. */
 export const signalAnalysis: AuthorPrimitive<'signal-analysis'>;

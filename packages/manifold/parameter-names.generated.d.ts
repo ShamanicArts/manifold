@@ -161,8 +161,8 @@ export interface NamedParameters {
   'phaser': 'rateHz' | 'depth' | 'stages' | 'feedback' | 'spreadDegrees' | 'tempoSync' | 'division';
   /** rateHz [0.05..10, def 0.6], depth [0..1, def 0.45], voices [int 1..4, def 3], spread [0..1, def 0.7], feedback [0..0.95, def 0.1], waveform [int 0..1, def 0], mix [0..1, def 0.5], tempoSync [int 0..1, def 0], division [int 0..8, def 4] */
   'chorus': 'rateHz' | 'depth' | 'voices' | 'spread' | 'feedback' | 'waveform' | 'mix' | 'tempoSync' | 'division';
-  /** roomSize [0..1, def 0.5], damping [0..1, def 0.5], wet [0..1, def 0.33], dry [0..1, def 0.4], width [0..1, def 1] */
-  'reverb': 'roomSize' | 'damping' | 'wet' | 'dry' | 'width';
+  /** roomSize [0..1, def 0.5], damping [0..1, def 0.5], wet [0..1, def 0.33], dry [0..1, def 0.4], width [0..1, def 1], freeze [int 0..1, def 0] */
+  'reverb': 'roomSize' | 'damping' | 'wet' | 'dry' | 'width' | 'freeze';
   /** taps [int 1..8, def 4], feedback [0..0.95, def 0.3], mix [0..1, def 0.5], tap1TimeMs [1..3000, def 120], tap1Gain [0..1, def 0.5], tap1Pan [-1..1, def -0.5], tap2TimeMs [1..3000, def 240], tap2Gain [0..1, def 0.25], tap2Pan [-1..1, def 0.5], tap3TimeMs [1..3000, def 360], tap3Gain [0..1, def 0.16666667], tap3Pan [-1..1, def -0.5], tap4TimeMs [1..3000, def 480], tap4Gain [0..1, def 0.125], tap4Pan [-1..1, def 0.5], tap5TimeMs [1..3000, def 600], tap5Gain [0..1, def 0.1], tap5Pan [-1..1, def -0.5], tap6TimeMs [1..3000, def 720], tap6Gain [0..1, def 0.083333336], tap6Pan [-1..1, def 0.5], tap7TimeMs [1..3000, def 840], tap7Gain [0..1, def 0.071428575], tap7Pan [-1..1, def -0.5], tap8TimeMs [1..3000, def 960], tap8Gain [0..1, def 0.0625], tap8Pan [-1..1, def 0.5] */
   'multitap-delay': 'taps' | 'feedback' | 'mix' | 'tap1TimeMs' | 'tap1Gain' | 'tap1Pan' | 'tap2TimeMs' | 'tap2Gain' | 'tap2Pan' | 'tap3TimeMs' | 'tap3Gain' | 'tap3Pan' | 'tap4TimeMs' | 'tap4Gain' | 'tap4Pan' | 'tap5TimeMs' | 'tap5Gain' | 'tap5Pan' | 'tap6TimeMs' | 'tap6Gain' | 'tap6Pan' | 'tap7TimeMs' | 'tap7Gain' | 'tap7Pan' | 'tap8TimeMs' | 'tap8Gain' | 'tap8Pan';
   /** attack [-1..1, def 0.5], sustain [-1..1, def 0], sensitivity [0.1..4, def 1], mix [0..1, def 1] */
@@ -175,14 +175,14 @@ export interface NamedParameters {
   'formant-filter': 'vowel' | 'shiftSemitones' | 'resonance' | 'drive' | 'mix';
   /** gain [0..4, def 1], frequencyHz [20..20000, def 1000], q [0.01..500, def 10] */
   'resonator': 'gain' | 'frequencyHz' | 'q';
-  /** timeMs [50..2000, def 420], windowMs [20..400, def 120], feedback [0..0.95, def 0.35], mix [0..1, def 0.5] */
-  'reverse-delay': 'timeMs' | 'windowMs' | 'feedback' | 'mix';
-  /** lengthBeats [0.0625..8, def 0.5], gate [0..1, def 0.8], filterDecay [0..1, def 0.3], pitchDecay [0..1, def 0.2], probability [0..1, def 0.5], pattern [int 0..255, def 255], tempoBpm [20..300, def 120], mix [0..1, def 1], tempoSync [int 0..1, def 0], triggerMode [int 0..2, def 0], holdMode [int 0..1, def 0] */
-  'stutter': 'lengthBeats' | 'gate' | 'filterDecay' | 'pitchDecay' | 'probability' | 'pattern' | 'tempoBpm' | 'mix' | 'tempoSync' | 'triggerMode' | 'holdMode';
+  /** timeMs [50..2000, def 420], windowMs [20..400, def 120], feedback [0..0.95, def 0.35], mix [0..1, def 0.5], tempoSync [int 0..1, def 0], division [int 0..10, def 3], tempoBpm [20..300, def 120] */
+  'reverse-delay': 'timeMs' | 'windowMs' | 'feedback' | 'mix' | 'tempoSync' | 'division' | 'tempoBpm';
+  /** lengthBeats [0.015625..8, def 0.5], gate [0..1, def 0.8], filterDecay [0..1, def 0.3], pitchDecay [0..1, def 0.2], probability [0..1, def 0.5], pattern [int 0..255, def 255], tempoBpm [20..300, def 120], mix [0..1, def 1], tempoSync [int 0..1, def 0], triggerMode [int 0..2, def 0], holdMode [int 0..1, def 0], pitchRampSemitones [-24..24, def 0] */
+  'stutter': 'lengthBeats' | 'gate' | 'filterDecay' | 'pitchDecay' | 'probability' | 'pattern' | 'tempoBpm' | 'mix' | 'tempoSync' | 'triggerMode' | 'holdMode' | 'pitchRampSemitones';
   /** pitchSemitones [-24..24, def 0], windowMs [20..200, def 80], feedback [0..0.95, def 0], mix [0..1, def 1] */
   'pitch-shifter': 'pitchSemitones' | 'windowMs' | 'feedback' | 'mix';
-  /** size [0..1, def 0.6], pitchSemitones [-12..12, def 12], feedback [0..0.99, def 0.65], mix [0..1, def 0.45], modulation [0..1, def 0.25], cutoffHz [100..12000, def 6000] */
-  'shimmer': 'size' | 'pitchSemitones' | 'feedback' | 'mix' | 'modulation' | 'cutoffHz';
+  /** size [0..1, def 0.6], pitchSemitones [-12..12, def 12], feedback [0..0.99, def 0.65], mix [0..1, def 0.45], modulation [0..1, def 0.25], cutoffHz [100..12000, def 6000], freeze [int 0..1, def 0] */
+  'shimmer': 'size' | 'pitchSemitones' | 'feedback' | 'mix' | 'modulation' | 'cutoffHz' | 'freeze';
   /** sensitivity [0.1..8, def 1], smoothing [0..0.999, def 0.85], floorDb [-96..-12, def -72] */
   'spectrum-analyzer': 'sensitivity' | 'smoothing' | 'floorDb';
   /** smoothing [0..0.99, def 0.45], floorDb [-96..-24, def -72] */

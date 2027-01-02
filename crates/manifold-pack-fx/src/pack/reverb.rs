@@ -158,6 +158,14 @@ impl CustomNode for ReverbNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.0.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
+    }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.1)
     }
@@ -204,6 +212,7 @@ pub fn reverb_factory() -> ReverbFactory {
             param(2, "wet", 0.0_f32, 1.0_f32, 0.33_f32, false),
             param(3, "dry", 0.0_f32, 1.0_f32, 0.4_f32, false),
             param(4, "width", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(5, "freeze", 0.0_f32, 1.0_f32, 0.0_f32, true),
         ],
     })
 }
@@ -324,6 +333,15 @@ impl CustomNode for ShimmerNode {
         self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.inner.trigger_clear_tail();
+            self.inner_r.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
+    }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.tail)
     }
@@ -381,6 +399,7 @@ pub fn shimmer_factory() -> ShimmerFactory {
             param(3, "mix", 0.0_f32, 1.0_f32, 0.45_f32, false),
             param(4, "modulation", 0.0_f32, 1.0_f32, 0.25_f32, false),
             param(5, "cutoffHz", 100.0_f32, 12000.0_f32, 6000.0_f32, false),
+            param(6, "freeze", 0.0_f32, 1.0_f32, 0.0_f32, true),
         ],
     })
 }
@@ -575,6 +594,14 @@ impl CustomNode for FdnTankNode {
     }
     fn reset(&mut self) {
         self.tank.reset();
+    }
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        if opcode == crate::tail::CMD_CLEAR_TAIL {
+            self.tank.trigger_clear_tail();
+            true
+        } else {
+            false
+        }
     }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.tail)

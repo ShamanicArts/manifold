@@ -526,6 +526,54 @@ fn glide_step(cur: f32, target: f32, coeff: f32, snap: f32) -> f32 {
 }
 
 @repr(C) @derive(Copy)
+pub struct TailFlusher {
+    rem: u64,
+    total: u64,
+}
+
+fn tail_flusher_new() -> TailFlusher {
+    TailFlusher { rem: 0u64, total: 1u64 }
+}
+
+@inline
+fn tail_flusher_arm(mut f: TailFlusher, sample_rate: f32) {
+    if f.rem == 0u64 {
+        let raw: f32 = max_f32(sample_rate, 1.0f32) * 0.003f32
+        let n_f: f32 = max_f32(std.f64.round(raw.to_f64()).to_f32(), 1.0f32)
+        let n: u64 = f32_to_u64_sat(n_f)
+        f.total = n
+        f.rem = n
+    }
+}
+
+@inline
+fn tail_flusher_reset(mut f: TailFlusher) {
+    f.rem = 0u64
+}
+
+@inline
+fn tail_flusher_is_active(f: TailFlusher) -> bool {
+    f.rem > 0u64
+}
+
+@inline
+fn tail_flusher_remaining(f: TailFlusher) -> u64 {
+    f.rem
+}
+
+@inline @overflow(wrap)
+fn tail_flusher_step(mut f: TailFlusher) -> (f32, bool) {
+    if f.rem == 0u64 {
+        return (1.0f32, false)
+    }
+    f.rem -= 1u64
+    let denom: u64 = if f.total > 1u64 { f.total } else { 1u64 }
+    let frac: f64 = f.rem.to_f64() / denom.to_f64()
+    let gain: f32 = (0.5 - 0.5 * std.f64.cos(PI_F64 * frac)).to_f32()
+    (gain, f.rem == 0u64)
+}
+
+@repr(C) @derive(Copy)
 pub struct SleepGate {
     asleep: bool,
     quiet: u64,

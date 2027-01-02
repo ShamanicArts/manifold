@@ -5,7 +5,9 @@
 //! ceiling so settings above unity self-oscillate instead of running away.
 
 use crate::ring::{Clock, Ring};
-use crate::tail::{DcBlocker, SleepGate, block_peak, glide, glide_coefficient, soft_ceiling};
+use crate::tail::{
+    DcBlocker, SleepGate, TailFlusher, block_peak, glide, glide_coefficient, soft_ceiling,
+};
 
 const DEFAULTS: [f32; 16] = [
     250.0, 375.0, 0.3, 0.0, 0.0, 4000.0, 0.5, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 3.0, 6.0, 120.0,
@@ -61,6 +63,7 @@ pub struct StereoDelay {
     duck_envelope: f32,
     dormant_bypass: bool,
     gate: SleepGate,
+    flusher: TailFlusher,
 }
 
 impl StereoDelay {
@@ -87,6 +90,7 @@ impl StereoDelay {
             duck_envelope: 1.0,
             dormant_bypass: false,
             gate: SleepGate::new(),
+            flusher: TailFlusher::new(),
         };
         node.times = node.desired_times();
         node.fade_from = node.times;
@@ -102,7 +106,12 @@ impl StereoDelay {
         set_value(&mut self.target, id, value)
     }
 
-    pub fn reset(&mut self) {
+    /// Arm a click-free ~3 ms raised-cosine wet fade-out followed by O(1) line clear.
+    pub fn trigger_clear_tail(&mut self) {
+        self.flusher.arm(self.sample_rate);
+    }
+
+    pub fn clear_history(&mut self) {
         self.clock.clear();
         for line in &mut self.lines {
             line.seal(self.clock);
@@ -111,6 +120,11 @@ impl StereoDelay {
         self.dc.iter_mut().for_each(DcBlocker::reset);
         self.duck_envelope = 1.0;
         self.gate.reset();
+    }
+
+    pub fn reset(&mut self) {
+        self.clear_history();
+        self.flusher.reset();
         self.land_controls();
     }
 
@@ -144,7 +158,9 @@ impl StereoDelay {
         let [out_l, out_r] = output;
         let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         let freeze = self.target[10] >= 0.5;
+        let flushing = self.flusher.is_active();
         let dormant = !freeze
+            && !flushing
             && self.target[7] <= 1e-4
             && self.current[7] <= 1e-4
             && self.target[2] <= 1e-4
@@ -161,7 +177,7 @@ impl StereoDelay {
             return;
         }
         let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
-        if self.gate.skip(input_peak) {
+        if !flushing && self.gate.skip(input_peak) {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.land_controls();
@@ -236,10 +252,17 @@ impl StereoDelay {
                 let mono = (echo[0] + echo[1]) * 0.5;
                 echo = echo.map(|sample| mono + (sample - mono) * width);
             }
+            let (flush_scale, flush_done) = self.flusher.step();
+            let echo_out = [echo[0] * flush_scale, echo[1] * flush_scale];
             let mix = self.current[7];
-            out_l[frame] = dry[0] * (1.0 - mix) + echo[0] * mix;
-            out_r[frame] = dry[1] * (1.0 - mix) + echo[1] * mix;
-            activity = activity.max(echo[0].abs().max(echo[1].abs()));
+            out_l[frame] = dry[0] * (1.0 - mix) + echo_out[0] * mix;
+            out_r[frame] = dry[1] * (1.0 - mix) + echo_out[1] * mix;
+            activity = activity.max(echo_out[0].abs().max(echo_out[1].abs()));
+
+            if flush_done {
+                self.clear_history();
+                continue;
+            }
 
             // Ping-pong sends each side's repeats to the opposite side; crossfeed
             // then blends back towards straight repeats.

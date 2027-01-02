@@ -3141,6 +3141,24 @@ fn lower_method_call_tail(
                 ));
             }
             (ElemType::SleepGate, "reset") => return Ok(format!("sleep_gate_reset(mut {recv})")),
+            (ElemType::TailFlusher, "arm") => {
+                let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                return Ok(format!(
+                    "{{ let __a0 = {a}\n tail_flusher_arm(mut {recv}, __a0) }}"
+                ));
+            }
+            (ElemType::TailFlusher, "reset") => {
+                return Ok(format!("tail_flusher_reset(mut {recv})"));
+            }
+            (ElemType::TailFlusher, "is_active") => {
+                return Ok(format!("tail_flusher_is_active({recv})"));
+            }
+            (ElemType::TailFlusher, "remaining") => {
+                return Ok(format!("tail_flusher_remaining({recv})"));
+            }
+            (ElemType::TailFlusher, "step") => {
+                return Ok(format!("tail_flusher_step(mut {recv})"));
+            }
             (ElemType::Clock, "clear") => return Ok(format!("clock_clear(mut {recv})")),
             (ElemType::Clock, "advance") => {
                 let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
