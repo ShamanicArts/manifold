@@ -337,15 +337,20 @@ export class GraphWorkspace {
         }
         continue;
       }
-      // Early granular projects have no constructor words. Keep the file
-      // shape until an author explicitly configures either option.
+      // Early granular and look-back FX projects predate optional trailing constructor
+      // words. Keep the saved shape until an author explicitly configures the option.
       if (
-        node.type === 'granulator' &&
-        exactKeys(node, ['id', 'type']) &&
-        node.id !== 1 &&
-        node.id !== 3
+        ((node.type === 'granulator' || node.type === 'reverse-delay' || node.type === 'stutter') &&
+          exactKeys(node, ['id', 'type']) &&
+          node.id !== 1 &&
+          node.id !== 3) ||
+        (node.type === 'micro-looper' &&
+          exactKeys(node, ['id', 'type', 'a']) &&
+          node.id !== 1 &&
+          node.id !== 3 &&
+          validArguments(node.type, { ...PORT_CATALOG[node.type].args, ...node }))
       ) {
-        graph.#insert(node.id, node.type, { id: node.id, type: node.type });
+        graph.#insert(node.id, node.type, copy(node));
         continue;
       }
       const spec = Object.hasOwn(PORT_CATALOG, node.type) ? PORT_CATALOG[node.type] : undefined;

@@ -309,9 +309,12 @@ impl GraphDescription {
         }
         let is_always_active = |kind: &NodeKind| -> bool {
             match kind {
-                NodeKind::Custom { spec, .. } => registry
-                    .get(&spec.type_id)
-                    .is_some_and(|f| f.always_active()),
+                NodeKind::Custom { spec, config } => {
+                    registry
+                        .get(&spec.type_id)
+                        .is_some_and(|f| f.always_active())
+                        || config.get_f32("keepHistoryWarm").is_some_and(|v| v >= 0.5)
+                }
                 _ => false,
             }
         };

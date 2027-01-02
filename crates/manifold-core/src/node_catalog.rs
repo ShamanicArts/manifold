@@ -645,14 +645,14 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 186] = [
         code: 47,
         a: 0.0,
         b: 0.0,
-        arg_count: 0,
+        arg_count: 1,
     },
     WorkspaceType {
         id: "stutter",
         code: 48,
         a: 0.0,
         b: 0.0,
-        arg_count: 0,
+        arg_count: 1,
     },
     WorkspaceType {
         id: "pitch-shifter",
@@ -1234,7 +1234,7 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 186] = [
         code: 178,
         a: 0.6,
         b: 0.0,
-        arg_count: 1,
+        arg_count: 2,
     },
     WorkspaceType {
         id: "spectral-freeze",
@@ -1339,9 +1339,10 @@ pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
         "loop-capture" => &["capacitySeconds", "mix"],
         "loop-layer" | "retrospective-capture" => &["capacitySeconds"],
         "main-voice-bank" => &["fftOrder"],
-        "micro-looper" => &["maxLoopSeconds"],
+        "micro-looper" => &["maxLoopSeconds", "keepHistoryWarm"],
         "mid-side" => &["mode", "width"],
         "midi-clip" => &["slots"],
+        "reverse-delay" | "stutter" => &["keepHistoryWarm"],
         "spectrum-analyzer" => &["sensitivity", "smoothing"],
         "fft-spectrum" => &["smoothing", "floorDb"],
         _ => &[],
@@ -1603,11 +1604,25 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             min: 10.0,
             max: Some(8000.0_f64),
         }],
-        "micro-looper" => &[ConstructorField {
-            name: "maxLoopSeconds",
+        "micro-looper" => &[
+            ConstructorField {
+                name: "maxLoopSeconds",
+                argument: 0,
+                min: 0.6,
+                max: Some(4.0_f64),
+            },
+            ConstructorField {
+                name: "keepHistoryWarm",
+                argument: 1,
+                min: 0.0,
+                max: Some(1.0_f64),
+            },
+        ],
+        "reverse-delay" | "stutter" => &[ConstructorField {
+            name: "keepHistoryWarm",
             argument: 0,
-            min: 0.6,
-            max: Some(4.0_f64),
+            min: 0.0,
+            max: Some(1.0_f64),
         }],
         "midi-clip" => &[ConstructorField {
             name: "slots",

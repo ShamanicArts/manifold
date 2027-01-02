@@ -802,11 +802,11 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly unit?: string; readonly description?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];
   };
-  /** Zero-crossing-anchored dual-head stereo micro-looper with continuous signed speed (forward/reverse), Hann overlap crossfade, stereo modulation, and freeze hold. (Pack: manifold-fx · Category: Time & Space) */
+  /** Zero-crossing-anchored dual-head stereo micro-looper with continuous signed speed (forward/reverse), Hann overlap crossfade, stereo modulation, freeze hold, and optional config.keepHistoryWarm for muted sends under idleSleep. (Pack: manifold-fx · Category: Time & Space) */
   readonly "micro-looper": {
     readonly code: 178;
-    readonly args: { readonly a: 0.6; };
-    readonly configuration: { readonly "maxLoopSeconds": { readonly argument: "a"; readonly min: 0.6; readonly max: 4; readonly default: 0.6 }; };
+    readonly args: { readonly a: 0.6; readonly b: 0; };
+    readonly configuration: { readonly "keepHistoryWarm": { readonly argument: "b"; readonly min: 0; readonly max: 1; readonly default: 0 }; readonly "maxLoopSeconds": { readonly argument: "a"; readonly min: 0.6; readonly max: 4; readonly default: 0.6 }; };
     readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly unit?: string; readonly description?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];
@@ -1342,11 +1342,11 @@ export declare const PORT_CATALOG: {
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly unit?: string; readonly description?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];
     readonly capabilities: { readonly transfersLiveState: true };
   };
-  /** Replays overlapping sections of audio backwards, with feedback and wet mix. (Pack: manifold-fx · Category: Time & spectral) */
+  /** Replays overlapping sections of audio backwards, with feedback, tempo sync, stereo spread, and wet mix. Pass { config: { keepHistoryWarm: true } } when placing behind a gated/muted parallel send under idleSleep: true. (Pack: manifold-fx · Category: Time & spectral) */
   readonly "reverse-delay": {
     readonly code: 47;
-    readonly args: {  };
-    readonly configuration: {  };
+    readonly args: { readonly a: 0; };
+    readonly configuration: { readonly "keepHistoryWarm": { readonly argument: "a"; readonly min: 0; readonly max: 1; readonly default: 0 }; };
     readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly unit?: string; readonly description?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];
@@ -1566,11 +1566,11 @@ export declare const PORT_CATALOG: {
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly unit?: string; readonly description?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];
     readonly capabilities: { readonly transfersLiveState: true };
   };
-  /** Repeats short rhythmic fragments using a gate, probability and eight-step pattern. (Pack: manifold-fx · Category: Time & spectral) */
+  /** Repeats short rhythmic fragments using a gate, probability and eight-step pattern. Pass { config: { keepHistoryWarm: true } } when placing behind a gated/muted parallel send under idleSleep: true. (Pack: manifold-fx · Category: Time & spectral) */
   readonly "stutter": {
     readonly code: 48;
-    readonly args: {  };
-    readonly configuration: {  };
+    readonly args: { readonly a: 0; };
+    readonly configuration: { readonly "keepHistoryWarm": { readonly argument: "a"; readonly min: 0; readonly max: 1; readonly default: 0 }; };
     readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "trigger"; readonly signal: "control" }, { readonly name: "gate"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }, { readonly name: "parameter:8"; readonly signal: "control"; readonly parameter: 8 }, { readonly name: "parameter:9"; readonly signal: "control"; readonly parameter: 9 }, { readonly name: "parameter:10"; readonly signal: "control"; readonly parameter: 10 }, { readonly name: "parameter:11"; readonly signal: "control"; readonly parameter: 11 }, { readonly name: "parameter:12"; readonly signal: "control"; readonly parameter: 12 }, { readonly name: "parameter:13"; readonly signal: "control"; readonly parameter: 13 }, { readonly name: "parameter:14"; readonly signal: "control"; readonly parameter: 14 }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly unit?: string; readonly description?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];

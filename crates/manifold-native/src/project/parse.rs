@@ -602,8 +602,10 @@ impl NativeProject {
                 });
                 continue;
             };
-            let legacy_grains = kind == "granulator" && entry.len() == 2;
-            if !legacy_grains
+            let legacy_optional_args = (kind == "granulator" && entry.len() == 2)
+                || (matches!(kind, "reverse-delay" | "stutter") && entry.len() == 2)
+                || (kind == "micro-looper" && entry.len() == 3 && entry.contains_key("a"));
+            if !legacy_optional_args
                 && (entry.len() != 2 + usize::from(spec.arg_count)
                     || spec.arg_count >= 1 && !entry.contains_key("a")
                     || spec.arg_count >= 2 && !entry.contains_key("b"))
