@@ -11,7 +11,9 @@ pub use manifold_core::descriptor_catalog::{
     ParameterChoice, ParameterDescriptor, ParameterScale, PortDescriptor, PortDirection,
 };
 use manifold_core::events::{EventError, TimedEvent};
-pub use manifold_core::graph::{AudioWorkerPool, QualityReport};
+pub use manifold_core::graph::{
+    AudioWorkerPool, MorphBankRejectReason, MorphBankReplaceError, QualityReport,
+};
 use manifold_core::graph::{ExecutionPlan, GraphDescription, GraphError, NodeId, NodeKind};
 pub use manifold_core::io::{
     AudioBus, InputBinding, InputBuffers, InputBus, InputChannel, IoError, IoLayout, OutputBuffers,
@@ -776,14 +778,17 @@ impl NativeProcessor {
         self.plan.set_morph_bank(bank);
     }
 
-    /// Swap the active [`morph::MorphBank`] at `slot` (`0..MAX_MORPH_BANKS`) on the audio thread
-    /// and return the displaced (or rejected) bank for off-audio retirement. Zero allocations.
+    /// Swap the active [`morph::MorphBank`] at `slot` (`0..MAX_MORPH_BANKS`) on the audio thread.
+    ///
+    /// Returns `Ok(displaced)` on success or `Err(MorphBankReplaceError)` carrying the rejected
+    /// candidate bank back by value for off-audio retirement. Zero allocations.
     #[inline]
+    #[allow(clippy::result_large_err)] // Audio-thread safe: returns rejected MorphBank by value without boxing/allocating.
     pub fn replace_morph_bank_at(
         &mut self,
         slot: usize,
         bank: Option<morph::MorphBank>,
-    ) -> Option<morph::MorphBank> {
+    ) -> Result<Option<morph::MorphBank>, MorphBankReplaceError> {
         self.plan.replace_morph_bank_at(slot, bank)
     }
 
@@ -793,13 +798,16 @@ impl NativeProcessor {
         self.plan.morph_bank_at(slot)
     }
 
-    /// Swap the active [`morph::MorphBank`] on the audio thread and return the previous bank
-    /// for off-audio retirement. Zero allocations.
+    /// Swap the active [`morph::MorphBank`] at slot `0` on the audio thread.
+    ///
+    /// Returns `Ok(displaced)` on success or `Err(MorphBankReplaceError)` carrying the rejected
+    /// candidate bank back by value for off-audio retirement. Zero allocations.
     #[inline]
+    #[allow(clippy::result_large_err)] // Audio-thread safe: returns rejected MorphBank by value without boxing/allocating.
     pub fn replace_morph_bank(
         &mut self,
         bank: Option<morph::MorphBank>,
-    ) -> Option<morph::MorphBank> {
+    ) -> Result<Option<morph::MorphBank>, MorphBankReplaceError> {
         self.plan.replace_morph_bank(bank)
     }
 

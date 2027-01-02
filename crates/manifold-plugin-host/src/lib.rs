@@ -575,8 +575,10 @@ impl MorphSwapSlot {
         let mut install = unsafe { Box::from_raw(ptr) };
         if install.slot < 0 {
             for (slot, retired) in install.retired_banks.iter_mut().enumerate() {
-                *retired = processor.replace_morph_bank_at(slot, None);
-                processor.set_morph_binding_at(slot, None);
+                if let Ok(prev) = processor.replace_morph_bank_at(slot, None) {
+                    *retired = prev;
+                    processor.set_morph_binding_at(slot, None);
+                }
             }
         } else {
             let slot = install.slot as usize;
@@ -586,13 +588,19 @@ impl MorphSwapSlot {
                     if let Some(prev) = processor.morph_bank_at(slot) {
                         next_bank.carry_state_from(prev);
                     }
-                    let old_or_rejected = processor.replace_morph_bank_at(slot, Some(next_bank));
-                    install.retired_banks[slot] = old_or_rejected;
-                    if let Some(binding) = install.binding.take() {
-                        processor.set_morph_binding_at(slot, Some(binding));
+                    match processor.replace_morph_bank_at(slot, Some(next_bank)) {
+                        Ok(displaced) => {
+                            install.retired_banks[slot] = displaced;
+                            if let Some(binding) = install.binding.take() {
+                                processor.set_morph_binding_at(slot, Some(binding));
+                            }
+                        }
+                        Err(rejected) => {
+                            install.retired_banks[slot] = rejected.bank;
+                        }
                     }
-                } else {
-                    install.retired_banks[slot] = processor.replace_morph_bank_at(slot, None);
+                } else if let Ok(prev) = processor.replace_morph_bank_at(slot, None) {
+                    install.retired_banks[slot] = prev;
                     processor.set_morph_binding_at(slot, None);
                 }
             }
@@ -3743,5 +3751,111 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn morph_swap_slot_rejection_preserves_existing_bank_and_binding() {
+        use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::ControlValue { value: 0.25 },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::ControlValue { value: 0.5 },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::ControlValue { value: 0.75 },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::ControlValue { value: 0.5 },
+                },
+                NodeSpec {
+                    id: 10,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 11,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 20,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 10,
+                    output_port: 0,
+                    to: 11,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 11,
+                    output_port: 0,
+                    to: 20,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut processor =
+            manifold_native::NativeProcessor::prepare(&graph, 48_000.0, 64).expect("prepare");
+        let make_bank = |x_node: f32, y_node: f32, target_node: f32, v0: f32, v1: f32| {
+            let meta = [
+                2.0, 2.0, 1.0, 0.0, 0.0, 0.0, x_node, 0.0, 0.0, 1.0, y_node, 0.0, 0.0, 1.0,
+            ];
+            let data = [
+                0.0,
+                0.5,
+                1.0,
+                0.5,
+                target_node,
+                0.0,
+                0.0,
+                0.0,
+                10.0,
+                0.0,
+                v0,
+                v1,
+            ];
+            manifold_native::MorphBank::from_resource_payload(&meta, &data, processor.plan())
+                .expect("valid bank")
+        };
+
+        let (bank0, bind0) = make_bank(1.0, 2.0, 10.0, 0.0, 1.0);
+        let (bank1, bind1) = make_bank(3.0, 4.0, 11.0, 0.0, 2.0);
+        // Conflicting candidate targets slot 0's node 10 while carrying a DIFFERENT axis binding.
+        let (conflict_bank, conflict_bind) = make_bank(1.0, 2.0, 10.0, 0.0, 9.0);
+        let swap = MorphSwapSlot::new(8);
+
+        swap.stage(PendingMorphInstall::new(0, Some(bank0), bind0));
+        assert!(swap.drain_on_audio(&mut processor));
+        swap.stage(PendingMorphInstall::new(1, Some(bank1), bind1));
+        assert!(swap.drain_on_audio(&mut processor));
+
+        let expected_bind1 = processor.plan().morph_binding_at(1);
+        assert_eq!(expected_bind1, bind1);
+        assert_ne!(bind1, conflict_bind);
+
+        // Stage conflicting candidate into slot 1; drain_on_audio must reject it and
+        // preserve slot 1's existing bank AND MorphAxisBinding untouched.
+        swap.stage(PendingMorphInstall::new(
+            1,
+            Some(conflict_bank),
+            conflict_bind,
+        ));
+        assert!(swap.drain_on_audio(&mut processor));
+        assert_eq!(
+            processor.plan().morph_binding_at(1),
+            expected_bind1,
+            "rejected morph install must never overwrite the surviving slot's MorphAxisBinding"
+        );
+        assert!(processor.morph_bank_at(1).is_some());
+        swap.reclaim();
     }
 }
