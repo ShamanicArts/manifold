@@ -12,8 +12,9 @@
 //! - **Headless CLI ([`headless`]):** Non-interactive `preflight`, `purge`,
 //!   `manifest`, `install`, `diag`, and `package` automation (`--json`).
 //! - **Optional WebView Host ([`webview`], `--features webview-ui`):** Hosts
-//!   consumer HTML/CSS/JS over [`InstallerRpcBridge`], returning `Err` if the
-//!   system WebView runtime is absent so callers can fall back cleanly to Native.
+//!   consumer HTML/CSS/JS over capability-gated [`InstallerRpcBridge`],
+//!   returning `Err` if WebView initialization fails so callers can fall back
+//!   cleanly to Native.
 
 pub mod default_ui;
 pub mod headless;
@@ -27,9 +28,8 @@ pub use manifold_installer_core as core;
 pub use manifold_native_gui::egui;
 pub use manifold_native_gui::raster::Raster;
 pub use platform::run_native_app;
-pub use webview::InstallerRpcBridge;
+pub use webview::{InstallerRpcBridge, validate_rpc_http_request};
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use manifold_installer_core::{
@@ -37,32 +37,41 @@ use manifold_installer_core::{
     VendorAdapter,
 };
 
-use crate::headless::{flag_value, run_headless};
+use crate::headless::{ParsedCli, parse_cli_args, run_headless_parsed};
 
 /// Generic CLI entry point for the stock `manifold-installer-host` binary.
 pub fn run_stock_cli(vendor: Arc<dyn VendorAdapter>, args: &[String]) -> Result<(), String> {
-    let paths = resolve_install_paths(args);
+    let parsed = parse_cli_args(args)?;
+    let paths = resolve_install_paths(&parsed);
     let port: Arc<dyn InstallerPort> = Arc::new(DefaultInstallerEngine::with_transport(
         paths,
         vendor.stale_shell_names(),
         Arc::new(SystemHttpTransport),
     ));
 
-    if args.iter().any(|a| a == "--headless") {
-        let filtered: Vec<String> = args
-            .iter()
-            .filter(|a| a.as_str() != "--headless")
-            .cloned()
-            .collect();
-        return run_headless(port, vendor, &filtered);
+    if parsed.headless {
+        return run_headless_parsed(port, vendor, &parsed);
+    }
+    if let Some(extra) = &parsed.command {
+        return Err(format!(
+            "unexpected positional command `{extra}` without --headless"
+        ));
     }
 
-    let hub = flag_value(args, "--hub").or_else(|| vendor.default_hub_origin().map(str::to_owned));
-    let token = flag_value(args, "--token").or_else(|| std::env::var("MANIFOLD_HUB_TOKEN").ok());
+    let hub = parsed
+        .hub
+        .or_else(|| vendor.default_hub_origin().map(str::to_owned));
+    let token = parsed
+        .token
+        .or_else(|| std::env::var("MANIFOLD_HUB_TOKEN").ok());
 
-    if let Some(html_path) = flag_value(args, "--webview-html") {
-        let html = std::fs::read_to_string(&html_path)
-            .map_err(|e| format!("failed to read --webview-html `{html_path}`: {e}"))?;
+    if let Some(html_path) = &parsed.webview_html {
+        let html = std::fs::read_to_string(html_path).map_err(|e| {
+            format!(
+                "failed to read --webview-html `{}`: {e}",
+                html_path.display()
+            )
+        })?;
         let cfg = NativeWindowConfig::new(vendor.product_line(), 680, 440, false);
         match webview::try_run_webview(Arc::clone(&port), &cfg, &html) {
             Ok(()) => return Ok(()),
@@ -78,16 +87,16 @@ pub fn run_stock_cli(vendor: Arc<dyn VendorAdapter>, args: &[String]) -> Result<
     run_native_app(app, port)
 }
 
-fn resolve_install_paths(args: &[String]) -> InstallPaths {
+fn resolve_install_paths(parsed: &ParsedCli) -> InstallPaths {
     let mut paths = InstallPaths::default_for(TargetOs::current());
-    if let Some(vst3) = flag_value(args, "--vst3-dir") {
-        paths.vst3_dir = PathBuf::from(vst3);
+    if let Some(vst3) = &parsed.vst3_dir {
+        paths.vst3_dir = vst3.clone();
     }
-    if let Some(clap) = flag_value(args, "--clap-dir") {
-        paths.clap_dir = PathBuf::from(clap);
+    if let Some(clap) = &parsed.clap_dir {
+        paths.clap_dir = clap.clone();
     }
-    if let Some(state) = flag_value(args, "--state-dir") {
-        paths.state_dir = PathBuf::from(state);
+    if let Some(state) = &parsed.state_dir {
+        paths.state_dir = state.clone();
     }
     paths
 }

@@ -3,7 +3,17 @@ use std::sync::Arc;
 use manifold_installer_core::GenericVendorAdapter;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = Vec::new();
+    for raw in std::env::args_os().skip(1) {
+        match raw.into_string() {
+            Ok(s) => args.push(s),
+            Err(_) => {
+                eprintln!("error: command-line argument contains non-UTF-8 bytes");
+                std::process::exit(1);
+            }
+        }
+    }
+
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
             "Manifold Plug-In Installer Host (MIT core)\n\n\

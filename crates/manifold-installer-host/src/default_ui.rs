@@ -14,7 +14,11 @@ use manifold_native_gui::egui::{self, Color32, RichText, ScrollArea, Ui};
 use crate::host::{NativeInstallerApp, NativeWindowConfig};
 
 enum WorkerMsg {
-    Manifest(Box<Result<InstallerManifest, String>>),
+    Manifest {
+        hub_origin: String,
+        bearer_token: String,
+        result: Box<Result<InstallerManifest, String>>,
+    },
     Progress(InstallProgress),
     Done(Result<InstallReport, String>),
 }
@@ -24,6 +28,8 @@ pub struct StockInstallerApp {
     vendor: Arc<dyn VendorAdapter>,
     hub_origin: String,
     bearer_token: String,
+    synced_hub_origin: String,
+    synced_bearer_token: String,
     manifest: Option<InstallerManifest>,
     preflight: PreflightReport,
     diag_status: DiagSwitchStatus,
@@ -36,6 +42,7 @@ pub struct StockInstallerApp {
     log: Vec<String>,
     rx: mpsc::Receiver<WorkerMsg>,
     tx: mpsc::Sender<WorkerMsg>,
+    worker_handle: Option<thread::JoinHandle<()>>,
 }
 
 impl StockInstallerApp {
@@ -57,6 +64,8 @@ impl StockInstallerApp {
             vendor,
             hub_origin: hub_origin.unwrap_or_default(),
             bearer_token: bearer_token.unwrap_or_default(),
+            synced_hub_origin: String::new(),
+            synced_bearer_token: String::new(),
             manifest: None,
             preflight,
             diag_status,
@@ -69,26 +78,48 @@ impl StockInstallerApp {
             log: Vec::new(),
             rx,
             tx,
+            worker_handle: None,
         }
+    }
+
+    fn invalidate_manifest(&mut self) {
+        self.manifest = None;
+        self.selected_slugs.clear();
+        self.synced_hub_origin.clear();
+        self.synced_bearer_token.clear();
     }
 
     fn poll_worker(&mut self, engine: &Arc<dyn InstallerPort>) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                WorkerMsg::Manifest(boxed) => match *boxed {
+                WorkerMsg::Manifest {
+                    hub_origin,
+                    bearer_token,
+                    result,
+                } => match *result {
                     Ok(m) => {
                         self.busy = false;
-                        self.selected_slugs = m.plugins.iter().map(|p| p.slug.clone()).collect();
-                        self.status = format!(
-                            "Loaded release {} ({} plug-in(s))",
-                            m.release_id,
-                            m.plugins.len()
-                        );
-                        self.log.push(self.status.clone());
-                        self.manifest = Some(m);
+                        // Accept only if credentials still match what was fetched.
+                        if hub_origin == self.hub_origin && bearer_token == self.bearer_token {
+                            self.synced_hub_origin = hub_origin;
+                            self.synced_bearer_token = bearer_token;
+                            self.selected_slugs =
+                                m.plugins.iter().map(|p| p.slug.clone()).collect();
+                            self.status = format!(
+                                "Loaded release {} ({} plug-in(s))",
+                                m.release_id,
+                                m.plugins.len()
+                            );
+                            self.log.push(self.status.clone());
+                            self.manifest = Some(m);
+                        } else {
+                            self.invalidate_manifest();
+                            self.status = "Credentials changed during sync; sync again.".to_owned();
+                        }
                     }
                     Err(err) => {
                         self.busy = false;
+                        self.invalidate_manifest();
                         self.status = format!("Sync failed: {err}");
                         self.log.push(self.status.clone());
                     }
@@ -121,28 +152,67 @@ impl StockInstallerApp {
                 }
             }
         }
+
+        // Reap finished worker threads and recover cleanly if a worker panicked.
+        if self.worker_handle.as_ref().is_some_and(|h| h.is_finished())
+            && let Some(handle) = self.worker_handle.take()
+        {
+            let join_res = handle.join();
+            if self.busy {
+                self.busy = false;
+                if join_res.is_err() {
+                    self.status = "Worker exited unexpectedly (panic).".to_owned();
+                    self.log.push(self.status.clone());
+                }
+            }
+        }
     }
 
     fn start_sync(&mut self, engine: &Arc<dyn InstallerPort>) {
         if self.busy || self.hub_origin.trim().is_empty() {
             return;
         }
+        // Invalidate any previous manifest immediately so failed syncs can never
+        // send new credentials to an older release's download URLs.
+        self.invalidate_manifest();
         self.busy = true;
         self.status = format!("Fetching manifest from {} ...", self.hub_origin);
         let port = Arc::clone(engine);
         let origin = self.hub_origin.clone();
         let token = self.bearer_token.clone();
         let tx = self.tx.clone();
-        thread::spawn(move || {
-            let res = port
-                .fetch_manifest(&origin, &token, TargetOs::current())
-                .map_err(|e| e.to_string());
-            let _ = tx.send(WorkerMsg::Manifest(Box::new(res)));
-        });
+        match thread::Builder::new()
+            .name("installer-sync".to_owned())
+            .spawn(move || {
+                let res = port
+                    .fetch_manifest(&origin, &token, TargetOs::current())
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(WorkerMsg::Manifest {
+                    hub_origin: origin,
+                    bearer_token: token,
+                    result: Box::new(res),
+                });
+            }) {
+            Ok(handle) => {
+                self.worker_handle = Some(handle);
+            }
+            Err(err) => {
+                self.busy = false;
+                self.status = format!("Failed to spawn sync worker: {err}");
+                self.log.push(self.status.clone());
+            }
+        }
     }
 
     fn start_install(&mut self, engine: &Arc<dyn InstallerPort>) {
         if self.busy {
+            return;
+        }
+        if self.hub_origin != self.synced_hub_origin
+            || self.bearer_token != self.synced_bearer_token
+        {
+            self.invalidate_manifest();
+            self.status = "Credentials changed; click Sync before installing.".to_owned();
             return;
         }
         let Some(manifest) = self.manifest.clone() else {
@@ -165,22 +235,33 @@ impl StockInstallerApp {
         self.progress = 0.0;
         let req = InstallRequest {
             manifest,
-            bearer_token: self.bearer_token.clone(),
+            bearer_token: self.synced_bearer_token.clone(),
             os: TargetOs::current(),
             slugs,
             formats,
         };
         let port = Arc::clone(engine);
         let tx = self.tx.clone();
-        thread::spawn(move || {
-            let tx_p = tx.clone();
-            let res = port
-                .install_payloads(&req, &mut |p| {
-                    let _ = tx_p.send(WorkerMsg::Progress(p));
-                })
-                .map_err(|e| e.to_string());
-            let _ = tx.send(WorkerMsg::Done(res));
-        });
+        match thread::Builder::new()
+            .name("installer-apply".to_owned())
+            .spawn(move || {
+                let tx_p = tx.clone();
+                let res = port
+                    .install_payloads(&req, &mut |p| {
+                        let _ = tx_p.send(WorkerMsg::Progress(p));
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(WorkerMsg::Done(res));
+            }) {
+            Ok(handle) => {
+                self.worker_handle = Some(handle);
+            }
+            Err(err) => {
+                self.busy = false;
+                self.status = format!("Failed to spawn install worker: {err}");
+                self.log.push(self.status.clone());
+            }
+        }
     }
 }
 
@@ -193,21 +274,26 @@ impl NativeInstallerApp for StockInstallerApp {
         self.poll_worker(engine);
 
         egui::CentralPanel::default().show(ui, |ui| {
+            // Dedicated header line so long vendor titles never clip the Sync button.
+            ui.add(egui::Label::new(RichText::new(self.vendor.product_line()).strong()).truncate());
             ui.horizontal(|ui| {
-                ui.strong(self.vendor.product_line());
-                ui.separator();
                 ui.label("Hub:");
-                ui.add(
+                let hub_resp = ui.add_enabled(
+                    !self.busy,
                     egui::TextEdit::singleline(&mut self.hub_origin)
-                        .desired_width(180.0)
+                        .desired_width(245.0)
                         .hint_text("https://..."),
                 );
                 ui.label("Token:");
-                ui.add(
+                let tok_resp = ui.add_enabled(
+                    !self.busy,
                     egui::TextEdit::singleline(&mut self.bearer_token)
-                        .desired_width(120.0)
+                        .desired_width(200.0)
                         .password(true),
                 );
+                if hub_resp.changed() || tok_resp.changed() {
+                    self.invalidate_manifest();
+                }
                 if ui
                     .add_enabled(!self.busy, egui::Button::new("Sync"))
                     .clicked()
@@ -253,7 +339,7 @@ impl NativeInstallerApp for StockInstallerApp {
                 cols[0].strong("Plug-Ins");
                 ScrollArea::vertical()
                     .id_salt("stock-plugins")
-                    .max_height(275.0)
+                    .max_height(255.0)
                     .show(&mut cols[0], |ui| {
                         if let Some(m) = &self.manifest {
                             for p in &m.plugins {
@@ -275,7 +361,7 @@ impl NativeInstallerApp for StockInstallerApp {
                 cols[1].strong("System Preflight");
                 ScrollArea::vertical()
                     .id_salt("stock-preflight")
-                    .max_height(275.0)
+                    .max_height(255.0)
                     .show(&mut cols[1], |ui| {
                         for chk in &self.preflight.checks {
                             let color = match chk.status {
@@ -303,17 +389,25 @@ impl NativeInstallerApp for StockInstallerApp {
                         .desired_width(470.0)
                         .text(&self.status),
                 );
+                let can_install = !self.busy
+                    && self.manifest.is_some()
+                    && self.hub_origin == self.synced_hub_origin
+                    && self.bearer_token == self.synced_bearer_token;
                 let label = format!("Install ({})", self.selected_slugs.len());
                 if ui
-                    .add_enabled(
-                        !self.busy && self.manifest.is_some(),
-                        egui::Button::new(label),
-                    )
+                    .add_enabled(can_install, egui::Button::new(label))
                     .clicked()
                 {
                     self.start_install(engine);
                 }
             });
         });
+    }
+
+    fn on_close(&mut self) {
+        // Wait for any in-flight install/sync worker so atomic swaps + state save finish cleanly.
+        if let Some(handle) = self.worker_handle.take() {
+            let _ = handle.join();
+        }
     }
 }

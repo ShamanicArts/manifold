@@ -489,21 +489,66 @@ fn packaging_factory_emits_standalone_os_packages_nix_flake_and_sync_manifest() 
     assert!(flake.contains("gtk3"));
     assert!(flake.contains("libsoup_3"));
     assert!(flake.contains("glib"));
-    assert!(flake.contains("WEBKIT_DISABLE_DMABUF_RENDERER"));
+    assert!(flake.contains("''${WEBKIT_DISABLE_DMABUF_RENDERER:-${defaultDisableDmabuf}}"));
     assert!(flake.contains("reaper-wrapped"));
+    assert!(!flake.contains("packages.${system} = {\n        default = pkgs.callPackage ./default.nix { inherit runtimeLibs; defaultDisableDmabuf"));
 
     let ps1 = fs::read_to_string(outputs.windows_kits[0].join("Install-CLAP.ps1")).unwrap();
     assert!(ps1.is_ascii());
     assert!(ps1.contains("\r\n"));
+    assert!(ps1.contains("manifold-editor.exe"));
+    assert!(ps1.contains("WebView2Loader.dll"));
 
     let manifest_raw = fs::read_to_string(&outputs.manifest_path).unwrap();
     let parsed: InstallerManifest = serde_json::from_str(&manifest_raw).unwrap();
     assert_eq!(parsed.release_id, "rel-0.2.70");
-    assert!(
-        parsed.plugins[0]
-            .formats
-            .artifact(TargetOs::Linux, PluginFormat::Vst3)
-            .is_some()
+    let linux_art = parsed.plugins[0]
+        .formats
+        .artifact(TargetOs::Linux, PluginFormat::Vst3)
+        .expect("linux vst3 artifact");
+    assert!(linux_art.filename.ends_with(".zip"));
+    assert_eq!(outputs.sync_zips.len(), 3);
+
+    // Round-trip: serve the factory's own sync ZIP and manifest through DefaultInstallerEngine.
+    let linux_zip_bytes = fs::read(&outputs.sync_zips[0]).unwrap();
+    let mut downloads = BTreeMap::new();
+    downloads.insert(
+        "/api/v1/installer/download/demo-synth/linux/vst3".to_owned(),
+        (linux_zip_bytes, linux_art.raw_sha256.clone(), None),
+    );
+    let rt_manifest_json = manifest_raw.replace("https://plugins.example.org", "__ORIGIN__");
+    let (origin, server) = spawn_mock_server(rt_manifest_json, downloads, "tok_rt".to_owned(), 2);
+    let rt_paths = InstallPaths {
+        vst3_dir: root.join("rt-vst3"),
+        clap_dir: root.join("rt-clap"),
+        state_dir: root.join("rt-state"),
+    };
+    let engine = DefaultInstallerEngine::new(rt_paths.clone());
+    let fetched = engine
+        .fetch_manifest(&origin, "tok_rt", TargetOs::Linux)
+        .expect("fetch factory manifest");
+    let rt_report = engine
+        .install_payloads(
+            &InstallRequest {
+                manifest: fetched,
+                bearer_token: "tok_rt".to_owned(),
+                os: TargetOs::Linux,
+                slugs: vec!["demo-synth".to_owned()],
+                formats: vec![PluginFormat::Vst3],
+            },
+            &mut |_| {},
+        )
+        .expect("install factory sync zip");
+    server.join().unwrap();
+    assert_eq!(rt_report.items.len(), 1);
+    assert_eq!(
+        fs::read(
+            rt_paths
+                .vst3_dir
+                .join("Demo.vst3/Contents/x86_64-linux/Demo.so")
+        )
+        .unwrap(),
+        b"ELF_STUB"
     );
 
     let generic = GenericVendorAdapter;
@@ -514,6 +559,238 @@ fn packaging_factory_emits_standalone_os_packages_nix_flake_and_sync_manifest() 
     let generic_flake = fs::read_to_string(generic_out.join("nix/flake.nix")).unwrap();
     assert!(!generic_flake.contains("Acme Sound"));
     assert!(generic_flake.contains("Manifold Audio"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn clap_assets_merge_preserves_user_presets_and_rolls_back_on_partial_failure() {
+    let root = temp_test_dir("clap-merge-rollback");
+    let paths = InstallPaths {
+        vst3_dir: root.join("vst3"),
+        clap_dir: root.join("clap"),
+        state_dir: root.join("state"),
+    };
+    fs::create_dir_all(paths.clap_dir.join("assets/UserPresets")).unwrap();
+    fs::write(
+        paths.clap_dir.join("assets/UserPresets/my-patch.json"),
+        b"{\"user\":true}",
+    )
+    .unwrap();
+    fs::write(paths.clap_dir.join("Alpha.clap"), b"OLD_ALPHA").unwrap();
+
+    let mut zip = ZipBuilder::default();
+    zip.add_file("Alpha.clap", 0o755, b"NEW_ALPHA".to_vec());
+    zip.add_file("assets/alpha/ui.html", 0o644, b"<h1>Alpha</h1>".to_vec());
+    let zip_bytes = zip.finish().unwrap();
+    let zip_sha = sha256_bytes_hex(&zip_bytes);
+
+    let manifest_json = format!(
+        r#"{{
+  "schemaVersion": 1,
+  "hubOrigin": "__ORIGIN__",
+  "releaseId": "rel-2",
+  "plugins": [
+    {{
+      "slug": "alpha",
+      "name": "Alpha",
+      "formats": {{
+        "clap": {{
+          "filename": "alpha.zip",
+          "downloadUrl": "/api/v1/installer/download/alpha/linux/clap",
+          "sizeBytes": {},
+          "rawSha256": "{zip_sha}",
+          "provisioned": false
+        }}
+      }}
+    }},
+    {{
+      "slug": "beta",
+      "name": "Beta",
+      "formats": {{
+        "clap": {{
+          "filename": "beta.zip",
+          "downloadUrl": "/api/v1/installer/download/beta/linux/clap",
+          "sizeBytes": 10,
+          "rawSha256": "{zip_sha}",
+          "provisioned": false
+        }}
+      }}
+    }}
+  ]
+}}"#,
+        zip_bytes.len()
+    );
+
+    // 1. Install alpha + missing beta -> beta 404 rolls back Alpha.clap AND preserves UserPresets!
+    let mut downloads = BTreeMap::new();
+    downloads.insert(
+        "/api/v1/installer/download/alpha/linux/clap".to_owned(),
+        (zip_bytes.clone(), zip_sha.clone(), None),
+    );
+    let (origin, server) = spawn_mock_server(manifest_json.clone(), downloads, "tok".to_owned(), 3);
+    let engine = DefaultInstallerEngine::new(paths.clone());
+    let manifest = engine
+        .fetch_manifest(&origin, "tok", TargetOs::Linux)
+        .unwrap();
+    let err = engine
+        .install_payloads(
+            &InstallRequest {
+                manifest: manifest.clone(),
+                bearer_token: "tok".to_owned(),
+                os: TargetOs::Linux,
+                slugs: vec!["alpha".to_owned(), "beta".to_owned()],
+                formats: vec![PluginFormat::Clap],
+            },
+            &mut |_| {},
+        )
+        .expect_err("second artifact 404 must roll back first");
+    server.join().unwrap();
+    assert!(matches!(err, InstallerError::Http(_)));
+    assert_eq!(
+        fs::read(paths.clap_dir.join("Alpha.clap")).unwrap(),
+        b"OLD_ALPHA"
+    );
+    assert!(!paths.clap_dir.join("assets/alpha/ui.html").exists());
+    assert_eq!(
+        fs::read(paths.clap_dir.join("assets/UserPresets/my-patch.json")).unwrap(),
+        b"{\"user\":true}"
+    );
+
+    // 2. Install alpha alone -> succeeds and preserves assets/UserPresets/my-patch.json!
+    let mut downloads2 = BTreeMap::new();
+    downloads2.insert(
+        "/api/v1/installer/download/alpha/linux/clap".to_owned(),
+        (zip_bytes, zip_sha, None),
+    );
+    let (origin2, server2) = spawn_mock_server(manifest_json, downloads2, "tok".to_owned(), 2);
+    let manifest2 = engine
+        .fetch_manifest(&origin2, "tok", TargetOs::Linux)
+        .unwrap();
+    engine
+        .install_payloads(
+            &InstallRequest {
+                manifest: manifest2,
+                bearer_token: "tok".to_owned(),
+                os: TargetOs::Linux,
+                slugs: vec!["alpha".to_owned()],
+                formats: vec![PluginFormat::Clap],
+            },
+            &mut |_| {},
+        )
+        .expect("single alpha clap install");
+    server2.join().unwrap();
+    assert_eq!(
+        fs::read(paths.clap_dir.join("Alpha.clap")).unwrap(),
+        b"NEW_ALPHA"
+    );
+    assert_eq!(
+        fs::read(paths.clap_dir.join("assets/alpha/ui.html")).unwrap(),
+        b"<h1>Alpha</h1>"
+    );
+    assert_eq!(
+        fs::read(paths.clap_dir.join("assets/UserPresets/my-patch.json")).unwrap(),
+        b"{\"user\":true}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn bearer_token_is_stripped_for_cross_origin_downloads() {
+    let root = temp_test_dir("cross-origin-bearer");
+    let paths = InstallPaths {
+        vst3_dir: root.join("vst3"),
+        clap_dir: root.join("clap"),
+        state_dir: root.join("state"),
+    };
+
+    let mut zip = ZipBuilder::default();
+    zip.add_file(
+        "CdnSynth.vst3/Contents/x86_64-linux/CdnSynth.so",
+        0o755,
+        b"CDN_BIN".to_vec(),
+    );
+    let zip_bytes = zip.finish().unwrap();
+    let zip_sha = sha256_bytes_hex(&zip_bytes);
+
+    // Separate "CDN" listener on a distinct port that records whether Authorization was leaked.
+    let cdn_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cdn_port = cdn_listener.local_addr().unwrap().port();
+    let cdn_saw_auth = Arc::new(Mutex::new(false));
+    let cdn_saw_auth_clone = Arc::clone(&cdn_saw_auth);
+    let zip_bytes_cdn = zip_bytes.clone();
+    let cdn_handle = thread::spawn(move || {
+        let (mut stream, _) = cdn_listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+                break;
+            }
+            if line.to_ascii_lowercase().starts_with("authorization:") {
+                *cdn_saw_auth_clone.lock().unwrap() = true;
+            }
+        }
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            zip_bytes_cdn.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.write_all(&zip_bytes_cdn);
+    });
+
+    let manifest_json = format!(
+        r#"{{
+  "schemaVersion": 1,
+  "hubOrigin": "__ORIGIN__",
+  "releaseId": "rel-cdn",
+  "plugins": [{{
+    "slug": "cdn-synth",
+    "name": "CDN Synth",
+    "formats": {{
+      "vst3": {{
+        "filename": "cdn.zip",
+        "downloadUrl": "http://127.0.0.1:{cdn_port}/cdn/cdn-synth.zip",
+        "sizeBytes": {},
+        "rawSha256": "{zip_sha}",
+        "provisioned": false
+      }}
+    }}
+  }}]
+}}"#,
+        zip_bytes.len()
+    );
+    let (hub_origin, hub_server) = spawn_mock_server(
+        manifest_json,
+        BTreeMap::new(),
+        "secret_hub_tok".to_owned(),
+        1,
+    );
+
+    let engine = DefaultInstallerEngine::new(paths.clone());
+    let manifest = engine
+        .fetch_manifest(&hub_origin, "secret_hub_tok", TargetOs::Linux)
+        .unwrap();
+    engine
+        .install_payloads(
+            &InstallRequest {
+                manifest,
+                bearer_token: "secret_hub_tok".to_owned(),
+                os: TargetOs::Linux,
+                slugs: vec!["cdn-synth".to_owned()],
+                formats: vec![PluginFormat::Vst3],
+            },
+            &mut |_| {},
+        )
+        .expect("cross-origin CDN download without bearer succeeds");
+
+    hub_server.join().unwrap();
+    cdn_handle.join().unwrap();
+    assert!(
+        !*cdn_saw_auth.lock().unwrap(),
+        "Hub Bearer token must NEVER be sent to a different origin/port!"
+    );
 
     let _ = fs::remove_dir_all(&root);
 }

@@ -1,8 +1,8 @@
-//! Default [`InstallerPort`] implementation: manifest sync, SHA-256 verified
-//! downloads, atomic binary swaps preserving user presets/projects, inbox
-//! notices, and diagnostics kill-switch toggling.
+//! Default [`InstallerPort`] implementation: manifest sync, origin-pinned auth,
+//! mandatory SHA-256 verification, transactional atomic swaps preserving user
+//! presets/projects, inbox notices, and diagnostics kill-switch toggling.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,16 +11,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::archive::extract_zip_file;
+use crate::archive::{extract_zip_file, is_valid_sha256_hex};
 use crate::http::{
-    DEFAULT_DOWNLOAD_TIMEOUT, DEFAULT_JSON_TIMEOUT, HttpTransport, SystemHttpTransport,
+    DEFAULT_DOWNLOAD_TIMEOUT, DEFAULT_JSON_TIMEOUT, HttpTransport, OriginKey, SystemHttpTransport,
+    scoped_bearer_for_url,
 };
 use crate::model::{
     DiagSwitchStatus, InboxFix, InstallItemResult, InstallPaths, InstallProgress, InstallReport,
     InstallRequest, InstallerError, InstallerManifest, InstallerPort, PluginFormat,
     PreflightReport, PurgeReport, TargetOs,
 };
-use crate::packaging::copy_dir_recursive;
 use crate::preflight::{default_stale_shell_names, purge_stale_shells, run_preflight_scan};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -36,6 +36,8 @@ struct InstalledPayloadMeta {
     sha256: String,
     grant_id: Option<String>,
     installed_paths: Vec<PathBuf>,
+    #[serde(default)]
+    owned_asset_files: Vec<PathBuf>,
 }
 
 /// Generic [`InstallerPort`] implementation backed by any [`HttpTransport`].
@@ -45,6 +47,7 @@ pub struct DefaultInstallerEngine {
     transport: Arc<dyn HttpTransport>,
     cached_inbox_fixes: Mutex<Vec<InboxFix>>,
     diag_enabled_cache: Mutex<bool>,
+    pinned_auth_origin: Mutex<Option<OriginKey>>,
 }
 
 impl DefaultInstallerEngine {
@@ -68,6 +71,7 @@ impl DefaultInstallerEngine {
             transport,
             cached_inbox_fixes: Mutex::new(Vec::new()),
             diag_enabled_cache: Mutex::new(initial_diag),
+            pinned_auth_origin: Mutex::new(None),
         }
     }
 
@@ -89,16 +93,21 @@ impl InstallerPort for DefaultInstallerEngine {
         bearer_token: &str,
         os: TargetOs,
     ) -> Result<InstallerManifest, InstallerError> {
-        let origin = hub_origin.trim().trim_end_matches('/');
-        if origin.is_empty() {
+        let origin_raw = hub_origin.trim().trim_end_matches('/');
+        if origin_raw.is_empty() {
             return Err(InstallerError::InvalidInput(
                 "hub_origin cannot be empty".into(),
             ));
         }
-        let url = format!("{origin}/api/v1/installer/manifest?os={}", os.as_str());
-        let resp = self
-            .transport
-            .get_bytes(&url, Some(bearer_token), DEFAULT_JSON_TIMEOUT)?;
+        let origin_key = OriginKey::parse(origin_raw)?;
+        if !bearer_token.trim().is_empty() && !origin_key.allows_credentials() {
+            return Err(InstallerError::Http(format!(
+                "refusing to send bearer token over non-loopback plain HTTP ({origin_raw})"
+            )));
+        }
+        let url = format!("{origin_raw}/api/v1/installer/manifest?os={}", os.as_str());
+        let tok = (!bearer_token.trim().is_empty()).then_some(bearer_token.trim());
+        let resp = self.transport.get_bytes(&url, tok, DEFAULT_JSON_TIMEOUT)?;
         if !(200..300).contains(&resp.status) {
             let body = String::from_utf8_lossy(&resp.body);
             return Err(InstallerError::Http(format!(
@@ -107,9 +116,14 @@ impl InstallerPort for DefaultInstallerEngine {
                 body.trim()
             )));
         }
-        let manifest: InstallerManifest = serde_json::from_slice(&resp.body).map_err(|e| {
+        let mut manifest: InstallerManifest = serde_json::from_slice(&resp.body).map_err(|e| {
             InstallerError::Http(format!("failed to parse installer manifest JSON: {e}"))
         })?;
+        // Pin caller's authenticated origin independently of server-supplied JSON.
+        manifest.hub_origin = origin_key.base_url();
+        if let Ok(mut guard) = self.pinned_auth_origin.lock() {
+            *guard = Some(origin_key);
+        }
         self.set_cached_inbox_fixes(manifest.inbox_fixes.clone());
         Ok(manifest)
     }
@@ -147,6 +161,13 @@ impl InstallerPort for DefaultInstallerEngine {
             ));
         }
 
+        let pinned_origin = self
+            .pinned_auth_origin
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .or_else(|| OriginKey::parse(&request.manifest.hub_origin).ok());
+
         let dl_dir = self.paths.state_dir.join("downloads");
         fs::create_dir_all(&dl_dir)?;
 
@@ -155,139 +176,182 @@ impl InstallerPort for DefaultInstallerEngine {
         let mut state = load_installed_state(&self.paths);
         state.release_id = request.manifest.release_id.clone();
 
-        for (idx, (plugin, format, artifact)) in work_items.into_iter().enumerate() {
-            let url = resolve_download_url(
-                &request.manifest,
-                &plugin.slug,
-                request.os,
-                format,
-                artifact,
-            );
-            progress(InstallProgress {
-                completed: idx,
-                total,
-                slug: plugin.slug.clone(),
-                format,
-                stage: format!("Downloading {} ({})", plugin.name, format.upper()),
-            });
+        let mut tx = SwapTransaction::default();
 
-            let zip_part = dl_dir.join(format!(
-                "{}-{}-{}-{}.zip.part",
-                plugin.slug,
-                request.os.as_str(),
-                format.as_str(),
-                unique_stamp()
-            ));
-            let dl_res = self.transport.download_to_file(
-                &url,
-                Some(&request.bearer_token),
-                &zip_part,
-                DEFAULT_DOWNLOAD_TIMEOUT,
-            );
-            let dl = match dl_res {
-                Ok(dl) => dl,
-                Err(err) => {
+        let run_result: Result<(), InstallerError> = (|| {
+            for (idx, (plugin, format, artifact)) in work_items.into_iter().enumerate() {
+                let url = resolve_download_url(
+                    pinned_origin.as_ref(),
+                    &request.manifest,
+                    &plugin.slug,
+                    request.os,
+                    format,
+                    artifact,
+                )?;
+                let bearer_for_req = if let Some(ref pinned) = pinned_origin {
+                    scoped_bearer_for_url(pinned, &url, &request.bearer_token)?
+                } else {
+                    let target_origin = OriginKey::parse(&url)?;
+                    if !request.bearer_token.trim().is_empty()
+                        && !target_origin.allows_credentials()
+                    {
+                        return Err(InstallerError::Http(format!(
+                            "refusing to send bearer token over non-loopback HTTP ({url})"
+                        )));
+                    }
+                    (!request.bearer_token.trim().is_empty()).then_some(request.bearer_token.trim())
+                };
+
+                progress(InstallProgress {
+                    completed: idx,
+                    total,
+                    slug: plugin.slug.clone(),
+                    format,
+                    stage: format!("Downloading {} ({})", plugin.name, format.upper()),
+                });
+
+                let zip_part = dl_dir.join(format!(
+                    "{}-{}-{}-{}.zip.part",
+                    plugin.slug,
+                    request.os.as_str(),
+                    format.as_str(),
+                    unique_stamp()
+                ));
+                let dl = match self.transport.download_to_file(
+                    &url,
+                    bearer_for_req,
+                    &zip_part,
+                    DEFAULT_DOWNLOAD_TIMEOUT,
+                ) {
+                    Ok(dl) => dl,
+                    Err(err) => {
+                        let _ = fs::remove_file(&zip_part);
+                        return Err(err);
+                    }
+                };
+                if !(200..300).contains(&dl.status) {
+                    let _ = fs::remove_file(&zip_part);
+                    return Err(InstallerError::Http(format!(
+                        "download failed for {}/{} (HTTP {})",
+                        plugin.slug,
+                        format.as_str(),
+                        dl.status
+                    )));
+                }
+
+                progress(InstallProgress {
+                    completed: idx,
+                    total,
+                    slug: plugin.slug.clone(),
+                    format,
+                    stage: format!("Verifying SHA-256 for {}", plugin.name),
+                });
+
+                if let Err(err) = verify_required_digest(
+                    &plugin.slug,
+                    format,
+                    artifact,
+                    dl.header("x-manifold-sha256"),
+                    &dl.sha256_hex,
+                ) {
                     let _ = fs::remove_file(&zip_part);
                     return Err(err);
                 }
-            };
-            if !(200..300).contains(&dl.status) {
-                let _ = fs::remove_file(&zip_part);
-                return Err(InstallerError::Http(format!(
-                    "download failed for {}/{} (HTTP {})",
-                    plugin.slug,
-                    format.as_str(),
-                    dl.status
-                )));
-            }
 
-            progress(InstallProgress {
-                completed: idx,
-                total,
-                slug: plugin.slug.clone(),
-                format,
-                stage: format!("Verifying SHA-256 for {}", plugin.name),
-            });
-
-            if let Some(expected_hdr) = dl
-                .header("x-manifold-sha256")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && !expected_hdr.eq_ignore_ascii_case(&dl.sha256_hex)
-            {
-                let _ = fs::remove_file(&zip_part);
-                return Err(InstallerError::IntegrityMismatch {
-                    artifact: format!("{}/{}", plugin.slug, format.as_str()),
-                    expected: expected_hdr.to_owned(),
-                    actual: dl.sha256_hex,
+                progress(InstallProgress {
+                    completed: idx,
+                    total,
+                    slug: plugin.slug.clone(),
+                    format,
+                    stage: format!("Installing {} ({})", plugin.name, format.upper()),
                 });
-            }
 
-            if !artifact.provisioned
-                && !artifact.raw_sha256.trim().is_empty()
-                && !artifact
-                    .raw_sha256
-                    .trim()
-                    .eq_ignore_ascii_case(&dl.sha256_hex)
-            {
-                let _ = fs::remove_file(&zip_part);
-                return Err(InstallerError::IntegrityMismatch {
-                    artifact: format!("{}/{}", plugin.slug, format.as_str()),
-                    expected: artifact.raw_sha256.clone(),
-                    actual: dl.sha256_hex,
-                });
-            }
+                let target_root = self.paths.dir_for(format);
+                let prev_owned_assets = state
+                    .plugins
+                    .get(&plugin.slug)
+                    .and_then(|m| m.get(format.as_str()))
+                    .map(|meta| meta.owned_asset_files.clone())
+                    .unwrap_or_default();
+                let other_owned_assets =
+                    collect_other_owned_assets(&state, &plugin.slug, format.as_str());
 
-            progress(InstallProgress {
-                completed: idx,
-                total,
-                slug: plugin.slug.clone(),
-                format,
-                stage: format!("Installing {} ({})", plugin.name, format.upper()),
-            });
-
-            let target_root = self.paths.dir_for(format);
-            let installed_paths = extract_and_swap_atomic(&zip_part, target_root, format);
-            let _ = fs::remove_file(&zip_part);
-            let installed_paths = installed_paths?;
-
-            let grant_id = dl.header("x-manifold-grant-id").map(str::to_owned);
-            state
-                .plugins
-                .entry(plugin.slug.clone())
-                .or_default()
-                .insert(
-                    format.as_str().to_owned(),
-                    InstalledPayloadMeta {
-                        sha256: dl.sha256_hex.clone(),
-                        grant_id: grant_id.clone(),
-                        installed_paths: installed_paths.clone(),
-                    },
+                let swap_out = extract_and_swap_tx(
+                    &zip_part,
+                    target_root,
+                    format,
+                    &prev_owned_assets,
+                    &other_owned_assets,
+                    &mut tx,
                 );
+                let _ = fs::remove_file(&zip_part);
+                let (installed_paths, new_owned_assets) = swap_out?;
 
-            results.push(InstallItemResult {
-                slug: plugin.slug.clone(),
-                format,
-                sha256: dl.sha256_hex,
-                grant_id,
-                installed_paths,
-                bytes_downloaded: dl.bytes_written,
-            });
+                let grant_id = dl.header("x-manifold-grant-id").map(str::to_owned);
+                state
+                    .plugins
+                    .entry(plugin.slug.clone())
+                    .or_default()
+                    .insert(
+                        format.as_str().to_owned(),
+                        InstalledPayloadMeta {
+                            sha256: dl.sha256_hex.clone(),
+                            grant_id: grant_id.clone(),
+                            installed_paths: installed_paths.clone(),
+                            owned_asset_files: new_owned_assets,
+                        },
+                    );
 
-            progress(InstallProgress {
-                completed: idx + 1,
-                total,
-                slug: plugin.slug.clone(),
-                format,
-                stage: format!("Installed {} ({})", plugin.name, format.upper()),
-            });
+                results.push(InstallItemResult {
+                    slug: plugin.slug.clone(),
+                    format,
+                    sha256: dl.sha256_hex,
+                    grant_id,
+                    installed_paths,
+                    bytes_downloaded: dl.bytes_written,
+                });
+
+                progress(InstallProgress {
+                    completed: idx + 1,
+                    total,
+                    slug: plugin.slug.clone(),
+                    format,
+                    stage: format!("Installed {} ({})", plugin.name, format.upper()),
+                });
+            }
+
+            // Re-apply persistent diagnostics opt-out onto any newly installed
+            // bundle JSON so updating a plug-in never silently re-enables telemetry.
+            if read_killswitch_env_disabled(&self.paths) {
+                for cfg_path in discover_diagnostics_configs(&self.paths) {
+                    let _ = update_diagnostics_json_enabled(&cfg_path, false);
+                }
+            }
+
+            save_installed_state(&self.paths, &state)?;
+            Ok(())
+        })();
+
+        match run_result {
+            Ok(()) => {
+                tx.commit();
+                Ok(InstallReport {
+                    items: results,
+                    release_id: request.manifest.release_id.clone(),
+                })
+            }
+            Err(err) => {
+                let rollback_errs = tx.rollback();
+                if rollback_errs.is_empty() {
+                    Err(err)
+                } else {
+                    Err(InstallerError::Io(format!(
+                        "{err}; rollback also encountered errors: {}",
+                        rollback_errs.join("; ")
+                    )))
+                }
+            }
         }
-
-        save_installed_state(&self.paths, &state)?;
-        Ok(InstallReport {
-            items: results,
-            release_id: request.manifest.release_id.clone(),
-        })
     }
 
     fn read_inbox_fixes(&self) -> Vec<InboxFix> {
@@ -305,7 +369,9 @@ impl InstallerPort for DefaultInstallerEngine {
         } else {
             "MANIFOLD_DIAGNOSTICS=0\n"
         };
-        fs::write(&env_file, env_line)?;
+        let tmp = env_file.with_extension(format!("env.tmp.{}", unique_stamp()));
+        fs::write(&tmp, env_line)?;
+        fs::rename(&tmp, &env_file)?;
 
         let mut updated_configs = Vec::new();
         for cfg_path in discover_diagnostics_configs(&self.paths) {
@@ -318,9 +384,10 @@ impl InstallerPort for DefaultInstallerEngine {
             *guard = enabled;
         }
 
+        let env_off = env_diag_disabled();
         Ok(DiagSwitchStatus {
-            enabled,
-            env_override_disabled: env_diag_disabled(),
+            enabled: enabled && !env_off,
+            env_override_disabled: env_off,
             updated_configs,
             env_file,
         })
@@ -332,70 +399,370 @@ impl InstallerPort for DefaultInstallerEngine {
             .lock()
             .map(|g| *g)
             .unwrap_or_else(|_| !read_killswitch_env_disabled(&self.paths));
+        let env_off = env_diag_disabled();
         DiagSwitchStatus {
-            enabled: enabled && !env_diag_disabled(),
-            env_override_disabled: env_diag_disabled(),
+            enabled: enabled && !env_off,
+            env_override_disabled: env_off,
             updated_configs: discover_diagnostics_configs(&self.paths),
             env_file: self.paths.diag_killswitch_env_path(),
         }
     }
 }
 
+fn verify_required_digest(
+    slug: &str,
+    format: PluginFormat,
+    artifact: &crate::model::FormatArtifact,
+    header_digest: Option<&str>,
+    actual_sha256: &str,
+) -> Result<(), InstallerError> {
+    let artifact_label = format!("{slug}/{}", format.as_str());
+    let hdr = header_digest.map(str::trim).filter(|s| !s.is_empty());
+
+    if artifact.provisioned {
+        let expected = hdr.ok_or_else(|| {
+            InstallerError::Http(format!(
+                "missing required X-Manifold-Sha256 header for provisioned artifact {artifact_label}"
+            ))
+        })?;
+        if !is_valid_sha256_hex(expected) {
+            return Err(InstallerError::IntegrityMismatch {
+                artifact: artifact_label,
+                expected: expected.to_owned(),
+                actual: actual_sha256.to_owned(),
+            });
+        }
+        if !expected.eq_ignore_ascii_case(actual_sha256) {
+            return Err(InstallerError::IntegrityMismatch {
+                artifact: artifact_label,
+                expected: expected.to_owned(),
+                actual: actual_sha256.to_owned(),
+            });
+        }
+        return Ok(());
+    }
+
+    let raw_expected = artifact.raw_sha256.trim();
+    if !is_valid_sha256_hex(raw_expected) {
+        return Err(InstallerError::IntegrityMismatch {
+            artifact: artifact_label,
+            expected: if raw_expected.is_empty() {
+                "<missing rawSha256>".to_owned()
+            } else {
+                raw_expected.to_owned()
+            },
+            actual: actual_sha256.to_owned(),
+        });
+    }
+    if !raw_expected.eq_ignore_ascii_case(actual_sha256) {
+        return Err(InstallerError::IntegrityMismatch {
+            artifact: artifact_label,
+            expected: raw_expected.to_owned(),
+            actual: actual_sha256.to_owned(),
+        });
+    }
+    if let Some(expected_hdr) = hdr
+        && (!is_valid_sha256_hex(expected_hdr) || !expected_hdr.eq_ignore_ascii_case(actual_sha256))
+    {
+        return Err(InstallerError::IntegrityMismatch {
+            artifact: artifact_label,
+            expected: expected_hdr.to_owned(),
+            actual: actual_sha256.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 fn resolve_download_url(
+    pinned_origin: Option<&OriginKey>,
     manifest: &InstallerManifest,
     slug: &str,
     os: TargetOs,
     format: PluginFormat,
     artifact: &crate::model::FormatArtifact,
-) -> String {
+) -> Result<String, InstallerError> {
     if artifact.download_url.starts_with("http://") || artifact.download_url.starts_with("https://")
     {
-        return artifact.download_url.clone();
+        return Ok(artifact.download_url.clone());
     }
-    let origin = manifest.hub_origin.trim().trim_end_matches('/');
-    if artifact.download_url.starts_with('/') && !origin.is_empty() {
-        return format!("{origin}{}", artifact.download_url);
+    let origin = pinned_origin
+        .map(OriginKey::base_url)
+        .unwrap_or_else(|| manifest.hub_origin.trim().trim_end_matches('/').to_owned());
+    if origin.is_empty() {
+        return Err(InstallerError::InvalidInput(format!(
+            "cannot resolve relative download URL for {slug} without hub_origin"
+        )));
     }
-    format!(
+    if artifact.download_url.starts_with('/') {
+        return Ok(format!("{origin}{}", artifact.download_url));
+    }
+    Ok(format!(
         "{origin}/api/v1/installer/download/{slug}/{}/{}",
         os.as_str(),
         format.as_str()
-    )
+    ))
 }
 
-fn extract_and_swap_atomic(
+#[derive(Default)]
+struct SwapTransaction {
+    /// `(final_dst, backup_path)` entries created before replacing existing paths.
+    backups: Vec<(PathBuf, PathBuf)>,
+    /// Newly created file/dir destinations that did not exist prior to the transaction.
+    created: Vec<PathBuf>,
+    /// Stage directories cleaned up on commit or rollback.
+    stage_dirs: Vec<PathBuf>,
+}
+
+impl SwapTransaction {
+    fn swap_path(&mut self, src: &Path, dst: &Path, stamp: u128) -> Result<(), InstallerError> {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let had_existing = fs::symlink_metadata(dst).is_ok();
+        let backup = if had_existing {
+            let name = dst
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("payload");
+            let bak = dst.parent().unwrap_or_else(|| Path::new(".")).join(format!(
+                ".manifold-bak-{name}-{stamp}-{}",
+                self.backups.len()
+            ));
+            fs::rename(dst, &bak)?;
+            Some(bak)
+        } else {
+            None
+        };
+
+        // Stage is inside target_root (same filesystem), so fs::rename is atomic.
+        match fs::rename(src, dst) {
+            Ok(()) => {
+                if let Some(bak) = backup {
+                    self.backups.push((dst.to_path_buf(), bak));
+                } else {
+                    self.created.push(dst.to_path_buf());
+                }
+                Ok(())
+            }
+            Err(err) => {
+                if let Some(bak) = backup {
+                    let _ = fs::rename(&bak, dst);
+                }
+                Err(err.into())
+            }
+        }
+    }
+
+    fn remove_owned_path(&mut self, dst: &Path, stamp: u128) -> Result<(), InstallerError> {
+        if fs::symlink_metadata(dst).is_err() {
+            return Ok(());
+        }
+        let name = dst
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("obsolete");
+        let bak = dst.parent().unwrap_or_else(|| Path::new(".")).join(format!(
+            ".manifold-del-{name}-{stamp}-{}",
+            self.backups.len()
+        ));
+        fs::rename(dst, &bak)?;
+        self.backups.push((dst.to_path_buf(), bak));
+        Ok(())
+    }
+
+    fn commit(self) {
+        for (_, bak) in self.backups {
+            remove_any_path(&bak);
+        }
+        for stage in self.stage_dirs {
+            let _ = fs::remove_dir_all(&stage);
+        }
+    }
+
+    fn rollback(self) -> Vec<String> {
+        let mut errors = Vec::new();
+        // Remove newly created files/dirs in reverse order.
+        for path in self.created.into_iter().rev() {
+            if fs::symlink_metadata(&path).is_ok()
+                && let Err(e) = remove_any_path_result(&path)
+            {
+                errors.push(format!("remove {}: {e}", path.display()));
+            }
+        }
+        // Restore backups in reverse order.
+        for (dst, bak) in self.backups.into_iter().rev() {
+            if fs::symlink_metadata(&dst).is_ok() {
+                let _ = remove_any_path_result(&dst);
+            }
+            if let Err(e) = fs::rename(&bak, &dst) {
+                errors.push(format!(
+                    "restore {} from {}: {e}",
+                    dst.display(),
+                    bak.display()
+                ));
+            }
+        }
+        for stage in self.stage_dirs {
+            let _ = fs::remove_dir_all(&stage);
+        }
+        errors
+    }
+}
+
+fn remove_any_path(path: &Path) {
+    let _ = remove_any_path_result(path);
+}
+
+fn remove_any_path_result(path: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+fn collect_other_owned_assets(
+    state: &InstalledStateRecord,
+    current_slug: &str,
+    current_format: &str,
+) -> BTreeSet<PathBuf> {
+    let mut set = BTreeSet::new();
+    for (slug, formats) in &state.plugins {
+        for (fmt, meta) in formats {
+            if slug == current_slug && fmt == current_format {
+                continue;
+            }
+            for p in &meta.owned_asset_files {
+                set.insert(p.clone());
+            }
+        }
+    }
+    set
+}
+
+fn extract_and_swap_tx(
     zip_path: &Path,
     target_root: &Path,
     format: PluginFormat,
-) -> Result<Vec<PathBuf>, InstallerError> {
+    prev_owned_assets: &[PathBuf],
+    other_owned_assets: &BTreeSet<PathBuf>,
+    tx: &mut SwapTransaction,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), InstallerError> {
     fs::create_dir_all(target_root)?;
     let stamp = unique_stamp();
     let stage_dir = target_root.join(format!(".manifold-stage-{stamp}"));
+    tx.stage_dirs.push(stage_dir.clone());
 
-    let result = (|| -> Result<Vec<PathBuf>, InstallerError> {
-        extract_zip_file(zip_path, &stage_dir)?;
-        let payload_root = unwrap_single_wrapper_dir(&stage_dir, format);
-        let items = collect_installable_items(&payload_root, format)?;
-        if items.is_empty() {
-            return Err(InstallerError::Archive(format!(
-                "archive contained no installable {} payloads",
-                format.upper()
-            )));
+    extract_zip_file(zip_path, &stage_dir)?;
+    let payload_root = unwrap_single_wrapper_dir(&stage_dir, format);
+    let items = collect_installable_items(&payload_root, format)?;
+    if items.is_empty() {
+        return Err(InstallerError::Archive(format!(
+            "archive contained no installable {} payloads",
+            format.upper()
+        )));
+    }
+
+    if format == PluginFormat::Clap {
+        let has_clap_binary = items.iter().any(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".clap"))
+        });
+        if !has_clap_binary {
+            return Err(InstallerError::Archive(
+                "CLAP archive contained no .clap plug-in binary or bundle".into(),
+            ));
         }
-        let mut installed = Vec::with_capacity(items.len());
-        for src in items {
-            let Some(name) = src.file_name() else {
-                continue;
-            };
+    }
+
+    let mut installed = Vec::with_capacity(items.len());
+    let mut new_owned_assets = Vec::new();
+    let prev_owned_set: BTreeSet<PathBuf> = prev_owned_assets.iter().cloned().collect();
+
+    for src in items {
+        let Some(name) = src.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if format == PluginFormat::Clap && name == "assets" && src.is_dir() {
+            let dst_assets = target_root.join("assets");
+            let mut staged_files = Vec::new();
+            collect_relative_files(&src, Path::new(""), &mut staged_files)?;
+
+            // Check that incoming files do not clobber unowned user files unless they
+            // are already tracked by Manifold or known shared diagnostics configs.
+            for rel in &staged_files {
+                let dst_file = dst_assets.join(rel);
+                if fs::symlink_metadata(&dst_file).is_ok()
+                    && !prev_owned_set.contains(rel)
+                    && !other_owned_assets.contains(rel)
+                    && !is_shared_manifold_asset(rel)
+                {
+                    return Err(InstallerError::Io(format!(
+                        "refusing to overwrite unowned file in shared CLAP assets: {}",
+                        dst_file.display()
+                    )));
+                }
+            }
+
+            // Merge incoming files transactionally, preserving every unowned file/preset.
+            for rel in &staged_files {
+                let src_file = src.join(rel);
+                let dst_file = dst_assets.join(rel);
+                tx.swap_path(&src_file, &dst_file, stamp)?;
+            }
+
+            // Remove obsolete files previously owned exclusively by this plug-in.
+            let new_set: BTreeSet<&PathBuf> = staged_files.iter().collect();
+            for old_rel in prev_owned_assets {
+                if !new_set.contains(old_rel) && !other_owned_assets.contains(old_rel) {
+                    let old_dst = dst_assets.join(old_rel);
+                    tx.remove_owned_path(&old_dst, stamp)?;
+                }
+            }
+
+            new_owned_assets = staged_files;
+            installed.push(dst_assets);
+        } else {
             let dst = target_root.join(name);
-            atomic_replace_entry(&src, &dst, stamp)?;
+            tx.swap_path(&src, &dst, stamp)?;
             installed.push(dst);
         }
-        Ok(installed)
-    })();
+    }
 
-    let _ = fs::remove_dir_all(&stage_dir);
-    result
+    Ok((installed, new_owned_assets))
+}
+
+fn is_shared_manifold_asset(rel: &Path) -> bool {
+    matches!(
+        rel.file_name().and_then(|s| s.to_str()),
+        Some("manifold-diagnostics.json" | "hub-provision-config.js")
+    )
+}
+
+fn collect_relative_files(
+    dir: &Path,
+    rel_prefix: &Path,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), InstallerError> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        let rel = if rel_prefix.as_os_str().is_empty() {
+            PathBuf::from(entry.file_name())
+        } else {
+            rel_prefix.join(entry.file_name())
+        };
+        if meta.is_dir() && !meta.file_type().is_symlink() {
+            collect_relative_files(&path, &rel, out)?;
+        } else if meta.is_file() {
+            out.push(rel);
+        }
+    }
+    Ok(())
 }
 
 fn unwrap_single_wrapper_dir(stage_dir: &Path, format: PluginFormat) -> PathBuf {
@@ -458,50 +825,6 @@ fn collect_installable_items(
     Ok(items)
 }
 
-fn atomic_replace_entry(src: &Path, dst: &Path, stamp: u128) -> Result<(), InstallerError> {
-    let backup = if dst.exists() {
-        let name = dst
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("payload");
-        let bak = dst
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(format!(".manifold-bak-{name}-{stamp}"));
-        fs::rename(dst, &bak)?;
-        Some(bak)
-    } else {
-        None
-    };
-
-    let install_res = fs::rename(src, dst).or_else(|_| {
-        if src.is_dir() {
-            copy_dir_recursive(src, dst)
-        } else {
-            fs::copy(src, dst).map(|_| ()).map_err(InstallerError::from)
-        }
-    });
-
-    match install_res {
-        Ok(()) => {
-            if let Some(bak) = backup {
-                if bak.is_dir() {
-                    let _ = fs::remove_dir_all(&bak);
-                } else {
-                    let _ = fs::remove_file(&bak);
-                }
-            }
-            Ok(())
-        }
-        Err(err) => {
-            if let Some(bak) = backup {
-                let _ = fs::rename(&bak, dst);
-            }
-            Err(err)
-        }
-    }
-}
-
 fn discover_diagnostics_configs(paths: &InstallPaths) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let clap_diag = paths
@@ -544,6 +867,10 @@ fn update_diagnostics_json_enabled(path: &Path, enabled: bool) -> Result<bool, I
         .map_err(|e| InstallerError::Io(format!("serialize error: {e}")))?;
     let tmp = path.with_extension(format!("json.tmp.{}", unique_stamp()));
     fs::write(&tmp, next)?;
+    #[cfg(target_os = "windows")]
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
     fs::rename(&tmp, path)?;
     Ok(true)
 }
@@ -560,7 +887,18 @@ fn env_diag_disabled() -> bool {
 
 fn read_killswitch_env_disabled(paths: &InstallPaths) -> bool {
     fs::read_to_string(paths.diag_killswitch_env_path())
-        .map(|raw| raw.contains("MANIFOLD_DIAGNOSTICS=0"))
+        .map(|raw| {
+            raw.lines().any(|line| {
+                line.trim()
+                    .strip_prefix("MANIFOLD_DIAGNOSTICS=")
+                    .is_some_and(|v| {
+                        matches!(
+                            v.trim().to_ascii_lowercase().as_str(),
+                            "0" | "false" | "off" | "no"
+                        )
+                    })
+            })
+        })
         .unwrap_or(false)
 }
 
@@ -581,6 +919,10 @@ fn save_installed_state(
     let json = serde_json::to_string_pretty(state)
         .map_err(|e| InstallerError::Io(format!("serialize state error: {e}")))?;
     fs::write(&tmp, json)?;
+    #[cfg(target_os = "windows")]
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
     fs::rename(&tmp, &path)?;
     Ok(())
 }

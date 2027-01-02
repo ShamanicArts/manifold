@@ -6,9 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use manifold_installer_core::{
     DefaultInstallerEngine, GenericVendorAdapter, InstallPaths, InstallerPort,
 };
+use manifold_installer_host::headless::parse_cli_args;
 use manifold_installer_host::{
     InstallerRpcBridge, NativeHostRunner, NativeInstallerApp, NativeWindowConfig,
-    StockInstallerApp, egui,
+    StockInstallerApp, egui, validate_rpc_http_request,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -68,6 +69,10 @@ fn native_host_runner_drives_both_custom_consumer_app_and_stock_ui() {
     // Non-resizable config ignores resize requests
     custom_runner.resize(900, 700);
     assert_eq!((custom_runner.width(), custom_runner.height()), (480, 320));
+    // HiDPI scale update scales physical raster while preserving logical fixed size
+    custom_runner.set_scale_and_logical_size(900, 700, 2.0);
+    assert_eq!((custom_runner.width(), custom_runner.height()), (960, 640));
+    custom_runner.step_frame(Vec::new(), 0.3);
     assert!(custom_runner.rgba().any(|px| px != [24, 26, 30, 255]));
 
     // 2. Stock utilitarian Manifold UI
@@ -100,13 +105,81 @@ fn rpc_bridge_and_headless_cli_drive_same_installer_port() {
     assert_eq!(scan["ok"], true);
     assert_eq!(scan["result"]["staleShells"].as_array().unwrap().len(), 1);
 
+    // Caller-supplied manifest in installPayloads MUST be rejected.
+    let spoofed = bridge.handle_json(
+        r#"{"id":2,"method":"installPayloads","params":{"manifest":{"plugins":[]},"slugs":["x"]}}"#,
+    );
+    assert_eq!(spoofed["ok"], false);
+
+    // Invalid OS and invalid format in RPC MUST be rejected instead of silently defaulting.
+    let bad_os = bridge.handle_json(
+        r#"{"id":3,"method":"fetchManifest","params":{"hubOrigin":"https://example.org","os":"windwos"}}"#,
+    );
+    assert_eq!(bad_os["ok"], false);
+
     let diag =
-        bridge.handle_json(r#"{"id":2,"method":"setDiagKillSwitch","params":{"enabled":false}}"#);
+        bridge.handle_json(r#"{"id":4,"method":"setDiagKillSwitch","params":{"enabled":false}}"#);
     assert_eq!(diag["ok"], true);
     assert_eq!(diag["result"]["enabled"], false);
 
-    let unknown = bridge.handle_json(r#"{"id":3,"method":"bogus","params":{}}"#);
+    let unknown = bridge.handle_json(r#"{"id":5,"method":"bogus","params":{}}"#);
     assert_eq!(unknown["ok"], false);
+
+    // HTTP capability & Origin/Host/Method gate checks
+    assert!(
+        validate_rpc_http_request(
+            "POST",
+            Some("127.0.0.1:43210"),
+            Some("http://127.0.0.1:43210"),
+            Some("application/json; charset=utf-8"),
+            Some("deadbeef"),
+            43210,
+            "deadbeef"
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        validate_rpc_http_request(
+            "POST",
+            Some("127.0.0.1:43210"),
+            Some("https://evil.example"),
+            Some("application/json"),
+            Some("deadbeef"),
+            43210,
+            "deadbeef"
+        )
+        .unwrap_err()
+        .0,
+        403
+    );
+    assert_eq!(
+        validate_rpc_http_request(
+            "POST",
+            Some("127.0.0.1:43210"),
+            Some("http://127.0.0.1:43210"),
+            Some("text/plain"),
+            Some("deadbeef"),
+            43210,
+            "deadbeef"
+        )
+        .unwrap_err()
+        .0,
+        415
+    );
+    assert_eq!(
+        validate_rpc_http_request(
+            "POST",
+            Some("127.0.0.1:43210"),
+            Some("http://127.0.0.1:43210"),
+            Some("application/json"),
+            None,
+            43210,
+            "deadbeef"
+        )
+        .unwrap_err()
+        .0,
+        401
+    );
 
     let vendor = Arc::new(GenericVendorAdapter);
     manifold_installer_host::headless::run_headless(
@@ -118,4 +191,35 @@ fn rpc_bridge_and_headless_cli_drive_same_installer_port() {
     assert!(port.preflight_scan().stale_shells.is_empty());
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cli_parser_consumes_option_values_and_never_leaks_tokens_or_misdispatches() {
+    let args: Vec<String> = [
+        "--token",
+        "SUPER_SECRET_TOKEN",
+        "--headless",
+        "manifest",
+        "--hub",
+        "https://hub.example.org",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let parsed = parse_cli_args(&args).expect("valid flag ordering");
+    assert_eq!(parsed.command.as_deref(), Some("manifest"));
+    assert_eq!(parsed.token.as_deref(), Some("SUPER_SECRET_TOKEN"));
+
+    // `--state-dir purge --headless preflight` MUST select `preflight`, never `purge`.
+    let state_args: Vec<String> = ["--state-dir", "purge", "--headless", "preflight"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let parsed2 = parse_cli_args(&state_args).expect("valid state-dir value");
+    assert_eq!(parsed2.command.as_deref(), Some("preflight"));
+    assert_eq!(parsed2.state_dir, Some(PathBuf::from("purge")));
+
+    // Invalid OS and invalid formats MUST fail instead of silently falling back.
+    assert!(parse_cli_args(&["--os".to_owned(), "windwos".to_owned()]).is_err());
+    assert!(parse_cli_args(&["--formats".to_owned(), "vst3,typo".to_owned()]).is_err());
 }

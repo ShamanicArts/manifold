@@ -1,15 +1,16 @@
 //! Core Packaging Factory: emits standalone OS packages (Linux `.tar.gz` +
 //! `install.sh` + optional Nix `flake.nix`/`default.nix`, Windows `.cmd`/`.ps1`
-//! kit, macOS `.pkg`/`.dmg` staging) **and** a generic sync `manifest.json`
-//! from a single [`PackagingPlan`].
+//! kit, macOS `.pkg`/`.dmg` staging), dedicated sync payload `.zip` archives,
+//! and a generic sync `manifest.json` from a single [`PackagingPlan`].
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::archive::{TarGzBuilder, sha256_file_hex};
+use crate::archive::{TarGzBuilder, ZipBuilder, sha256_file_hex};
 use crate::model::{
     FormatArtifact, InstallerError, InstallerManifest, ManifestFormats, ManifestPlugin,
     OsFormatMap, PluginFormat, SigningArtifact, SigningHook, TargetOs, VendorAdapter,
@@ -89,6 +90,7 @@ pub struct PackagingPlan {
 #[serde(rename_all = "camelCase")]
 pub struct PackagingOutputs {
     pub manifest_path: PathBuf,
+    pub sync_zips: Vec<PathBuf>,
     pub linux_tarballs: Vec<PathBuf>,
     pub nix_flake_path: Option<PathBuf>,
     pub nix_default_path: Option<PathBuf>,
@@ -97,7 +99,16 @@ pub struct PackagingOutputs {
     pub signed_artifacts: Vec<PathBuf>,
 }
 
-/// Emits standalone OS installers and sync manifests from one [`PackagingPlan`].
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Emits standalone OS installers, sync payload ZIPs, and sync manifests from
+/// one [`PackagingPlan`].
 pub struct PackagingFactory<'a> {
     vendor: &'a dyn VendorAdapter,
     signer: &'a dyn SigningHook,
@@ -133,50 +144,98 @@ impl<'a> PackagingFactory<'a> {
             let mut by_os: BTreeMap<String, OsFormatMap> = BTreeMap::new();
 
             for art in &plugin.artifacts {
-                if !art.source_path.exists() {
-                    return Err(InstallerError::InvalidInput(format!(
+                let src_meta = fs::symlink_metadata(&art.source_path).map_err(|_| {
+                    InstallerError::InvalidInput(format!(
                         "artifact source path does not exist: {}",
+                        art.source_path.display()
+                    ))
+                })?;
+                if src_meta.file_type().is_symlink() {
+                    return Err(InstallerError::Archive(format!(
+                        "refusing to package symlink source: {}",
                         art.source_path.display()
                     )));
                 }
 
-                let (dist_path, artifact_kind) = match art.os {
-                    TargetOs::Linux => {
-                        has_linux_artifacts = true;
-                        let tar_path = self.emit_linux_tarball(plan, plugin, art, output_dir)?;
-                        outputs.linux_tarballs.push(tar_path.clone());
-                        (tar_path, "linux-tarball")
-                    }
+                // Stage a clean, symlink-free copy before signing and archiving.
+                let work_dir = output_dir.join(format!(
+                    ".manifold-pkg-work-{}-{}-{}-{}",
+                    plugin.slug,
+                    art.os.as_str(),
+                    art.format.as_str(),
+                    unique_stamp()
+                ));
+                fs::create_dir_all(&work_dir)?;
+                let _work_guard = TempDirGuard(work_dir.clone());
+                copy_artifact_into(&art.source_path, &work_dir)?;
+
+                // Sign real platform executable payloads / bundles before archiving.
+                match art.os {
                     TargetOs::Windows => {
-                        let kit_dir = self.emit_windows_kit(plan, plugin, art, output_dir)?;
-                        outputs.windows_kits.push(kit_dir.clone());
-                        let manifest_file = kit_dir.join("windows-installer.json");
-                        (manifest_file, "windows-kit")
+                        let targets = collect_windows_signing_targets(&work_dir)?;
+                        for target in targets {
+                            self.signer.sign(&SigningArtifact {
+                                os: TargetOs::Windows,
+                                kind: "windows-pe".to_owned(),
+                                path: target.clone(),
+                            })?;
+                            outputs.signed_artifacts.push(target);
+                        }
                     }
                     TargetOs::Macos => {
-                        let stage_dir = self.emit_macos_staging(plan, plugin, art, output_dir)?;
-                        outputs.macos_staging_dirs.push(stage_dir.clone());
-                        let build_script = stage_dir.join("build-pkg.sh");
-                        (build_script, "macos-pkg-staging")
+                        let targets = collect_macos_signing_targets(&work_dir)?;
+                        for target in targets {
+                            self.signer.sign(&SigningArtifact {
+                                os: TargetOs::Macos,
+                                kind: "macos-bundle".to_owned(),
+                                path: target.clone(),
+                            })?;
+                            outputs.signed_artifacts.push(target);
+                        }
                     }
-                };
+                    TargetOs::Linux => {}
+                }
 
-                self.signer.sign(&SigningArtifact {
-                    os: art.os,
-                    kind: artifact_kind.to_owned(),
-                    path: dist_path.clone(),
-                })?;
-                outputs.signed_artifacts.push(dist_path.clone());
+                // Emit standalone OS installer kit from the signed stage.
+                match art.os {
+                    TargetOs::Linux => {
+                        has_linux_artifacts = true;
+                        let tar_path =
+                            self.emit_linux_tarball(plan, plugin, art, &work_dir, output_dir)?;
+                        self.signer.sign(&SigningArtifact {
+                            os: TargetOs::Linux,
+                            kind: "linux-tarball".to_owned(),
+                            path: tar_path.clone(),
+                        })?;
+                        outputs.signed_artifacts.push(tar_path.clone());
+                        outputs.linux_tarballs.push(tar_path);
+                    }
+                    TargetOs::Windows => {
+                        let kit_dir =
+                            self.emit_windows_kit(plan, plugin, art, &work_dir, output_dir)?;
+                        outputs.windows_kits.push(kit_dir);
+                    }
+                    TargetOs::Macos => {
+                        let stage_dir =
+                            self.emit_macos_staging(plan, plugin, art, &work_dir, output_dir)?;
+                        outputs.macos_staging_dirs.push(stage_dir);
+                    }
+                }
 
-                let sha256 = sha256_file_hex(&dist_path)?;
-                let size_bytes = fs::metadata(&dist_path)?.len();
+                // Emit a dedicated sync payload ZIP directly installable by DefaultInstallerEngine
+                // and derive manifest filename, size, and SHA-256 from this exact ZIP.
+                let sync_zip = self.emit_sync_zip(plugin, art, &work_dir, output_dir)?;
+                let sha256 = sha256_file_hex(&sync_zip)?;
+                let size_bytes = fs::metadata(&sync_zip)?.len();
                 let filename = art.filename.clone().unwrap_or_else(|| {
-                    dist_path
+                    sync_zip
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("payload.bin")
+                        .unwrap_or("payload.zip")
                         .to_owned()
                 });
+                outputs.sync_zips.push(sync_zip);
+
                 let download_url = art.download_url.clone().unwrap_or_else(|| {
                     if plan.hub_origin.is_empty() {
                         format!(
@@ -265,11 +324,43 @@ impl<'a> PackagingFactory<'a> {
         Ok(outputs)
     }
 
+    fn emit_sync_zip(
+        &self,
+        plugin: &PackagePluginSpec,
+        art: &PackageArtifactInput,
+        staged_root: &Path,
+        output_dir: &Path,
+    ) -> Result<PathBuf, InstallerError> {
+        let sync_dir = output_dir.join("sync");
+        fs::create_dir_all(&sync_dir)?;
+        let default_name = format!(
+            "{}-{}-{}-{}.zip",
+            plugin.slug,
+            plugin.plugin_version,
+            art.os.as_str(),
+            art.format.as_str()
+        );
+        let filename = art
+            .filename
+            .as_deref()
+            .filter(|f| f.ends_with(".zip") && !f.contains('/') && !f.contains('\\'))
+            .unwrap_or(&default_name);
+        let zip_path = sync_dir.join(filename);
+        let mut zip = ZipBuilder::default();
+        append_dir_to_zip(&mut zip, staged_root, "")?;
+        let bytes = zip.finish()?;
+        let tmp = sync_dir.join(format!(".{filename}.tmp.{}", unique_stamp()));
+        fs::write(&tmp, bytes)?;
+        replace_file_atomic(&tmp, &zip_path)?;
+        Ok(zip_path)
+    }
+
     fn emit_linux_tarball(
         &self,
         plan: &PackagingPlan,
         plugin: &PackagePluginSpec,
         art: &PackageArtifactInput,
+        staged_root: &Path,
         output_dir: &Path,
     ) -> Result<PathBuf, InstallerError> {
         let linux_dir = output_dir.join("linux");
@@ -281,7 +372,8 @@ impl<'a> PackagingFactory<'a> {
             art.format.as_str()
         );
         let tar_path = linux_dir.join(format!("{stem}.tar.gz"));
-        let file = File::create(&tar_path)?;
+        let tmp_tar = linux_dir.join(format!(".{stem}.tar.gz.tmp.{}", unique_stamp()));
+        let file = File::create(&tmp_tar)?;
         let mut tar = TarGzBuilder::new(file);
 
         let install_sh = render_linux_install_sh(art.format);
@@ -293,8 +385,9 @@ impl<'a> PackagingFactory<'a> {
             install_txt.as_bytes(),
         )?;
 
-        append_path_to_tar(&mut tar, &art.source_path, &stem)?;
+        append_dir_recursive(&mut tar, staged_root, &stem)?;
         tar.finish()?;
+        replace_file_atomic(&tmp_tar, &tar_path)?;
         Ok(tar_path)
     }
 
@@ -303,29 +396,32 @@ impl<'a> PackagingFactory<'a> {
         plan: &PackagingPlan,
         plugin: &PackagePluginSpec,
         art: &PackageArtifactInput,
+        staged_root: &Path,
         output_dir: &Path,
     ) -> Result<PathBuf, InstallerError> {
-        let kit_dir =
-            output_dir
-                .join("windows")
-                .join(format!("{}-{}", plugin.slug, art.format.as_str()));
-        fs::create_dir_all(&kit_dir)?;
+        let win_root = output_dir.join("windows");
+        fs::create_dir_all(&win_root)?;
+        let kit_name = format!("{}-{}", plugin.slug, art.format.as_str());
+        let kit_dir = win_root.join(&kit_name);
+        let tmp_dir = win_root.join(format!(".{kit_name}.tmp.{}", unique_stamp()));
+        fs::create_dir_all(&tmp_dir)?;
+        let _tmp_guard = TempDirGuard(tmp_dir.clone());
 
         let fmt_upper = art.format.upper();
         let cmd_name = format!("Install-{fmt_upper}.cmd");
         let ps1_name = format!("Install-{fmt_upper}.ps1");
 
-        fs::write(kit_dir.join(&cmd_name), render_windows_cmd(art.format))?;
+        fs::write(tmp_dir.join(&cmd_name), render_windows_cmd(art.format))?;
         fs::write(
-            kit_dir.join(&ps1_name),
+            tmp_dir.join(&ps1_name),
             render_windows_ps1(art.format, self.vendor.vendor_name()),
         )?;
         fs::write(
-            kit_dir.join("INSTALL.txt"),
+            tmp_dir.join("INSTALL.txt"),
             self.render_windows_install_txt(plan, plugin, art.format),
         )?;
 
-        copy_artifact_into(&art.source_path, &kit_dir)?;
+        copy_dir_recursive(staged_root, &tmp_dir)?;
 
         let descriptor = serde_json::json!({
             "schemaVersion": 1,
@@ -340,9 +436,11 @@ impl<'a> PackagingFactory<'a> {
             "powershellScript": ps1_name,
         });
         fs::write(
-            kit_dir.join("windows-installer.json"),
+            tmp_dir.join("windows-installer.json"),
             serde_json::to_string_pretty(&descriptor).unwrap_or_default(),
         )?;
+
+        replace_dir_atomic(&tmp_dir, &kit_dir)?;
         Ok(kit_dir)
     }
 
@@ -351,16 +449,19 @@ impl<'a> PackagingFactory<'a> {
         plan: &PackagingPlan,
         plugin: &PackagePluginSpec,
         art: &PackageArtifactInput,
+        staged_root: &Path,
         output_dir: &Path,
     ) -> Result<PathBuf, InstallerError> {
-        let stage_dir =
-            output_dir
-                .join("macos")
-                .join(format!("{}-{}", plugin.slug, art.format.as_str()));
-        let payload_root = stage_dir.join("root");
+        let mac_root = output_dir.join("macos");
+        fs::create_dir_all(&mac_root)?;
+        let stage_name = format!("{}-{}", plugin.slug, art.format.as_str());
+        let stage_dir = mac_root.join(&stage_name);
+        let tmp_dir = mac_root.join(format!(".{stage_name}.tmp.{}", unique_stamp()));
+        let payload_root = tmp_dir.join("root");
         fs::create_dir_all(&payload_root)?;
+        let _tmp_guard = TempDirGuard(tmp_dir.clone());
 
-        copy_artifact_into(&art.source_path, &payload_root)?;
+        copy_dir_recursive(staged_root, &payload_root)?;
 
         let install_location = match art.format {
             PluginFormat::Vst3 => "/Library/Audio/Plug-Ins/VST3",
@@ -372,18 +473,41 @@ impl<'a> PackagingFactory<'a> {
             plugin.slug,
             art.format.as_str()
         );
+        let default_pkg_name = format!(
+            "{}-{}-{}.pkg",
+            sanitize_filename_token(&plugin.slug),
+            sanitize_filename_token(&plugin.plugin_version),
+            art.format.as_str()
+        );
+        let default_dmg_name = format!(
+            "{}-{}-{}.dmg",
+            sanitize_filename_token(&plugin.slug),
+            sanitize_filename_token(&plugin.plugin_version),
+            art.format.as_str()
+        );
         let pkg_script = format!(
-            "#!/usr/bin/env bash\nset -euo pipefail\nDIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nOUT=\"${{1:-$DIR/{slug}-{ver}-{fmt}.pkg}}\"\npkgbuild --root \"$DIR/root\" --identifier \"{identifier}\" --version \"{ver}\" --install-location \"{install_location}\" \"$OUT\"\necho \"Built $OUT\"\n",
-            slug = plugin.slug,
-            ver = plugin.plugin_version,
-            fmt = art.format.as_str(),
+            "#!/usr/bin/env bash\n\
+             set -euo pipefail\n\
+             DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n\
+             DEFAULT_NAME={default_pkg}\n\
+             OUT=\"${{1:-$DIR/$DEFAULT_NAME}}\"\n\
+             pkgbuild --root \"$DIR/root\" --identifier {identifier} --version {ver} --install-location {install_loc} -- \"$OUT\"\n\
+             printf 'Built %s\\n' \"$OUT\"\n",
+            default_pkg = shell_single_quote(&default_pkg_name),
+            identifier = shell_single_quote(&identifier),
+            ver = shell_single_quote(&plugin.plugin_version),
+            install_loc = shell_single_quote(install_location),
         );
         let dmg_script = format!(
-            "#!/usr/bin/env bash\nset -euo pipefail\nDIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nOUT=\"${{1:-$DIR/{slug}-{ver}-{fmt}.dmg}}\"\nhdiutil create -volname \"{name}\" -srcfolder \"$DIR/root\" -ov -format UDZO \"$OUT\"\necho \"Built $OUT\"\n",
-            slug = plugin.slug,
-            ver = plugin.plugin_version,
-            fmt = art.format.as_str(),
-            name = plugin.name,
+            "#!/usr/bin/env bash\n\
+             set -euo pipefail\n\
+             DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n\
+             DEFAULT_NAME={default_dmg}\n\
+             OUT=\"${{1:-$DIR/$DEFAULT_NAME}}\"\n\
+             hdiutil create -volname {volname} -srcfolder \"$DIR/root\" -ov -format UDZO \"$OUT\"\n\
+             printf 'Built %s\\n' \"$OUT\"\n",
+            default_dmg = shell_single_quote(&default_dmg_name),
+            volname = shell_single_quote(&plugin.name),
         );
         let install_txt = format!(
             "{product} - {name} ({fmt} | macOS)\nVendor: {vendor} | Shell: v{shell}\n\nInstall into ~/Library/Audio/Plug-Ins/{fmt} or run ./build-pkg.sh for system-wide .pkg deployment.\n",
@@ -394,13 +518,15 @@ impl<'a> PackagingFactory<'a> {
             shell = plan.shell_version,
         );
 
-        let pkg_path = stage_dir.join("build-pkg.sh");
-        let dmg_path = stage_dir.join("build-dmg.sh");
+        let pkg_path = tmp_dir.join("build-pkg.sh");
+        let dmg_path = tmp_dir.join("build-dmg.sh");
         fs::write(&pkg_path, pkg_script)?;
         fs::write(&dmg_path, dmg_script)?;
-        fs::write(stage_dir.join("INSTALL.txt"), install_txt)?;
-        set_executable(&pkg_path);
-        set_executable(&dmg_path);
+        fs::write(tmp_dir.join("INSTALL.txt"), install_txt)?;
+        set_executable(&pkg_path)?;
+        set_executable(&dmg_path)?;
+
+        replace_dir_atomic(&tmp_dir, &stage_dir)?;
         Ok(stage_dir)
     }
 
@@ -458,14 +584,14 @@ impl<'a> PackagingFactory<'a> {
         [
             format!(
                 "{} - {} ({} | Windows x64)",
-                self.vendor.product_line(),
-                plugin.name,
+                sanitize_ascii_line(self.vendor.product_line()),
+                sanitize_ascii_line(&plugin.name),
                 format.upper()
             ),
             format!(
                 "Vendor: {} | Engine Shell: v{}",
-                self.vendor.vendor_name(),
-                plan.shell_version
+                sanitize_ascii_line(self.vendor.vendor_name()),
+                sanitize_ascii_line(&plan.shell_version)
             ),
             "========================================================================".to_owned(),
             String::new(),
@@ -487,44 +613,50 @@ impl<'a> PackagingFactory<'a> {
         } else {
             "0"
         };
-        let reaper_block = if plan.nix.include_reaper_helper {
-            format!(
-                "        reaperPackages = with pkgs; [ pipewire.jack webkitgtk_4_1 gtk3 libsoup_3 glib ];\n\
-                 \n\
-                 \x20       # Wrapped REAPER helper with WebKitGTK runtime + overridable XWayland DMABUF guard\n\
-                 \x20       reaper-wrapped = pkgs.symlinkJoin {{\n\
-                 \x20         name = \"reaper-manifold-wrapped\";\n\
-                 \x20         nativeBuildInputs = [ pkgs.makeWrapper ];\n\
-                 \x20         paths = [ pkgs.reaper ];\n\
-                 \x20         postBuild = ''\n\
-                 \x20           wrapProgram \"$out/bin/reaper\" \\\n\
-                 \x20             --prefix LD_LIBRARY_PATH : \"${{pkgs.lib.makeLibraryPath runtimeLibs}}\" \\\n\
-                 \x20             --run 'export WEBKIT_DISABLE_DMABUF_RENDERER=\"${{WEBKIT_DISABLE_DMABUF_RENDERER:-{dmabuf_default}}}\"'\n\
-                 \x20         '';\n\
-                 \x20       }};\n"
-            )
+        let reaper_let = if plan.nix.include_reaper_helper {
+            "      reaperPackages = with pkgs; [ pipewire.jack webkitgtk_4_1 gtk3 libsoup_3 glib ];\n"
         } else {
-            String::new()
+            ""
         };
+        let reaper_pkg = if plan.nix.include_reaper_helper {
+            "        # Wrapped REAPER helper with WebKitGTK runtime + overridable XWayland DMABUF guard\n\
+             \x20       reaper-wrapped = pkgs.symlinkJoin {\n\
+             \x20         name = \"reaper-manifold-wrapped\";\n\
+             \x20         nativeBuildInputs = [ pkgs.makeWrapper ];\n\
+             \x20         paths = [ pkgs.reaper ];\n\
+             \x20         postBuild = ''\n\
+             \x20           wrapProgram \"$out/bin/reaper\" \\\n\
+             \x20             --prefix LD_LIBRARY_PATH : \"${pkgs.lib.makeLibraryPath reaperPackages}\" \\\n\
+             \x20             --run 'export WEBKIT_DISABLE_DMABUF_RENDERER=\"''${WEBKIT_DISABLE_DMABUF_RENDERER:-${defaultDisableDmabuf}}\"'\n\
+             \x20         '';\n\
+             \x20       };\n"
+        } else {
+            ""
+        };
+
+        let desc = escape_nix_string(&format!(
+            "{} {} (Manifold shell v{}) - Linux & NixOS bundle",
+            self.vendor.vendor_name(),
+            self.vendor.product_line(),
+            plan.shell_version
+        ));
 
         format!(
             "{{\n\
-               description = \"{vendor} {product} (Manifold shell v{shell}) — Linux & NixOS bundle\";\n\
+               description = \"{desc}\";\n\
                inputs.nixpkgs.url = \"github:NixOS/nixpkgs/nixos-unstable\";\n\
                outputs = {{ self, nixpkgs }}:\n\
                  let\n\
                    system = \"x86_64-linux\";\n\
                    pkgs = import nixpkgs {{ inherit system; }};\n\
                    runtimeLibs = with pkgs; [ webkitgtk_4_1 gtk3 libsoup_3 glib ];\n\
-                 in {{\n\
+                   defaultDisableDmabuf = \"{dmabuf_default}\";\n\
+             {reaper_let}    in {{\n\
                    packages.${{system}} = {{\n\
-                     default = pkgs.callPackage ./default.nix {{ inherit runtimeLibs; defaultDisableDmabuf = \"{dmabuf_default}\"; }};\n\
-             {reaper_block}      }};\n\
+                     default = pkgs.callPackage ./default.nix {{ inherit runtimeLibs defaultDisableDmabuf; }};\n\
+             {reaper_pkg}      }};\n\
                  }};\n\
-             }}\n",
-            vendor = self.vendor.vendor_name(),
-            product = self.vendor.product_line(),
-            shell = plan.shell_version,
+             }}\n"
         )
     }
 
@@ -534,6 +666,12 @@ impl<'a> PackagingFactory<'a> {
         } else {
             "0"
         };
+        let desc = escape_nix_string(&format!(
+            "{} {} plug-in distribution with bundled WebKitGTK runtime",
+            self.vendor.vendor_name(),
+            self.vendor.product_line()
+        ));
+        let shell = escape_nix_string(&plan.shell_version);
         format!(
             "{{ pkgs ? import <nixpkgs> {{}}\n\
              , lib ? pkgs.lib\n\
@@ -551,22 +689,18 @@ impl<'a> PackagingFactory<'a> {
                  cp -a . \"$out/share/manifold/linux/\"\n\
                  cat > \"$out/bin/manifold-runtime-env\" <<'EOF'\n\
                  #!/usr/bin/env bash\n\
-                 export LD_LIBRARY_PATH=\"${{LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}}{lib_path}\"\n\
-                 export WEBKIT_DISABLE_DMABUF_RENDERER=\"${{WEBKIT_DISABLE_DMABUF_RENDERER:-{dmabuf_default}}}\"\n\
+                 export LD_LIBRARY_PATH=\"''${{LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}}${{lib.makeLibraryPath runtimeLibs}}\"\n\
+                 export WEBKIT_DISABLE_DMABUF_RENDERER=\"''${{WEBKIT_DISABLE_DMABUF_RENDERER:-${{defaultDisableDmabuf}}}}\"\n\
                  exec \"$@\"\n\
                  EOF\n\
                  chmod +x \"$out/bin/manifold-runtime-env\"\n\
                '';\n\
                meta = with lib; {{\n\
-                 description = \"{vendor} {product} plug-in distribution with bundled WebKitGTK runtime\";\n\
+                 description = \"{desc}\";\n\
                  platforms = [ \"x86_64-linux\" ];\n\
                }};\n\
              }}\n",
             rel = sanitize_nix_ident(&plan.release_id),
-            shell = plan.shell_version,
-            lib_path = "${lib.makeLibraryPath runtimeLibs}",
-            vendor = self.vendor.vendor_name(),
-            product = self.vendor.product_line(),
         )
     }
 }
@@ -581,6 +715,51 @@ fn sanitize_nix_ident(raw: &str) -> String {
             }
         })
         .collect()
+}
+
+fn sanitize_filename_token(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn escape_nix_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            '$' if chars.peek() == Some(&'{') => {
+                out.push_str("\\$");
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn shell_single_quote(raw: &str) -> String {
+    let escaped = raw.replace('\'', "'\"'\"'");
+    format!("'{escaped}'")
+}
+
+fn sanitize_ascii_line(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii() && *c != '\r' && *c != '\n')
+        .collect()
+}
+
+fn escape_ps_single_quote(raw: &str) -> String {
+    sanitize_ascii_line(raw).replace('\'', "''")
 }
 
 fn render_linux_install_sh(format: PluginFormat) -> String {
@@ -607,12 +786,16 @@ fn render_linux_install_sh(format: PluginFormat) -> String {
             "DEST=\"$HOME/.clap\"",
             "mkdir -p \"$DEST\"",
             "for f in \"$SRC\"/*.clap; do",
-            "  [ -f \"$f\" ] || continue",
+            "  [ -e \"$f\" ] || continue",
+            "  rm -rf \"$DEST/$(basename \"$f\")\"",
             "  cp -a \"$f\" \"$DEST/\"",
             "  echo \"Installed $(basename \"$f\") -> $DEST\"",
             "done",
             "[ -f \"$SRC/manifold-editor\" ] && cp -a \"$SRC/manifold-editor\" \"$DEST/\"",
-            "if [ -d \"$SRC/assets\" ]; then rm -rf \"$DEST/assets\" && cp -a \"$SRC/assets\" \"$DEST/\"; fi",
+            "if [ -d \"$SRC/assets\" ]; then",
+            "  mkdir -p \"$DEST/assets\"",
+            "  cp -a \"$SRC/assets/.\" \"$DEST/assets/\"",
+            "fi",
             "",
         ]
         .join("\n"),
@@ -645,6 +828,7 @@ fn render_windows_ps1(format: PluginFormat, vendor: &str) -> String {
         PluginFormat::Vst3 => r"C:\Program Files\Common Files\VST3",
         PluginFormat::Clap => r"C:\Program Files\Common Files\CLAP",
     };
+    let safe_vendor = escape_ps_single_quote(vendor);
     let copy_step = match format {
         PluginFormat::Vst3 => {
             "Get-ChildItem -LiteralPath $SourceDir -Filter '*.vst3' -Directory | ForEach-Object {\r\n\
@@ -659,11 +843,23 @@ fn render_windows_ps1(format: PluginFormat, vendor: &str) -> String {
              \x20 Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dest $_.Name) -Force\r\n\
              \x20 Write-Host \"Installed $($_.Name) -> $dest\"\r\n\
              }\r\n\
+             foreach ($helper in @('manifold-editor.exe', 'WebView2Loader.dll')) {\r\n\
+             \x20 $srcHelper = Join-Path $SourceDir $helper\r\n\
+             \x20 if (Test-Path -LiteralPath $srcHelper -PathType Leaf) {\r\n\
+             \x20   Copy-Item -LiteralPath $srcHelper -Destination (Join-Path $dest $helper) -Force\r\n\
+             \x20 }\r\n\
+             }\r\n\
              $assets = Join-Path $SourceDir 'assets'\r\n\
-             if (Test-Path -LiteralPath $assets) {\r\n\
+             if (Test-Path -LiteralPath $assets -PathType Container) {\r\n\
              \x20 $dstAssets = Join-Path $dest 'assets'\r\n\
-             \x20 if (Test-Path -LiteralPath $dstAssets) { Remove-Item -LiteralPath $dstAssets -Recurse -Force }\r\n\
-             \x20 Copy-Item -LiteralPath $assets -Destination $dstAssets -Recurse -Force\r\n\
+             \x20 New-Item -ItemType Directory -Path $dstAssets -Force | Out-Null\r\n\
+             \x20 Get-ChildItem -LiteralPath $assets -Recurse -File | ForEach-Object {\r\n\
+             \x20   $rel = $_.FullName.Substring($assets.Length).TrimStart('\\', '/')\r\n\
+             \x20   $outFile = Join-Path $dstAssets $rel\r\n\
+             \x20   $outDir = Split-Path -Parent $outFile\r\n\
+             \x20   if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }\r\n\
+             \x20   Copy-Item -LiteralPath $_.FullName -Destination $outFile -Force\r\n\
+             \x20 }\r\n\
              }"
         }
     };
@@ -680,39 +876,94 @@ fn render_windows_ps1(format: PluginFormat, vendor: &str) -> String {
         "  exit $proc.ExitCode",
         "}",
         "New-Item -ItemType Directory -Path $dest -Force | Out-Null",
-        &format!("Write-Host 'Installing {vendor} plug-ins into ' $dest"),
+        &format!("Write-Host ('Installing ' + '{safe_vendor}' + ' plug-ins into ' + $dest)"),
         copy_step,
         "",
     ]
     .join("\r\n")
 }
 
-fn append_path_to_tar<W: std::io::Write>(
-    tar: &mut TarGzBuilder<W>,
-    src: &Path,
-    prefix: &str,
+fn collect_windows_signing_targets(dir: &Path) -> Result<Vec<PathBuf>, InstallerError> {
+    let mut out = Vec::new();
+    collect_windows_signing_targets_rec(dir, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+fn collect_windows_signing_targets_rec(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
 ) -> Result<(), InstallerError> {
-    if src.is_file() {
-        let name = src
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| InstallerError::InvalidInput("non-UTF-8 artifact filename".into()))?;
-        let data = fs::read(src)?;
-        let mode = file_posix_mode(src);
-        tar.append_file(&format!("{prefix}/{name}"), mode, &data)?;
-        return Ok(());
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(InstallerError::Archive(format!(
+                "unexpected symlink in staging dir: {}",
+                path.display()
+            )));
+        }
+        if meta.is_dir() {
+            collect_windows_signing_targets_rec(&path, out)?;
+        } else if meta.is_file() {
+            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if lower.ends_with(".vst3")
+                || lower.ends_with(".clap")
+                || lower.ends_with(".dll")
+                || lower.ends_with(".exe")
+            {
+                out.push(path);
+            }
+        }
     }
-    let root_name = src
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| InstallerError::InvalidInput("non-UTF-8 artifact dir name".into()))?;
-    let is_plugin_bundle = root_name.ends_with(".vst3");
-    let sub_prefix = if is_plugin_bundle {
-        format!("{prefix}/{root_name}")
-    } else {
-        prefix.to_owned()
-    };
-    append_dir_recursive(tar, src, &sub_prefix)
+    Ok(())
+}
+
+fn collect_macos_signing_targets(dir: &Path) -> Result<Vec<PathBuf>, InstallerError> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if (meta.is_dir() || meta.is_file())
+            && (lower.ends_with(".vst3") || lower.ends_with(".clap") || lower == "manifold-editor")
+        {
+            out.push(path);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn append_dir_to_zip(zip: &mut ZipBuilder, dir: &Path, prefix: &str) -> Result<(), InstallerError> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(InstallerError::Archive(format!(
+                "refusing to archive symlink `{}`",
+                path.display()
+            )));
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let member = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if meta.is_dir() {
+            append_dir_to_zip(zip, &path, &member)?;
+        } else if meta.is_file() {
+            let data = fs::read(&path)?;
+            let mode = file_posix_mode(&path);
+            zip.add_file(member, mode, data);
+        }
+    }
+    Ok(())
 }
 
 fn append_dir_recursive<W: std::io::Write>(
@@ -724,11 +975,18 @@ fn append_dir_recursive<W: std::io::Write>(
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(InstallerError::Archive(format!(
+                "refusing to package symlink `{}`",
+                path.display()
+            )));
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         let member = format!("{prefix}/{name}");
-        if path.is_dir() {
+        if meta.is_dir() {
             append_dir_recursive(tar, &path, &member)?;
-        } else if path.is_file() {
+        } else if meta.is_file() {
             let data = fs::read(&path)?;
             let mode = file_posix_mode(&path);
             tar.append_file(&member, mode, &data)?;
@@ -738,15 +996,29 @@ fn append_dir_recursive<W: std::io::Write>(
 }
 
 fn copy_artifact_into(src: &Path, dest_dir: &Path) -> Result<(), InstallerError> {
-    if src.is_file() {
+    let meta = fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() {
+        return Err(InstallerError::Archive(format!(
+            "refusing to copy symlink source `{}`",
+            src.display()
+        )));
+    }
+    if meta.is_file() {
         let name = src
             .file_name()
             .ok_or_else(|| InstallerError::InvalidInput("artifact missing file name".into()))?;
-        fs::copy(src, dest_dir.join(name))?;
+        let dst = dest_dir.join(name);
+        fs::copy(src, &dst)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let safe_mode = meta.permissions().mode() & 0o777;
+            fs::set_permissions(&dst, fs::Permissions::from_mode(safe_mode))?;
+        }
         return Ok(());
     }
     let root_name = src.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-    if root_name.ends_with(".vst3") {
+    if root_name.ends_with(".vst3") || root_name.ends_with(".clap") {
         copy_dir_recursive(src, &dest_dir.join(root_name))
     } else {
         copy_dir_recursive(src, dest_dir)
@@ -754,22 +1026,73 @@ fn copy_artifact_into(src: &Path, dest_dir: &Path) -> Result<(), InstallerError>
 }
 
 pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), InstallerError> {
+    let src_meta = fs::symlink_metadata(src)?;
+    if src_meta.file_type().is_symlink() {
+        return Err(InstallerError::Archive(format!(
+            "refusing to copy symlink directory `{}`",
+            src.display()
+        )));
+    }
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let from = entry.path();
+        let meta = fs::symlink_metadata(&from)?;
+        if meta.file_type().is_symlink() {
+            return Err(InstallerError::Archive(format!(
+                "refusing to copy symlink `{}`",
+                from.display()
+            )));
+        }
         let to = dst.join(entry.file_name());
-        if from.is_dir() {
+        if meta.is_dir() {
             copy_dir_recursive(&from, &to)?;
-        } else if from.is_file() {
+        } else if meta.is_file() {
             fs::copy(&from, &to)?;
             #[cfg(unix)]
-            if let Ok(meta) = fs::metadata(&from) {
-                let _ = fs::set_permissions(&to, meta.permissions());
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let safe_mode = meta.permissions().mode() & 0o777;
+                fs::set_permissions(&to, fs::Permissions::from_mode(safe_mode))?;
             }
         }
     }
     Ok(())
+}
+
+fn replace_file_atomic(src: &Path, dst: &Path) -> Result<(), InstallerError> {
+    #[cfg(target_os = "windows")]
+    if dst.exists() {
+        let _ = fs::remove_file(dst);
+    }
+    fs::rename(src, dst)?;
+    Ok(())
+}
+
+fn replace_dir_atomic(src: &Path, dst: &Path) -> Result<(), InstallerError> {
+    let bak = if dst.exists() {
+        let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+        let name = dst.file_name().and_then(|s| s.to_str()).unwrap_or("dir");
+        let b = parent.join(format!(".{name}.old.{}", unique_stamp()));
+        fs::rename(dst, &b)?;
+        Some(b)
+    } else {
+        None
+    };
+    match fs::rename(src, dst) {
+        Ok(()) => {
+            if let Some(b) = bak {
+                let _ = fs::remove_dir_all(&b);
+            }
+            Ok(())
+        }
+        Err(err) => {
+            if let Some(b) = bak {
+                let _ = fs::rename(&b, dst);
+            }
+            Err(err.into())
+        }
+    }
 }
 
 fn file_posix_mode(path: &Path) -> u32 {
@@ -777,7 +1100,7 @@ fn file_posix_mode(path: &Path) -> u32 {
     {
         use std::os::unix::fs::PermissionsExt;
         if let Ok(meta) = fs::metadata(path) {
-            return meta.permissions().mode() & 0o7777;
+            return meta.permissions().mode() & 0o777;
         }
     }
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -792,14 +1115,23 @@ fn file_posix_mode(path: &Path) -> u32 {
     }
 }
 
-fn set_executable(path: &Path) {
+fn set_executable(path: &Path) -> Result<(), InstallerError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
     }
     #[cfg(not(unix))]
     {
         let _ = path;
     }
+    Ok(())
+}
+
+fn unique_stamp() -> u128 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    nanos ^ (std::process::id() as u128)
 }

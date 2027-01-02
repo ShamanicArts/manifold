@@ -1,47 +1,74 @@
 //! Windows top-level zero-WebView Win32 GDI presenter for [`NativeHostRunner`].
+//!
+//! Uses a unique per-invocation window class name unregistered on exit so
+//! multiple distinct [`NativeInstallerApp`] types can safely run sequentially
+//! in the same process. Supports pointer capture and native `Ctrl+V` clipboard paste.
 
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use manifold_native_gui::egui::{
     Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2,
 };
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, DIB_RGB_COLORS, EndPaint, InvalidateRect,
     PAINTSTRUCT, SRCCOPY, StretchDIBits,
 };
+use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT,
-    VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IDC_ARROW, KillTimer,
     LoadCursorW, MSG, PostQuitMessage, RegisterClassW, SW_SHOW, SetTimer, SetWindowLongPtrW,
-    ShowWindow, TranslateMessage, WHEEL_DELTA, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
+    ShowWindow, TranslateMessage, UnregisterClassW, WHEEL_DELTA, WM_CAPTURECHANGED, WM_CHAR,
+    WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSW,
+    WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::host::{NativeHostRunner, NativeInstallerApp};
 
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 25;
+const CF_UNICODETEXT: u32 = 13;
+static CLASS_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct ClassRegGuard {
+    class_name: Vec<u16>,
+    hinstance: HINSTANCE,
+}
+
+impl Drop for ClassRegGuard {
+    fn drop(&mut self) {
+        unsafe {
+            UnregisterClassW(self.class_name.as_ptr(), self.hinstance);
+        }
+    }
+}
 
 struct WinState<A: NativeInstallerApp> {
     runner: NativeHostRunner<A>,
     start: Instant,
     events: Vec<Event>,
     bgra: Vec<u8>,
+    last_pos: Pos2,
+    left_down: bool,
+    right_down: bool,
 }
 
 pub fn run<A: NativeInstallerApp>(runner: NativeHostRunner<A>) -> Result<(), String> {
     let cfg = runner.window_config().clone();
     let hinstance = unsafe { GetModuleHandleW(null()) };
-    let class_name: Vec<u16> = "ManifoldInstallerHostWindow\0".encode_utf16().collect();
+    let seq = CLASS_SEQ.fetch_add(1, Ordering::Relaxed);
+    let class_str = format!("ManifoldInstallerHost_{}_{}\0", std::process::id(), seq);
+    let class_name: Vec<u16> = class_str.encode_utf16().collect();
     let title_w: Vec<u16> = cfg.title.encode_utf16().chain(std::iter::once(0)).collect();
 
     let wc = WNDCLASSW {
@@ -56,9 +83,14 @@ pub fn run<A: NativeInstallerApp>(runner: NativeHostRunner<A>) -> Result<(), Str
         lpszMenuName: null(),
         lpszClassName: class_name.as_ptr(),
     };
-    unsafe {
-        RegisterClassW(&wc);
+    let atom = unsafe { RegisterClassW(&wc) };
+    if atom == 0 {
+        return Err("Win32 RegisterClassW failed".into());
     }
+    let _class_guard = ClassRegGuard {
+        class_name: class_name.clone(),
+        hinstance,
+    };
 
     let mut style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     if cfg.resizable {
@@ -99,6 +131,9 @@ pub fn run<A: NativeInstallerApp>(runner: NativeHostRunner<A>) -> Result<(), Str
         start: Instant::now(),
         events: Vec::new(),
         bgra: Vec::with_capacity((cfg.width * cfg.height * 4) as usize),
+        last_pos: Pos2::ZERO,
+        left_down: false,
+        right_down: false,
     });
     let state_ptr = Box::into_raw(state);
 
@@ -153,24 +188,63 @@ unsafe extern "system" fn wnd_proc<A: NativeInstallerApp>(
         }
         WM_MOUSEMOVE => {
             let (x, y) = unpack_xy(lparam);
-            state.events.push(Event::PointerMoved(Pos2::new(x, y)));
+            let pos = Pos2::new(x, y);
+            state.last_pos = pos;
+            state.events.push(Event::PointerMoved(pos));
             0
         }
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
             let (x, y) = unpack_xy(lparam);
-            let button = if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP {
+            let pos = Pos2::new(x, y);
+            state.last_pos = pos;
+            let is_left = msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP;
+            let button = if is_left {
                 PointerButton::Primary
             } else {
                 PointerButton::Secondary
             };
             let pressed = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN;
+            if is_left {
+                state.left_down = pressed;
+            } else {
+                state.right_down = pressed;
+            }
+            unsafe {
+                if pressed {
+                    SetCapture(hwnd);
+                } else if !state.left_down && !state.right_down {
+                    ReleaseCapture();
+                }
+            }
             state.events.push(Event::PointerButton {
-                pos: Pos2::new(x, y),
+                pos,
                 button,
                 pressed,
                 modifiers: current_modifiers(),
             });
             unsafe { InvalidateRect(hwnd, null(), 0) };
+            0
+        }
+        WM_CAPTURECHANGED => {
+            let mods = current_modifiers();
+            if state.left_down {
+                state.left_down = false;
+                state.events.push(Event::PointerButton {
+                    pos: state.last_pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: mods,
+                });
+            }
+            if state.right_down {
+                state.right_down = false;
+                state.events.push(Event::PointerButton {
+                    pos: state.last_pos,
+                    button: PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: mods,
+                });
+            }
             0
         }
         WM_MOUSEWHEEL => {
@@ -185,13 +259,21 @@ unsafe extern "system" fn wnd_proc<A: NativeInstallerApp>(
         }
         WM_KEYDOWN | WM_KEYUP => {
             let pressed = msg == WM_KEYDOWN;
-            if let Some(key) = vk_to_egui_key(wparam as u16) {
+            let vk = wparam as u16;
+            let mods = current_modifiers();
+            if pressed && mods.ctrl && !mods.alt && vk == 0x56 {
+                if let Some(text) = read_win32_clipboard(hwnd) {
+                    state.events.push(Event::Paste(text));
+                }
+                return 0;
+            }
+            if let Some(key) = vk_to_egui_key(vk) {
                 state.events.push(Event::Key {
                     key,
                     physical_key: None,
                     pressed,
                     repeat: false,
-                    modifiers: current_modifiers(),
+                    modifiers: mods,
                 });
             }
             0
@@ -261,6 +343,33 @@ unsafe extern "system" fn wnd_proc<A: NativeInstallerApp>(
     }
 }
 
+fn read_win32_clipboard(hwnd: HWND) -> Option<String> {
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return None;
+        }
+        let mut out = None;
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        if !handle.is_null() {
+            let ptr = GlobalLock(handle) as *const u16;
+            if !ptr.is_null() {
+                let mut len = 0usize;
+                while len < 65_536 && *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let text = String::from_utf16_lossy(slice);
+                if !text.is_empty() {
+                    out = Some(text);
+                }
+                GlobalUnlock(handle);
+            }
+        }
+        CloseClipboard();
+        out
+    }
+}
+
 fn unpack_xy(lparam: LPARAM) -> (f32, f32) {
     let x = (lparam & 0xffff) as i16 as f32;
     let y = ((lparam >> 16) & 0xffff) as i16 as f32;
@@ -300,7 +409,11 @@ fn vk_to_egui_key(vk: u16) -> Option<Key> {
         0x32 => Some(Key::Num2),
         0x33 => Some(Key::Num3),
         0x34 => Some(Key::Num4),
+        0x41 => Some(Key::A),
+        0x43 => Some(Key::C),
         0x50 => Some(Key::P),
+        0x56 => Some(Key::V),
+        0x58 => Some(Key::X),
         _ => None,
     }
 }

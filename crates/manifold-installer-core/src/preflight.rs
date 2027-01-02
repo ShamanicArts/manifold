@@ -1,7 +1,9 @@
 //! OS preflight diagnostics, stale shell detection, and path-jailed purging.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::model::{
     InstallPaths, InstallerError, PluginFormat, PreflightCheck, PreflightReport, PreflightStatus,
@@ -118,12 +120,14 @@ pub fn purge_stale_shells(
             )));
         }
 
-        if !path.exists() {
+        let Ok(meta) = fs::symlink_metadata(path) else {
             report.skipped.push(path.clone());
             continue;
-        }
+        };
 
-        if path.is_dir() {
+        if meta.file_type().is_symlink() || meta.is_file() {
+            fs::remove_file(path)?;
+        } else if meta.is_dir() {
             fs::remove_dir_all(path)?;
         } else {
             fs::remove_file(path)?;
@@ -142,7 +146,7 @@ fn scan_stale_shells(paths: &InstallPaths, stale_names: &[String]) -> Vec<StaleS
     ] {
         for name in stale_names {
             let candidate = dir.join(name);
-            if candidate.exists() {
+            if fs::symlink_metadata(&candidate).is_ok() {
                 found.push(StaleShell {
                     name: name.clone(),
                     format,
@@ -154,21 +158,42 @@ fn scan_stale_shells(paths: &InstallPaths, stale_names: &[String]) -> Vec<StaleS
     found
 }
 
+fn probe_create_new_in_dir(dir: &Path) -> std::io::Result<()> {
+    let pid = std::process::id();
+    let base_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for attempt in 0u32..8 {
+        let probe = dir.join(format!(".manifold-probe-{pid}-{base_nanos}-{attempt}"));
+        match OpenOptions::new().write(true).create_new(true).open(&probe) {
+            Ok(mut f) => {
+                let write_res = f.write_all(b"ok");
+                drop(f);
+                let _ = fs::remove_file(&probe);
+                return write_res;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "probe filename collision",
+    ))
+}
+
 fn check_writable_dir(id: &str, label: &str, dir: &Path) -> PreflightCheck {
     if dir.exists() {
-        let probe = dir.join(format!(".manifold-write-probe-{}", std::process::id()));
-        match fs::write(&probe, b"ok") {
-            Ok(()) => {
-                let _ = fs::remove_file(&probe);
-                PreflightCheck {
-                    id: id.to_owned(),
-                    label: label.to_owned(),
-                    status: PreflightStatus::Ok,
-                    badge: "WRITABLE".to_owned(),
-                    description: format!("{} is writable.", dir.display()),
-                    remediation: None,
-                }
-            }
+        match probe_create_new_in_dir(dir) {
+            Ok(()) => PreflightCheck {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                status: PreflightStatus::Ok,
+                badge: "WRITABLE".to_owned(),
+                description: format!("{} is writable.", dir.display()),
+                remediation: None,
+            },
             Err(err) => PreflightCheck {
                 id: id.to_owned(),
                 label: label.to_owned(),
@@ -189,12 +214,8 @@ fn check_writable_dir(id: &str, label: &str, dir: &Path) -> PreflightCheck {
             }
             ancestor = p.parent();
         }
-        let parent_ok = ancestor.is_some_and(|p| {
-            fs::metadata(p)
-                .map(|m| !m.permissions().readonly())
-                .unwrap_or(false)
-        });
-        if parent_ok {
+        let parent_writable = ancestor.is_some_and(|p| probe_create_new_in_dir(p).is_ok());
+        if parent_writable {
             PreflightCheck {
                 id: id.to_owned(),
                 label: label.to_owned(),
@@ -255,10 +276,9 @@ fn check_linux_webkit(is_nixos: bool) -> PreflightCheck {
 }
 
 fn check_linux_xwayland_dmabuf(display_server: &str) -> PreflightCheck {
-    let is_wayland = display_server == "wayland";
     let explicit = std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").ok();
-    match (is_wayland, explicit.as_deref()) {
-        (true, Some("0")) => PreflightCheck {
+    match (display_server, explicit.as_deref()) {
+        ("wayland", Some("0")) => PreflightCheck {
             id: "xwayland-dmabuf".to_owned(),
             label: "XWayland DMABUF Guard".to_owned(),
             status: PreflightStatus::Warn,
@@ -271,7 +291,7 @@ fn check_linux_xwayland_dmabuf(display_server: &str) -> PreflightCheck {
                     .to_owned(),
             ),
         },
-        (true, _) => PreflightCheck {
+        ("wayland", _) => PreflightCheck {
             id: "xwayland-dmabuf".to_owned(),
             label: "XWayland DMABUF Guard".to_owned(),
             status: PreflightStatus::Ok,
@@ -281,12 +301,22 @@ fn check_linux_xwayland_dmabuf(display_server: &str) -> PreflightCheck {
                     .to_owned(),
             remediation: None,
         },
-        (false, _) => PreflightCheck {
+        ("x11", _) => PreflightCheck {
             id: "xwayland-dmabuf".to_owned(),
             label: "XWayland DMABUF Guard".to_owned(),
             status: PreflightStatus::Ok,
             badge: "NATIVE X11".to_owned(),
-            description: format!("Display session `{display_server}` requires no XWayland workaround."),
+            description: "Native X11 session detected; no XWayland workaround needed.".to_owned(),
+            remediation: None,
+        },
+        (other, _) => PreflightCheck {
+            id: "xwayland-dmabuf".to_owned(),
+            label: "XWayland DMABUF Guard".to_owned(),
+            status: PreflightStatus::Warn,
+            badge: "UNVERIFIED".to_owned(),
+            description: format!(
+                "Display session `{other}` has no active Wayland/X11 session variables; XWayland guard will apply automatically when launched under Wayland."
+            ),
             remediation: None,
         },
     }
@@ -323,10 +353,13 @@ fn check_linux_glibc(glibc: Option<&str>) -> PreflightCheck {
         None => PreflightCheck {
             id: "glibc".to_owned(),
             label: "GLIBC Floor".to_owned(),
-            status: PreflightStatus::Ok,
-            badge: "UNKNOWN".to_owned(),
-            description: "Could not parse ldd version; continuing.".to_owned(),
-            remediation: None,
+            status: PreflightStatus::Warn,
+            badge: "UNVERIFIED".to_owned(),
+            description: "Could not detect GNU libc version from `ldd --version`.".to_owned(),
+            remediation: Some(
+                "Verify glibc >= 2.35 on this Linux distribution if plug-ins fail to load."
+                    .to_owned(),
+            ),
         },
     }
 }
@@ -335,12 +368,20 @@ fn check_windows_webview2() -> PreflightCheck {
     let mut found = false;
     for env_key in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
         if let Some(base) = std::env::var_os(env_key) {
-            let candidate = PathBuf::from(base)
+            let app_dir = PathBuf::from(base)
                 .join("Microsoft")
                 .join("EdgeWebView")
                 .join("Application");
-            if candidate.is_dir() {
-                found = true;
+            if let Ok(entries) = fs::read_dir(&app_dir) {
+                for entry in entries.filter_map(Result::ok) {
+                    let p = entry.path();
+                    if p.is_dir() && p.join("msedgewebview2.exe").is_file() {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if found {
                 break;
             }
         }
@@ -391,10 +432,14 @@ fn check_macos_webkit() -> PreflightCheck {
     }
 }
 
+fn is_loadable_file(path: &Path) -> bool {
+    fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+}
+
 fn probe_shared_lib(soname: &str) -> bool {
     if let Ok(ld_path) = std::env::var("LD_LIBRARY_PATH") {
         for dir in ld_path.split(':') {
-            if !dir.is_empty() && Path::new(dir).join(soname).exists() {
+            if !dir.is_empty() && is_loadable_file(&Path::new(dir).join(soname)) {
                 return true;
             }
         }
@@ -410,7 +455,7 @@ fn probe_shared_lib(soname: &str) -> bool {
         "/run/current-system/sw/lib",
     ];
     for dir in standard_dirs {
-        if Path::new(dir).join(soname).exists() {
+        if is_loadable_file(&Path::new(dir).join(soname)) {
             return true;
         }
     }
@@ -420,8 +465,13 @@ fn probe_shared_lib(soname: &str) -> bool {
             && out.status.success()
         {
             let text = String::from_utf8_lossy(&out.stdout);
-            if text.contains(soname) {
-                return true;
+            for line in text.lines() {
+                if line.contains(soname)
+                    && let Some((_, target)) = line.split_once("=>")
+                    && is_loadable_file(Path::new(target.trim()))
+                {
+                    return true;
+                }
             }
         }
     }

@@ -1,14 +1,16 @@
 //! Pure-Rust X11 top-level CPU-framebuffer presenter via `x11rb`.
 //!
 //! Zero `libX11`, zero GTK, zero WebKitGTK, zero OpenGL/Vulkan driver required.
-//! Honors consumer-chosen `(width, height, resizable, title)`.
+//! Honors consumer-chosen `(width, height, resizable, title)` and supports
+//! native X11 `CLIPBOARD` paste (`Ctrl+V`).
 
 use std::time::{Duration, Instant};
 
 use manifold_native_gui::egui::{
     Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2,
 };
-use x11rb::connection::Connection;
+use x11rb::CURRENT_TIME;
+use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::xproto::{
     AtomEnum, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, ImageOrder,
@@ -22,10 +24,38 @@ pub fn run<A: NativeInstallerApp>(mut runner: NativeHostRunner<A>) -> Result<(),
     let fail = |e: &dyn std::fmt::Display| e.to_string();
     let cfg = runner.window_config().clone();
     let (conn, screen_num) = x11rb::connect(None).map_err(|e| fail(&e))?;
-    let screen = &conn.setup().roots[screen_num];
+    let setup = conn.setup();
+    let screen = &setup.roots[screen_num];
     let root = screen.root;
     let depth = screen.root_depth;
-    let bgr = conn.setup().image_byte_order == ImageOrder::LSB_FIRST;
+
+    let bpp = setup
+        .pixmap_formats
+        .iter()
+        .find(|f| f.depth == depth)
+        .map(|f| f.bits_per_pixel)
+        .unwrap_or(0);
+    if (depth != 24 && depth != 32) || bpp != 32 {
+        return Err(format!(
+            "unsupported X11 root pixmap format (depth={depth}, bpp={bpp}; expected 24/32-bit 32bpp)"
+        ));
+    }
+    let root_visual = screen
+        .allowed_depths
+        .iter()
+        .flat_map(|d| d.visuals.iter())
+        .find(|v| v.visual_id == screen.root_visual);
+    if let Some(vis) = root_visual
+        && (vis.red_mask != 0x00ff_0000
+            || vis.green_mask != 0x0000_ff00
+            || vis.blue_mask != 0x0000_00ff)
+    {
+        return Err(format!(
+            "unsupported X11 root visual RGB masks ({:#x}/{:#x}/{:#x})",
+            vis.red_mask, vis.green_mask, vis.blue_mask
+        ));
+    }
+    let bgr = setup.image_byte_order == ImageOrder::LSB_FIRST;
 
     let window = conn.generate_id().map_err(|e| fail(&e))?;
     let mask = EventMask::EXPOSURE
@@ -54,6 +84,14 @@ pub fn run<A: NativeInstallerApp>(mut runner: NativeHostRunner<A>) -> Result<(),
     )
     .map_err(|e| fail(&e))?;
 
+    let intern = |name: &[u8]| -> u32 {
+        conn.intern_atom(false, name)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom)
+            .unwrap_or(0)
+    };
+
     let _ = conn.change_property8(
         PropMode::REPLACE,
         window,
@@ -61,19 +99,14 @@ pub fn run<A: NativeInstallerApp>(mut runner: NativeHostRunner<A>) -> Result<(),
         AtomEnum::STRING,
         cfg.title.as_bytes(),
     );
-    if let (Some(net_wm_name), Some(utf8_string)) = (
-        conn.intern_atom(false, b"_NET_WM_NAME")
-            .ok()
-            .and_then(|c| c.reply().ok()),
-        conn.intern_atom(false, b"UTF8_STRING")
-            .ok()
-            .and_then(|c| c.reply().ok()),
-    ) {
+    let net_wm_name = intern(b"_NET_WM_NAME");
+    let utf8_string = intern(b"UTF8_STRING");
+    if net_wm_name != 0 && utf8_string != 0 {
         let _ = conn.change_property8(
             PropMode::REPLACE,
             window,
-            net_wm_name.atom,
-            utf8_string.atom,
+            net_wm_name,
+            utf8_string,
             cfg.title.as_bytes(),
         );
     }
@@ -95,18 +128,11 @@ pub fn run<A: NativeInstallerApp>(mut runner: NativeHostRunner<A>) -> Result<(),
         );
     }
 
-    let wm_protocols = conn
-        .intern_atom(false, b"WM_PROTOCOLS")
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .map(|r| r.atom)
-        .unwrap_or(0);
-    let wm_delete = conn
-        .intern_atom(false, b"WM_DELETE_WINDOW")
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .map(|r| r.atom)
-        .unwrap_or(0);
+    let wm_protocols = intern(b"WM_PROTOCOLS");
+    let wm_delete = intern(b"WM_DELETE_WINDOW");
+    let clipboard_atom = intern(b"CLIPBOARD");
+    let paste_prop = intern(b"MANIFOLD_INSTALLER_PASTE");
+
     if wm_protocols != 0 && wm_delete != 0 {
         let _ = conn.change_property32(
             PropMode::REPLACE,
@@ -121,8 +147,8 @@ pub fn run<A: NativeInstallerApp>(mut runner: NativeHostRunner<A>) -> Result<(),
     conn.create_gc(gc, window, &CreateGCAux::new())
         .map_err(|e| fail(&e))?;
 
-    let min_kc = conn.setup().min_keycode;
-    let max_kc = conn.setup().max_keycode;
+    let min_kc = setup.min_keycode;
+    let max_kc = setup.max_keycode;
     let km = conn
         .get_keyboard_mapping(min_kc, max_kc.saturating_sub(min_kc).saturating_add(1))
         .map_err(|e| fail(&e))?
@@ -134,6 +160,7 @@ pub fn run<A: NativeInstallerApp>(mut runner: NativeHostRunner<A>) -> Result<(),
     conn.map_window(window).map_err(|e| fail(&e))?;
     conn.flush().map_err(|e| fail(&e))?;
 
+    let max_req_bytes = conn.maximum_request_bytes().saturating_sub(64).max(4096);
     let start = Instant::now();
     let mut pixel_scratch = Vec::with_capacity((cfg.width * cfg.height * 4) as usize);
     let mut events = Vec::new();
@@ -151,6 +178,18 @@ pub fn run<A: NativeInstallerApp>(mut runner: NativeHostRunner<A>) -> Result<(),
                 XEvent::ConfigureNotify(cn) => {
                     if cfg.resizable {
                         runner.resize(cn.width as u32, cn.height as u32);
+                    }
+                }
+                XEvent::SelectionNotify(sn) => {
+                    if sn.property != 0
+                        && sn.property == paste_prop
+                        && let Ok(cookie) =
+                            conn.get_property(true, window, paste_prop, AtomEnum::ANY, 0, 16 * 1024)
+                        && let Ok(reply) = cookie.reply()
+                        && let Ok(text) = String::from_utf8(reply.value)
+                        && !text.is_empty()
+                    {
+                        events.push(Event::Paste(text));
                     }
                 }
                 XEvent::MotionNotify(m) => {
@@ -226,6 +265,23 @@ pub fn run<A: NativeInstallerApp>(mut runner: NativeHostRunner<A>) -> Result<(),
                     } else {
                         0
                     };
+                    if pressed
+                        && mods.ctrl
+                        && !mods.alt
+                        && (sym == 0x0076 || sym == 0x0056)
+                        && clipboard_atom != 0
+                        && utf8_string != 0
+                        && paste_prop != 0
+                    {
+                        let _ = conn.convert_selection(
+                            window,
+                            clipboard_atom,
+                            utf8_string,
+                            paste_prop,
+                            CURRENT_TIME,
+                        );
+                        continue;
+                    }
                     if let Some(key) = keysym_to_egui_key(sym) {
                         events.push(Event::Key {
                             key,
@@ -265,13 +321,13 @@ pub fn run<A: NativeInstallerApp>(mut runner: NativeHostRunner<A>) -> Result<(),
                 pixel_scratch.extend_from_slice(&[px[3], px[0], px[1], px[2]]);
             }
         }
-        let row_bytes = w * 4;
-        let band_rows = 64usize;
+        let row_bytes = (w * 4).max(4);
+        let band_rows = (max_req_bytes / row_bytes).clamp(1, 64);
         let mut y = 0usize;
         while y < h {
             let bh = band_rows.min(h - y);
             let slice = &pixel_scratch[y * row_bytes..(y + bh) * row_bytes];
-            let _ = conn.put_image(
+            conn.put_image(
                 ImageFormat::Z_PIXMAP,
                 window,
                 gc,
@@ -282,10 +338,11 @@ pub fn run<A: NativeInstallerApp>(mut runner: NativeHostRunner<A>) -> Result<(),
                 0,
                 depth,
                 slice,
-            );
+            )
+            .map_err(|e| fail(&e))?;
             y += bh;
         }
-        let _ = conn.flush();
+        conn.flush().map_err(|e| fail(&e))?;
         std::thread::sleep(Duration::from_millis(20));
     }
 
