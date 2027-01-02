@@ -3057,4 +3057,133 @@ mod tests {
         assert!(plan.morph_bank_at(0).is_none());
         assert!(plan.morph_bank_at(2).is_none());
     }
+
+    #[test]
+    fn replace_morph_bank_at_returns_typed_result_distinguishing_displaced_vs_rejected() {
+        use crate::graph::{
+            Connection, GraphDescription, MAX_MORPH_BANKS, MorphBankRejectReason, NodeKind,
+            NodeSpec,
+        };
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::ControlValue { value: 0.25 },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::ControlValue { value: 0.5 },
+                },
+                NodeSpec {
+                    id: 10,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 11,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 20,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 10,
+                    output_port: 0,
+                    to: 11,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 11,
+                    output_port: 0,
+                    to: 20,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph.compile(48_000.0, 64).expect("compile");
+
+        let build_bank =
+            |plan: &crate::graph::ExecutionPlan, target_node: f32, v0: f32, v1: f32| {
+                let meta = [
+                    2.0, 2.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0,
+                ];
+                let data = [
+                    0.0,
+                    0.5,
+                    1.0,
+                    0.5,
+                    target_node,
+                    0.0,
+                    0.0,
+                    0.0,
+                    10.0,
+                    0.0,
+                    v0,
+                    v1,
+                ];
+                MorphBank::from_resource_payload(&meta, &data, plan)
+                    .expect("valid bank")
+                    .0
+            };
+
+        // 1. Fresh install into empty slot 0 returns Ok(None).
+        let bank_a = build_bank(&plan, 10.0, 0.0, 1.0);
+        assert!(
+            plan.replace_morph_bank_at(0, Some(bank_a))
+                .unwrap()
+                .is_none()
+        );
+
+        // 2. Fresh install into empty slot 1 (disjoint target node 11) returns Ok(None).
+        let bank_b = build_bank(&plan, 11.0, 0.0, 2.0);
+        assert!(
+            plan.replace_morph_bank_at(1, Some(bank_b))
+                .unwrap()
+                .is_none()
+        );
+
+        // 3. Replacing occupied slot 1 with a valid disjoint bank returns Ok(Some(displaced)).
+        let bank_b2 = build_bank(&plan, 11.0, 0.5, 3.0);
+        let displaced = plan
+            .replace_morph_bank_at(1, Some(bank_b2))
+            .expect("valid replacement");
+        assert!(displaced.is_some());
+
+        // 4. Attempting to replace occupied slot 1 with a bank targeting slot 0's node 10
+        //    returns Err(TargetOverlap) carrying the candidate bank back untouched, and
+        //    leaves slot 1's active bank intact.
+        let conflicting = build_bank(&plan, 10.0, 0.0, 9.0);
+        let err = plan
+            .replace_morph_bank_at(1, Some(conflicting))
+            .expect_err("overlapping target must return Err");
+        assert_eq!(
+            err.reason,
+            MorphBankRejectReason::TargetOverlap {
+                conflicting_slot: 0,
+                node_id: 10,
+                param_id: 0,
+            }
+        );
+        assert!(
+            err.bank.is_some(),
+            "rejected candidate must be returned by value"
+        );
+        assert!(plan.morph_bank_at(1).is_some());
+
+        // 5. Out-of-range slot returns Err(SlotOutOfRange) with candidate returned by value.
+        let oob = build_bank(&plan, 11.0, 0.0, 1.0);
+        let oob_err = plan
+            .replace_morph_bank_at(MAX_MORPH_BANKS, Some(oob))
+            .expect_err("out-of-range slot must return Err");
+        assert_eq!(
+            oob_err.reason,
+            MorphBankRejectReason::SlotOutOfRange {
+                slot: MAX_MORPH_BANKS,
+            }
+        );
+        assert!(oob_err.bank.is_some());
+    }
 }

@@ -1443,6 +1443,59 @@ pub(super) struct MorphBankSlot {
     pub(super) binding: Option<crate::morph::MorphAxisBinding>,
 }
 
+/// Reason an atomic [`ExecutionPlan::replace_morph_bank_at`] call was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MorphBankRejectReason {
+    /// Requested slot index was `>= MAX_MORPH_BANKS`.
+    SlotOutOfRange { slot: usize },
+    /// Candidate bank targets a `(NodeId, ParamId)` or modulation route slot already
+    /// owned by another active morph bank slot.
+    TargetOverlap {
+        conflicting_slot: usize,
+        node_id: NodeId,
+        param_id: u32,
+    },
+}
+
+impl std::fmt::Display for MorphBankRejectReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::SlotOutOfRange { slot } => {
+                write!(
+                    f,
+                    "morph bank slot {slot} out of range (max {MAX_MORPH_BANKS})"
+                )
+            }
+            Self::TargetOverlap {
+                conflicting_slot,
+                node_id,
+                param_id,
+            } => write!(
+                f,
+                "morph bank target ({node_id}, param {param_id}) already owned by slot {conflicting_slot}"
+            ),
+        }
+    }
+}
+
+/// Error returned by [`ExecutionPlan::replace_morph_bank_at`] / [`ExecutionPlan::replace_morph_bank`].
+///
+/// Carries the rejected candidate `bank` back by value so RT callers can retire it
+/// off the audio thread without ever dropping heap memory inside an audio callback.
+#[derive(Debug)]
+pub struct MorphBankReplaceError {
+    pub bank: Option<crate::morph::MorphBank>,
+    pub reason: MorphBankRejectReason,
+}
+
+impl std::fmt::Display for MorphBankReplaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.reason.fmt(f)
+    }
+}
+
+impl std::error::Error for MorphBankReplaceError {}
+
 impl ExecutionPlan {
     #[inline]
     pub(super) fn find_node(&self, id: NodeId) -> Option<usize> {
@@ -2272,35 +2325,51 @@ impl ExecutionPlan {
         }
     }
 
-    /// Install or replace the active RT [`crate::morph::MorphBank`] at slot `0` (returns the
-    /// previous bank so RT callers can retire it off the audio thread).
+    /// Install or replace the active RT [`crate::morph::MorphBank`] at slot `0`.
+    ///
+    /// Returns `Ok(displaced)` on success or `Err(MorphBankReplaceError)` carrying the
+    /// rejected candidate bank back by value so RT callers can retire it off the audio thread.
     #[inline]
+    #[allow(clippy::result_large_err)] // Audio-thread safe: returns rejected MorphBank by value without boxing/allocating.
     pub fn replace_morph_bank(
         &mut self,
         bank: Option<crate::morph::MorphBank>,
-    ) -> Option<crate::morph::MorphBank> {
+    ) -> Result<Option<crate::morph::MorphBank>, MorphBankReplaceError> {
         self.replace_morph_bank_at(0, bank)
     }
 
     /// Install or replace the active RT [`crate::morph::MorphBank`] at `slot` (`0..MAX_MORPH_BANKS`).
     ///
     /// Validates `slot` bounds and cross-slot `(NodeId, ParamId)` / modulation-route
-    /// ownership at this common boundary. If `slot` is out of range or `bank` overlaps
-    /// another active slot's targets, returns `bank` untouched so the caller can retire
-    /// it off the audio thread without dropping on the RT callback.
+    /// ownership atomically at this boundary. On success returns `Ok(prev)` (the displaced
+    /// bank, if any). On rejection returns `Err(MorphBankReplaceError { bank, reason })`
+    /// carrying the candidate untouched so RT callers can retire it off the audio thread
+    /// without dropping inside an audio callback.
     #[inline]
+    #[allow(clippy::result_large_err)] // Audio-thread safe: returns rejected MorphBank by value without boxing/allocating.
     pub fn replace_morph_bank_at(
         &mut self,
         slot: usize,
         bank: Option<crate::morph::MorphBank>,
-    ) -> Option<crate::morph::MorphBank> {
+    ) -> Result<Option<crate::morph::MorphBank>, MorphBankReplaceError> {
         if slot >= MAX_MORPH_BANKS {
-            return bank;
+            return Err(MorphBankReplaceError {
+                bank,
+                reason: MorphBankRejectReason::SlotOutOfRange { slot },
+            });
         }
         if let Some(ref next_bank) = bank
-            && self.morph_target_overlap(slot, next_bank).is_some()
+            && let Some((conflicting_slot, node_id, param_id)) =
+                self.morph_target_overlap(slot, next_bank)
         {
-            return bank;
+            return Err(MorphBankReplaceError {
+                bank,
+                reason: MorphBankRejectReason::TargetOverlap {
+                    conflicting_slot,
+                    node_id,
+                    param_id,
+                },
+            });
         }
         let prev = std::mem::replace(&mut self.morph_banks[slot].bank, bank);
         if let Some(old_bank) = &prev {
@@ -2309,7 +2378,7 @@ impl ExecutionPlan {
             self.morph_banks[slot].bank = next_ref;
         }
         self.demand_dirty.store(true, Ordering::Relaxed);
-        prev
+        Ok(prev)
     }
 
     /// Install or clear the active RT [`crate::morph::MorphBank`] at slot `0` (off-audio convenience).
