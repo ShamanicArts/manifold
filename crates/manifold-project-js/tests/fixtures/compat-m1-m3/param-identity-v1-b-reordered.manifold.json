@@ -1,0 +1,189 @@
+{
+  "format": "manifold.package",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.compat-param-identity",
+  "packageVersion": "1.0.0",
+  "control": {
+    "language": "javascript",
+    "format": "iife",
+    "bundle": "var ManifoldProject = (() => {\n  function makeController(host, initial) {\n    let doc = structuredClone(initial);\n    return {\n      toProject() { return doc; },\n      presentation() { return { graph: doc, parameters: doc.endpoints || [] }; },\n      async set(path, value) {\n        const ep = (doc.endpoints || []).find(e => e.path === path);\n        if (!ep) throw new Error('unknown path: ' + path);\n        const accepted = await host.setParameter({ nodeId: ep.nodeId, id: ep.id, value });\n        if (!accepted) throw new Error('rejected: ' + path);\n        const entry = doc.signal.initialParameters.find(p => p.nodeId === ep.nodeId && p.id === ep.id);\n        if (entry) entry.value = value;\n        else doc.signal.initialParameters.push({ nodeId: ep.nodeId, id: ep.id, value });\n        return doc;\n      },\n      adoptPublishedParameters(edits) {\n        for (const edit of edits) {\n          const entry = doc.signal.initialParameters.find(p => p.nodeId === edit.nodeId && p.id === edit.id);\n          if (entry) entry.value = edit.value;\n          else doc.signal.initialParameters.push(edit);\n        }\n        return doc;\n      },\n    };\n  }\n  return {\n    createProject() { throw new Error('saved state required'); },\n    restoreProject(host, saved) { return makeController(host, saved); },\n  };\n})();\n",
+    "sha256": "1f961d5342fae9708e6d700d31d9950c7090ba32f415152540e34e4d00125f80"
+  },
+  "presentation": {
+    "view": [
+      {
+        "type": "group",
+        "label": "Tone & Output",
+        "children": [
+          {
+            "type": "parameter",
+            "path": "/output/level",
+            "label": "Level"
+          },
+          {
+            "type": "parameter",
+            "path": "/tone/resonance",
+            "label": "Resonance"
+          },
+          {
+            "type": "parameter",
+            "path": "/tone/cutoff",
+            "label": "Cutoff",
+            "unit": "Hz"
+          }
+        ]
+      }
+    ]
+  },
+  "state": {
+    "format": "manifold.project",
+    "schemaVersion": 1,
+    "stateVersion": 1,
+    "projectId": "manifold.graph-workspace",
+    "signal": {
+      "inputs": 2,
+      "outputs": 2,
+      "nodes": [
+        {
+          "id": 1,
+          "type": "input.raw"
+        },
+        {
+          "id": 10,
+          "type": "svf"
+        },
+        {
+          "id": 11,
+          "type": "gain",
+          "a": 0.7
+        },
+        {
+          "id": 3,
+          "type": "output"
+        }
+      ],
+      "connections": [
+        {
+          "from": 1,
+          "to": 10,
+          "inputPort": 0
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "inputPort": 0
+        },
+        {
+          "from": 11,
+          "to": 3,
+          "inputPort": 0
+        }
+      ],
+      "initialParameters": [
+        {
+          "nodeId": 11,
+          "id": 0,
+          "value": 0.8
+        },
+        {
+          "nodeId": 10,
+          "id": 3,
+          "value": 0
+        },
+        {
+          "nodeId": 10,
+          "id": 2,
+          "value": 0.65
+        },
+        {
+          "nodeId": 10,
+          "id": 1,
+          "value": 1800
+        },
+        {
+          "nodeId": 10,
+          "id": 0,
+          "value": 0
+        }
+      ]
+    },
+    "endpoints": [
+      {
+        "path": "/output/level",
+        "kind": "parameter",
+        "nodeId": 11,
+        "id": 0,
+        "min": 0,
+        "max": 2,
+        "default": 0.8
+      },
+      {
+        "path": "/tone/resonance",
+        "kind": "parameter",
+        "nodeId": 10,
+        "id": 2,
+        "min": 0.1,
+        "max": 1,
+        "default": 0.65
+      },
+      {
+        "path": "/tone/cutoff",
+        "kind": "parameter",
+        "nodeId": 10,
+        "id": 1,
+        "min": 20,
+        "max": 20000,
+        "default": 1800
+      }
+    ],
+    "controls": [
+      {
+        "path": "/meta/macro-b",
+        "min": 0,
+        "max": 1,
+        "default": 0.75,
+        "value": 0.75,
+        "discrete": false
+      },
+      {
+        "path": "/meta/macro-a",
+        "min": 0,
+        "max": 1,
+        "default": 0.25,
+        "value": 0.25,
+        "discrete": false
+      }
+    ],
+    "hostAssignments": [
+      {
+        "slot": 2,
+        "path": "/output/level"
+      },
+      {
+        "slot": 1,
+        "path": "/tone/resonance"
+      },
+      {
+        "slot": 0,
+        "path": "/tone/cutoff"
+      }
+    ],
+    "hostBindings": [
+      {
+        "slot": 2,
+        "nodeId": 11,
+        "id": 0
+      },
+      {
+        "slot": 1,
+        "nodeId": 10,
+        "id": 2
+      },
+      {
+        "slot": 0,
+        "nodeId": 10,
+        "id": 1
+      }
+    ]
+  }
+}
