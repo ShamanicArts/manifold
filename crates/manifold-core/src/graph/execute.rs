@@ -3053,20 +3053,6 @@ impl ExecutionPlan {
         Some(requested.clamp(0.0, (SELECT_INPUTS - 1) as f32) as usize)
     }
 
-    /// Returns true when control output `(src, out_port)` is provably `0.0`
-    /// either via constant folding or runtime silence analysis.
-    #[inline]
-    fn is_control_port_zero(&self, src: usize, out_port: usize, depth: u8) -> bool {
-        if u8::try_from(out_port)
-            .ok()
-            .and_then(|p8| self.const_control_value(src, p8, depth))
-            .is_some_and(|v| v.abs() <= 1e-7)
-        {
-            return true;
-        }
-        self.control_source_provably_silent(src, out_port, depth)
-    }
-
     /// Resolve the effective static scalar value of `(index, param_id)` when it
     /// is not targeted by `ModulationTable` and any connected CV wire resolves
     /// to a constant control value. Returns `None` when dynamically modulated.
@@ -3104,6 +3090,112 @@ impl ExecutionPlan {
             }
         }
         Some(fallback)
+    }
+
+    /// Returns true when control output `(index, out_port)` is statically `0.0`
+    /// and can only become non-zero via a host edit (`set_parameter` / route /
+    /// activation) that marks `demand_dirty`. Unlike `control_source_provably_silent`,
+    /// this NEVER treats dynamically woken nodes (`AdsrEnvelope`, `VoiceAllocator`,
+    /// or `Slew` fed by them) as zero, so control-domain pruning (`CvMath(Multiply)`)
+    /// never starves in-graph MIDI/trigger sources such as `midi-clip`.
+    fn control_source_statically_zero(&self, index: usize, out_port: usize, depth: u8) -> bool {
+        if depth == 0 || index >= self.nodes.len() {
+            return false;
+        }
+        let node = &self.nodes[index];
+        if !node.active {
+            return true;
+        }
+        if let Ok(out_port_u8) = u8::try_from(out_port)
+            && self
+                .const_control_value(index, out_port_u8, depth)
+                .is_some_and(|v| v.abs() <= 1e-7)
+        {
+            return true;
+        }
+        match &node.kernel {
+            Kernel::Constant { value } => value.abs() <= 1e-7,
+            Kernel::ControlValue { value } => {
+                !self.is_param_modulated(index, 0) && value.abs() <= 1e-7
+            }
+            Kernel::Slew(slew) => {
+                slew.is_silent()
+                    && node
+                        .sources
+                        .first()
+                        .copied()
+                        .flatten()
+                        .is_none_or(|(s, p)| self.control_source_statically_zero(s, p, depth - 1))
+            }
+            Kernel::AttenuverterBias(ab) => {
+                let bias_zero = !self.is_param_modulated(index, 1)
+                    && ab.target_parameter(1).is_some_and(|b| b.abs() <= 1e-7);
+                let amount_zero = !self.is_param_modulated(index, 0)
+                    && ab.target_parameter(0).is_some_and(|a| a.abs() <= 1e-7);
+                bias_zero
+                    && (amount_zero
+                        || node
+                            .sources
+                            .first()
+                            .copied()
+                            .flatten()
+                            .is_none_or(|(s, p)| {
+                                self.control_source_statically_zero(s, p, depth - 1)
+                            }))
+            }
+            Kernel::FixedGain { gain } => {
+                gain.abs() <= 1e-7
+                    || node
+                        .sources
+                        .first()
+                        .copied()
+                        .flatten()
+                        .is_none_or(|(s, p)| self.control_source_statically_zero(s, p, depth - 1))
+            }
+            Kernel::Gain {
+                target,
+                current,
+                target_r,
+                current_r,
+                muted,
+                ..
+            } => {
+                *muted
+                    || (!self.is_param_modulated(index, 0)
+                        && target.abs() <= 1e-7
+                        && current.abs() <= 1e-7
+                        && target_r.abs() <= 1e-7
+                        && current_r.abs() <= 1e-7)
+                    || node
+                        .sources
+                        .first()
+                        .copied()
+                        .flatten()
+                        .is_none_or(|(s, p)| self.control_source_statically_zero(s, p, depth - 1))
+            }
+            Kernel::CvMath(math) => {
+                let op = math.target_parameter(0).unwrap_or(0.0);
+                let constant = math.target_parameter(1).unwrap_or(0.0);
+                if (op - 2.0).abs() > 1e-6 || self.is_param_modulated(index, 0) {
+                    return false;
+                }
+                let a_zero = match node.sources.first().copied().flatten() {
+                    None => true,
+                    Some((s, p)) => self.control_source_statically_zero(s, p, depth - 1),
+                };
+                if a_zero {
+                    return true;
+                }
+                if constant.abs() <= 1e-7 && !self.is_param_modulated(index, 1) {
+                    return match node.sources.get(1).copied().flatten() {
+                        None => true,
+                        Some((s, p)) => self.control_source_statically_zero(s, p, depth - 1),
+                    };
+                }
+                false
+            }
+            _ => false,
+        }
     }
 
     /// Returns true when control output `(index, out_port)` is provably `0.0`
@@ -3320,9 +3412,13 @@ impl ExecutionPlan {
                     if let Some(op) = op_opt
                         && (op.round() as u32) == 2
                     {
+                        // Only prune a Multiply operand when an operand is *statically*
+                        // zero (`Constant(0)`, `ControlValue(0)`, `Slew(ControlValue(0))`),
+                        // never on dynamically silent `AdsrEnvelope`/`VoiceAllocator` lanes
+                        // that must stay demanded so in-graph MIDI (`midi-clip`) wakes them.
                         let a_zero = match node_ref.sources.first().copied().flatten() {
                             None => true,
-                            Some((s, p)) => self.is_control_port_zero(s, p, 4),
+                            Some((s, p)) => self.control_source_statically_zero(s, p, 4),
                         };
                         if a_zero {
                             return false;
@@ -3342,7 +3438,7 @@ impl ExecutionPlan {
                                         (bv + c).abs() <= 1e-7
                                     } else {
                                         c.abs() <= 1e-7
-                                            && self.control_source_provably_silent(s, p, 4)
+                                            && self.control_source_statically_zero(s, p, 4)
                                     }
                                 }
                             };
