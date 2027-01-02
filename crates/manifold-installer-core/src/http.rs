@@ -872,7 +872,7 @@ fn winhttp_stream_into<W: Write>(
                 null_mut(),
             ) != 0
             {
-                let raw = String::from_utf8_lossy(&hdr_buf[..(hdr_len as usize / 2)]);
+                let raw = String::from_utf16_lossy(&hdr_buf[..(hdr_len as usize / 2)]);
                 for line in raw.lines().skip(1) {
                     if let Some((k, v)) = line.split_once(':') {
                         headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
