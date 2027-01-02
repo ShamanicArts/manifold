@@ -473,7 +473,7 @@ impl Kernel {
                 depth_hz: depth_hz.clamp(-20_000.0, 20_000.0),
             },
             NodeKind::SlewAudio { up, down } | NodeKind::SlewControl { up, down } => {
-                Self::Slew(SlewLimiter::new(*up, *down))
+                Self::Slew(SlewLimiter::new_at_sample_rate(sample_rate, *up, *down))
             }
             NodeKind::AttenuverterBias { amount, bias } => {
                 Self::AttenuverterBias(AttenuverterBias::new(*amount, *bias))

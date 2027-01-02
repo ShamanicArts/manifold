@@ -184,6 +184,11 @@
         "value": 80
       },
       {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0
+      },
+      {
         "nodeId": 8,
         "id": 0,
         "value": 0

@@ -1527,11 +1527,18 @@ impl ExecutionPlan {
     /// Snapshot one analyzer band after a completed block. No audio-thread allocation.
     pub fn node_meter(&self, node: NodeId, band: usize) -> Option<f32> {
         if node == 0 {
-            let active = self.morph_banks[0].binding.is_some_and(|bind| bind.active);
-            if let Some(bank) = &self.morph_banks[0].bank {
-                return bank.meter(band, active);
+            let slot = band / crate::morph::MORPH_METER_COUNT;
+            let sub = band % crate::morph::MORPH_METER_COUNT;
+            if slot >= self.morph_banks.len() {
+                return None;
             }
-            return (band < crate::morph::MORPH_METER_COUNT).then_some(0.0);
+            let active = self.morph_banks[slot]
+                .binding
+                .is_some_and(|bind| bind.active);
+            if let Some(bank) = &self.morph_banks[slot].bank {
+                return bank.meter(sub, active);
+            }
+            return Some(0.0);
         }
         let entry = &self.nodes[self.find_node(node)?];
         match &entry.kernel {

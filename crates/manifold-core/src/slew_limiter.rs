@@ -1,6 +1,8 @@
 //! Legacy Max-style asymmetric slide. One independent state per stereo channel.
 
 pub struct SlewLimiter {
+    sample_rate: f32,
+    time_mode_ms: bool,
     target_up: f32,
     target_down: f32,
     current_up: f32,
@@ -10,14 +12,30 @@ pub struct SlewLimiter {
 
 impl SlewLimiter {
     pub fn new(up: f32, down: f32) -> Self {
+        Self::new_at_sample_rate(48_000.0, up, down)
+    }
+
+    pub fn new_at_sample_rate(sample_rate: f32, up: f32, down: f32) -> Self {
+        let sr = sample_rate.max(1.0);
         let up = up.max(1.0);
         let down = down.max(1.0);
         Self {
+            sample_rate: sr,
+            time_mode_ms: false,
             target_up: up,
             target_down: down,
             current_up: up,
             current_down: down,
             last: [0.0; 2],
+        }
+    }
+
+    #[inline]
+    fn effective_samples(&self, value: f32) -> f32 {
+        if self.time_mode_ms {
+            (value.max(0.0) * 0.001 * self.sample_rate).max(1.0)
+        } else {
+            value.max(1.0)
         }
     }
 
@@ -35,6 +53,7 @@ impl SlewLimiter {
         match id {
             0 => Some(self.target_up),
             1 => Some(self.target_down),
+            2 => Some(if self.time_mode_ms { 1.0 } else { 0.0 }),
             _ => None,
         }
     }
@@ -44,16 +63,17 @@ impl SlewLimiter {
             return false;
         }
         match id {
-            0 => self.target_up = value.max(1.0),
-            1 => self.target_down = value.max(1.0),
+            0 => self.target_up = value.max(0.0),
+            1 => self.target_down = value.max(0.0),
+            2 => self.time_mode_ms = value >= 0.5,
             _ => return false,
         }
         true
     }
 
     pub fn reset(&mut self) {
-        self.current_up = self.target_up;
-        self.current_down = self.target_down;
+        self.current_up = self.effective_samples(self.target_up);
+        self.current_down = self.effective_samples(self.target_down);
         self.last = [0.0; 2];
     }
 
@@ -62,8 +82,10 @@ impl SlewLimiter {
         if frames == 0 {
             return;
         }
-        let up_step = (self.target_up - self.current_up) / frames as f32;
-        let down_step = (self.target_down - self.current_down) / frames as f32;
+        let target_up_samples = self.effective_samples(self.target_up);
+        let target_down_samples = self.effective_samples(self.target_down);
+        let up_step = (target_up_samples - self.current_up) / frames as f32;
+        let down_step = (target_down_samples - self.current_down) / frames as f32;
         for channel in 0..2 {
             let mut last = self.last[channel];
             let mut up = self.current_up;
@@ -87,8 +109,8 @@ impl SlewLimiter {
             }
             self.last[channel] = last;
         }
-        self.current_up = manifold_node::dsp_math::flush_denormal(self.target_up);
-        self.current_down = manifold_node::dsp_math::flush_denormal(self.target_down);
+        self.current_up = manifold_node::dsp_math::flush_denormal(target_up_samples);
+        self.current_down = manifold_node::dsp_math::flush_denormal(target_down_samples);
     }
 }
 
@@ -112,8 +134,30 @@ mod tests {
         let mut direct_right = [0.0; 4];
         slew.process_planar([&left, &right], [&mut direct_left, &mut direct_right]);
         assert!(direct_left[0] > out_left[0]);
-        assert!(!slew.set_parameter(2, 1.0));
+        assert!(!slew.set_parameter(3, 1.0));
         assert!(!slew.set_parameter(0, f32::NAN));
+    }
+
+    #[test]
+    fn ms_time_mode_matches_elapsed_time_across_sample_rates() {
+        let run_step = |sr: f32, ms: f32, elapsed_ms: f32| -> f32 {
+            let mut slew = SlewLimiter::new_at_sample_rate(sr, ms, ms);
+            assert!(slew.set_parameter(2, 1.0));
+            assert!(slew.set_parameter(0, ms));
+            assert!(slew.set_parameter(1, ms));
+            slew.reset();
+            let n = ((elapsed_ms * 0.001) * sr).round() as usize;
+            let input = vec![1.0_f32; n];
+            let mut out_l = vec![0.0_f32; n];
+            let mut out_r = vec![0.0_f32; n];
+            slew.process_planar([&input, &input], [&mut out_l, &mut out_r]);
+            *out_l.last().unwrap()
+        };
+        let v44 = run_step(44_100.0, 10.0, 10.0);
+        let v48 = run_step(48_000.0, 10.0, 10.0);
+        let v96 = run_step(96_000.0, 10.0, 10.0);
+        assert!((v44 - v48).abs() < 0.01, "44.1k={v44} vs 48k={v48}");
+        assert!((v48 - v96).abs() < 0.01, "48k={v48} vs 96k={v96}");
     }
 
     #[test]

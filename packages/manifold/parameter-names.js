@@ -252,6 +252,7 @@ export const PARAMETER_NAMES = {
   'slew-control': {
     0: 'riseSamples',
     1: 'fallSamples',
+    2: 'timeMode',
   },
   'attenuverter-bias': {
     0: 'amount',
@@ -795,6 +796,7 @@ export const PARAMETER_NAMES = {
   'slew-audio': {
     0: 'riseSamples',
     1: 'fallSamples',
+    2: 'timeMode',
   },
   'phrase-gain': {
     0: 'amount',
@@ -1199,6 +1201,7 @@ export const PARAMETER_NAMES = {
     7: 'snareBuzz',
     8: 'level',
     9: 'trigger',
+    10: 'pitchTrack',
   },
   'chaos-osc': {
     0: 'mode',

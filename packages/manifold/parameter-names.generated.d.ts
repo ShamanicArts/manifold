@@ -45,8 +45,8 @@ export interface NamedParameters {
   'lfo': 'waveform' | 'rate' | 'sync' | 'division' | 'tempo' | 'reset' | 'phaseOffset';
   /** base [0..2, def 0.5], depth [-2..2, def 0.4] */
   'modulated-gain': 'base' | 'depth';
-  /** riseSamples [1..96000, def 16], fallSamples [1..96000, def 16] */
-  'slew-control': 'riseSamples' | 'fallSamples';
+  /** riseSamples [0..96000, def 16], fallSamples [0..96000, def 16], timeMode [int 0..1, def 0] */
+  'slew-control': 'riseSamples' | 'fallSamples' | 'timeMode';
   /** amount [-1..1, def 1], bias [-1..1, def 0] */
   'attenuverter-bias': 'amount' | 'bias';
   /** mode [int 0..2, def 0] */
@@ -203,8 +203,8 @@ export interface NamedParameters {
   'constant': 'value';
   /** mix [0..1, def 0.5] */
   'linear-blend': 'mix';
-  /** riseSamples [1..96000, def 64], fallSamples [1..96000, def 64] */
-  'slew-audio': 'riseSamples' | 'fallSamples';
+  /** riseSamples [0..96000, def 64], fallSamples [0..96000, def 64], timeMode [int 0..1, def 0] */
+  'slew-audio': 'riseSamples' | 'fallSamples' | 'timeMode';
   /** amount [0..1, def 1], reference [0.05..0.6, def 0.2] */
   'phrase-gain': 'amount' | 'reference';
   /** cutoffHz [5..100, def 20] */
@@ -283,8 +283,8 @@ export interface NamedParameters {
   'hammer-bank': 'ringSec' | 'damperSec' | 'coupling' | 'hardness' | 'strikePosition' | 'pedal' | 'soft' | 'level';
   /** freqHz [40..1200, def 185], pressure [0..1.4, def 0.51], aperture [0..0.78, def 0.56], vent [0..1, def 0], cutoffHz [1500..10000, def 4000], noise [0..0.02, def 0.0005], attackMs [1..45, def 6], level [0..0.8, def 0.32], hold [int 0..1, def 0] */
   'vented-reed': 'freqHz' | 'pressure' | 'aperture' | 'vent' | 'cutoffHz' | 'noise' | 'attackMs' | 'level' | 'hold';
-  /** pitchHz [30..800, def 110], decayS [0.04..4, def 0.45], pitchDrop [0..24, def 8], pitchDecayMs [5..300, def 45], strikePos [0..1, def 0.3], hardness [0..1, def 0.65], inharmonic [0..2, def 1], snareBuzz [0..1, def 0], level [0..1.5, def 0.7], trigger [int 0..1, def 0] */
-  'membrane-drum': 'pitchHz' | 'decayS' | 'pitchDrop' | 'pitchDecayMs' | 'strikePos' | 'hardness' | 'inharmonic' | 'snareBuzz' | 'level' | 'trigger';
+  /** pitchHz [30..800, def 110], decayS [0.04..4, def 0.45], pitchDrop [0..24, def 8], pitchDecayMs [5..300, def 45], strikePos [0..1, def 0.3], hardness [0..1, def 0.65], inharmonic [0..2, def 1], snareBuzz [0..1, def 0], level [0..1.5, def 0.7], trigger [int 0..1, def 0], pitchTrack [int 0..1, def 1] */
+  'membrane-drum': 'pitchHz' | 'decayS' | 'pitchDrop' | 'pitchDecayMs' | 'strikePos' | 'hardness' | 'inharmonic' | 'snareBuzz' | 'level' | 'trigger' | 'pitchTrack';
   /** mode [int 0..3, def 0], rateHz [0.05..4000, def 110], chaos [0..1, def 0.65], stereoSpread [0..1, def 0.85], level [0..1.5, def 0.45] */
   'chaos-osc': 'mode' | 'rateHz' | 'chaos' | 'stereoSpread' | 'level';
   /** play [int 0..1, def 1], steps [int 1..32, def 16], pulses [int 0..32, def 5], rotation [int 0..31, def 0], note [int 0..127, def 60], velocity [int 1..127, def 100], accent [0..1, def 0.25], gate [0.05..0.95, def 0.45], probability [0..1, def 1], swing [0..0.75, def 0], division [int 0..5, def 3], tempo [40..240, def 120], seed [int 0..65535, def 0], clockSource [int 0..2, def 0] */

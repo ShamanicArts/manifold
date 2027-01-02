@@ -12,6 +12,7 @@ import {
   lowPassFilter,
   modulatedSvf,
   lfo,
+  membraneDrum,
   midiSwitch,
   midiTranspose,
   voiceSynth,
@@ -505,6 +506,42 @@ test('renderDevice rejects NaN/Infinity/out-of-range MIDI notes, timings, and nu
   await assert.rejects(() => renderDevice(synth, { seconds: NaN, notes: [] }), RangeError);
   await assert.rejects(
     () => renderDevice(synth, { sampleRate: NaN, seconds: 0.1, notes: [] }),
+    RangeError,
+  );
+});
+
+test('renderDevice scales normalized (0,1] note velocities and schedules node commands', async () => {
+  const synth = createInstrument({ id: 'headless-vel-cmd', name: 'HeadlessVelCmd' });
+  const drum = synth.add('drum', membraneDrum, {
+    pitchHz: 180,
+    decayS: 0.25,
+    level: 0.9,
+    pitchTrack: 0,
+  });
+  synth.connect(synth.inputs.midi, drum.inputs.midi);
+  synth.connect(drum.outputs.out, synth.outputs.audio);
+
+  // Normalized 0..1 velocity must not silently round to 0 (Note Off).
+  const normRender = await renderDevice(synth, {
+    seconds: 0.2,
+    notes: [{ note: 60, velocity: 0.38, start: 0.01, duration: 0.1 }],
+  });
+  assert.equal(normRender.stats.silent, false);
+  assert.ok(normRender.stats.peak > 0.02);
+
+  // Scheduled graph command executes cleanly at target sample boundary.
+  const cmdRender = await renderDevice(synth, {
+    seconds: 0.15,
+    commands: [{ sample: 128, node: 0, opcode: 4 /* MOD_CLEAR_ROUTES */, args: [] }],
+  });
+  assert.equal(cmdRender.stats.nanCount, 0);
+
+  await assert.rejects(
+    () =>
+      renderDevice(synth, {
+        seconds: 0.1,
+        commands: [{ time: 0.01, node: 'no-such-node', opcode: 1, args: [] }],
+      }),
     RangeError,
   );
 });

@@ -3026,6 +3026,20 @@ mod tests {
         assert!((tel_meta[5] - 0.80).abs() < 1e-3);
         assert!((tel_data[1] - 0.80).abs() < 1e-3);
 
+        // Zero-alloc per-slot RT meters via node_meter(0, slot * MORPH_METER_COUNT + sub).
+        assert!((plan.node_meter(0, 0).unwrap() - 0.75).abs() < 1e-3); // slot 0 weight_0
+        assert!((plan.node_meter(0, 19).unwrap() - 0.25).abs() < 1e-3); // slot 0 smoothed_x
+        assert_eq!(plan.node_meter(0, 21), Some(1.0)); // slot 0 active
+        assert!((plan.node_meter(0, MORPH_METER_COUNT + 1).unwrap() - 0.80).abs() < 1e-3); // slot 1 weight_1
+        assert!((plan.node_meter(0, MORPH_METER_COUNT + 19).unwrap() - 0.80).abs() < 1e-3); // slot 1 smoothed_x
+        assert_eq!(plan.node_meter(0, MORPH_METER_COUNT + 21), Some(1.0)); // slot 1 active
+        assert!((plan.node_meter(0, 2 * MORPH_METER_COUNT + 19).unwrap() - 0.50).abs() < 1e-3); // slot 2 smoothed_x
+        assert_eq!(plan.node_meter(0, 3 * MORPH_METER_COUNT + 21), Some(0.0)); // empty slot 3
+        assert_eq!(
+            plan.node_meter(0, crate::graph::MAX_MORPH_BANKS * MORPH_METER_COUNT),
+            None
+        ); // out of range
+
         // Trailing-slot MORPH_MOVE_SITE moves site 1 of slot 1 only.
         assert!(plan.apply_node_command(0, graph_cmd::MORPH_MOVE_SITE, &[1.0, 0.80, 0.5, 1.0]));
         plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
