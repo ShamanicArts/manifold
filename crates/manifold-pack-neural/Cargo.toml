@@ -16,6 +16,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 manifold-node = { version = "0.2.70", path = "../manifold-node" }
 manifold-neural-rt = { version = "0.2.70", path = "../manifold-neural-rt", default-features = false }
+manifold-neural-gen = { version = "0.2.70", path = "../manifold-neural-gen" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 manifold-neural-rt = { version = "0.2.70", path = "../manifold-neural-rt", default-features = false, features = ["json"] }

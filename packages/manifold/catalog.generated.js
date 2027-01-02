@@ -12920,6 +12920,127 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "neural-sampler": {
+    "args": {},
+    "capabilities": {
+      "supportsNoteOccurrenceId": true,
+      "supportsPanic": true,
+      "transfersLiveState": true,
+      "transfersState": true
+    },
+    "code": 201,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "midi",
+        "signal": "midi"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 0,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 1,
+        "max": 12.0,
+        "min": -12.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.5,
+        "discrete": false,
+        "id": 3,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 4,
+        "max": 12.0,
+        "min": -12.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 5,
+        "max": 12.0,
+        "min": -12.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 6,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 7,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
   "noise": {
     "args": {
       "a": 0.08,

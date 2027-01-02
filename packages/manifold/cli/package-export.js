@@ -150,6 +150,7 @@ const PACK_FEATURES = [
   'looper',
   'tape',
   'neural',
+  'drumform',
   'ydsp',
 ];
 

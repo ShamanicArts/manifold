@@ -331,11 +331,16 @@ impl CustomNodeFactory for NeuralMlpFactory {
     }
 }
 
+pub fn neural_sampler_factory() -> manifold_neural_gen::NeuralSamplerFactory {
+    manifold_neural_gen::NeuralSamplerFactory::model_free()
+}
+
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(neural_amp_factory())?;
     registry.register_or_match(neural_mlp_factory())?;
     registry.register_or_match(crate::ddsp::ddsp_voice_factory())?;
     registry.register_or_match(crate::classifier::neural_classifier_factory())?;
+    registry.register_or_match(neural_sampler_factory())?;
     Ok(())
 }
 
@@ -344,5 +349,6 @@ manifold_node::export_node_module!(
     neural_amp_factory,
     neural_mlp_factory,
     crate::ddsp::ddsp_voice_factory,
-    crate::classifier::neural_classifier_factory
+    crate::classifier::neural_classifier_factory,
+    neural_sampler_factory
 );

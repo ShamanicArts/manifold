@@ -116,6 +116,7 @@ export {
   neuralAmp,
   neuralClassifier,
   neuralMlp,
+  neuralSampler,
   noise,
   noiseGate,
   oscillator,

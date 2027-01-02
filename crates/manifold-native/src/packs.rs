@@ -47,6 +47,10 @@ pub fn register_official_packs(registry: &mut NodeRegistry) -> Result<(), GraphE
     manifold_pack_main::register_all(registry)?;
     #[cfg(feature = "pack-tape")]
     manifold_pack_tape::register_all(registry)?;
+    // Register opt-in Drumform backend before pack-neural so `manifold/neural-sampler`
+    // binds to the live NativeDrumformBackend rather than the model-free fallback.
+    #[cfg(feature = "pack-drumform")]
+    manifold_drumform::register_official_from_env(registry)?;
     #[cfg(feature = "pack-neural")]
     manifold_pack_neural::pack::register_all(registry)?;
     #[cfg(feature = "pack-ydsp")]

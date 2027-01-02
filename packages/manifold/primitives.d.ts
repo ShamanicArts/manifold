@@ -239,6 +239,8 @@ export const neuralAmp: AuthorPrimitive<'neural-amp'>;
 export const neuralClassifier: AuthorPrimitive<'neural-classifier'>;
 /** Manifold DSP primitive `neural-mlp`. Inputs: audio(audio), x0(control), x1(control), x2(control), x3(control). Outputs: out(audio), y0(control), y1(control), y2(control), y3(control). Parameters: mode, drive, mix, slewMs, preset. */
 export const neuralMlp: AuthorPrimitive<'neural-mlp'>;
+/** Manifold DSP primitive `neural-sampler`. Inputs: midi(midi). Outputs: out(audio). Parameters: gain, tuneSemitones, reloadEveryHit, variation, toneBassDb, toneAirDb, width, offlineWait. */
+export const neuralSampler: AuthorPrimitive<'neural-sampler'>;
 /** Manifold DSP primitive `noise`. Outputs: out(audio). Parameters: level, color, stereoSpread. */
 export const noise: AuthorPrimitive<'noise'>;
 /** Manifold DSP primitive `noise-gate`. Inputs: audio(audio), sidechain(audio). Outputs: out(audio). Parameters: thresholdDb, attackMs, holdMs, releaseMs, rangeDb, mix, sidechain. */

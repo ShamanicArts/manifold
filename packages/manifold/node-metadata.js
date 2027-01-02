@@ -856,6 +856,11 @@ export const NODE_METADATA = {
     description:
       'Ultra-low-latency (<10 ms) decoupled AmpSlice onset gate + 28-feature causal DS-MicroTCN classifier emitting percussion MIDI triggers, 4-shot live cosine prototype calibration, and 1-Euro-filtered continuous MorphBank (x, y) timbre coordinates.',
   },
+  'neural-sampler': {
+    category: 'Neural Audio',
+    description:
+      '12-voice lock-free real-time neural one-shot sampler with 24-tap sinc transposition, 8-take Reload-Every-Hit lookahead ring, RIFF 24-bit WAV + DFRM recipe recall (slot 0 MNS1 state, slot 1 GenerationRequest JSON/status, slot 2 raw DFRM WAV), and optional native Drumform GGML generation backend.',
+  },
 };
 
 /** Verified `meter(band)` telemetry contracts across core and official pack nodes. */
@@ -940,6 +945,13 @@ export const NODE_METERS = Object.freeze({
     '3: morphY (-1..+1)',
     '4: onsetEnvelopeDb',
     '5: calibratedCount',
+  ]),
+  'neural-sampler': Object.freeze([
+    '0: outputPeak',
+    '1: readyUnheardTakes (0..8)',
+    '2: activeVoices (0..12)',
+    '3: genStatus (0=Idle,1=Generating,2=Ready,3=Error)',
+    '4: genVersion',
   ]),
 });
 

@@ -2704,6 +2704,7 @@ dependencies = [
  "base64 0.23.1",
  "crossbeam-queue",
  "manifold-core",
+ "manifold-drumform",
  "manifold-io",
  "manifold-node",
  "manifold-pack-compose",
@@ -2815,6 +2816,7 @@ dependencies = [
 name = "manifold-pack-neural"
 version = "0.2.70"
 dependencies = [
+ "manifold-neural-gen",
  "manifold-neural-rt",
  "manifold-node",
 ]

@@ -1692,4 +1692,17 @@ export const ADDITIONAL_NODES = {
       { id: 7, label: 'Calibration mode', choices: ['BuiltinWeights', 'PrototypeHead'] },
     ],
   },
+  'neural-sampler': {
+    label: 'Neural sampler',
+    parameters: [
+      { id: 0, label: 'Gain' },
+      { id: 1, label: 'Tune', unit: 'st' },
+      { id: 2, label: 'Reload every hit', choices: ['Off', 'On'] },
+      { id: 3, label: 'Variation' },
+      { id: 4, label: 'Tone bass', unit: 'dB' },
+      { id: 5, label: 'Tone air', unit: 'dB' },
+      { id: 6, label: 'Width' },
+      { id: 7, label: 'Offline wait', choices: ['Off', 'On'] },
+    ],
+  },
 };
