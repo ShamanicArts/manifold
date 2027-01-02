@@ -33,6 +33,7 @@ pub const MAX_PATTERN_SLOTS: usize = 16;
 const MAX_NOTES: usize = 1024;
 const MAX_ACTIVE: usize = 128;
 const MAX_QUEUE: usize = 1024;
+const MAX_CANDIDATES: usize = 64;
 
 #[derive(Clone, Copy, Default)]
 pub struct ClipNote {
@@ -74,6 +75,8 @@ pub struct MidiClip {
     requested_pattern: usize,
     origin: f64,
     active: [ActiveNote; MAX_ACTIVE],
+    active_count: usize,
+    cand_buf: [usize; MAX_CANDIDATES],
     out_queue: [EventKind; MAX_QUEUE],
     out_offsets: [usize; MAX_QUEUE],
     out_count: usize,
@@ -118,6 +121,8 @@ impl MidiClip {
             requested_pattern: 0,
             origin: 0.0,
             active: [ActiveNote::default(); MAX_ACTIVE],
+            active_count: 0,
+            cand_buf: [0; MAX_CANDIDATES],
             out_queue: [EventKind::AllNotesOff; MAX_QUEUE],
             out_offsets: [0; MAX_QUEUE],
             out_count: 0,
@@ -157,6 +162,9 @@ impl MidiClip {
     }
 
     fn release_all_active_at(&mut self, offset: usize) {
+        if self.active_count == 0 {
+            return;
+        }
         for slot_index in 0..MAX_ACTIVE {
             if self.active[slot_index].active {
                 let n = self.active[slot_index].note;
@@ -168,6 +176,7 @@ impl MidiClip {
                     },
                 ) {
                     self.active[slot_index].active = false;
+                    self.active_count = self.active_count.saturating_sub(1);
                 }
             }
         }
@@ -444,16 +453,20 @@ impl MidiClip {
 
         let mut same_pitch_slot = MAX_ACTIVE;
         let mut free_slot = MAX_ACTIVE;
-        // Indexed loop required: manifold-blood lowers this kernel without `.iter().enumerate()`.
-        #[allow(clippy::needless_range_loop)]
-        for index in 0..MAX_ACTIVE {
-            let slot = self.active[index];
-            if slot.active {
-                if slot.note == pitched && same_pitch_slot == MAX_ACTIVE {
-                    same_pitch_slot = index;
+        if self.active_count == 0 {
+            free_slot = 0;
+        } else {
+            // Indexed loop required: manifold-blood lowers this kernel without `.iter().enumerate()`.
+            #[allow(clippy::needless_range_loop)]
+            for index in 0..MAX_ACTIVE {
+                let slot = self.active[index];
+                if slot.active {
+                    if slot.note == pitched && same_pitch_slot == MAX_ACTIVE {
+                        same_pitch_slot = index;
+                    }
+                } else if free_slot == MAX_ACTIVE {
+                    free_slot = index;
                 }
-            } else if free_slot == MAX_ACTIVE {
-                free_slot = index;
             }
         }
         let needs_steal = same_pitch_slot == MAX_ACTIVE && free_slot == MAX_ACTIVE;
@@ -477,6 +490,7 @@ impl MidiClip {
             );
             same_pitch_slot
         } else if free_slot != MAX_ACTIVE {
+            self.active_count += 1;
             free_slot
         } else {
             let old_note = self.active[0].note;
@@ -506,6 +520,61 @@ impl MidiClip {
         };
     }
 
+    #[inline]
+    fn trigger_single_note_at(
+        &mut self,
+        offset: usize,
+        note: ClipNote,
+        lower: f64,
+        upper: f64,
+        inclusive_start: bool,
+        len: f64,
+    ) {
+        const EPS: f64 = 1e-12;
+        let pos = self.swung_beat(note.beat).rem_euclid(len);
+        if !pos.is_finite() || !upper.is_finite() {
+            return;
+        }
+        if inclusive_start {
+            let k = ((upper - pos) / len).round();
+            if !k.is_finite() {
+                return;
+            }
+            let occ = pos + k * len;
+            if (occ - upper).abs() <= EPS {
+                self.fire_note_at(offset, note);
+            }
+            return;
+        }
+        if !lower.is_finite() || upper <= lower {
+            return;
+        }
+        // Use identical shifted half-open bounds `(lower + EPS, upper + EPS]`
+        // across consecutive samples so exact beat boundaries fire once and
+        // never double-fire when floating-point rounding lands just below a beat.
+        let low_bound = lower + EPS;
+        let high_bound = upper + EPS;
+        let kf = ((low_bound - pos) / len).floor();
+        if !kf.is_finite() {
+            return;
+        }
+        let mut k = kf as i64;
+        let mut occ = pos + k as f64 * len;
+        let mut advance_guard = 0usize;
+        while occ <= low_bound && advance_guard < 4 {
+            k = k.saturating_add(1);
+            occ = pos + k as f64 * len;
+            advance_guard += 1;
+        }
+        let mut guard = 0usize;
+        while occ > low_bound && occ <= high_bound && guard < 64 {
+            self.fire_note_at(offset, note);
+            k = k.saturating_add(1);
+            occ = pos + k as f64 * len;
+            guard += 1;
+        }
+    }
+
     fn trigger_onsets_at(
         &mut self,
         offset: usize,
@@ -514,7 +583,6 @@ impl MidiClip {
         inclusive_start: bool,
         len: f64,
     ) {
-        const EPS: f64 = 1e-12;
         let (first, count) = if self.quantum > 0.0 {
             (
                 self.active_pattern * self.slot_capacity,
@@ -525,49 +593,393 @@ impl MidiClip {
         };
         for index in first..first + count {
             let note = self.notes[index];
-            let pos = self.swung_beat(note.beat).rem_euclid(len);
-            if !pos.is_finite() || !upper.is_finite() {
-                continue;
-            }
-            if inclusive_start {
-                let k = ((upper - pos) / len).round();
-                if !k.is_finite() {
-                    continue;
+            self.trigger_single_note_at(offset, note, lower, upper, inclusive_start, len);
+        }
+    }
+
+    fn trigger_onsets_from_candidates_at(
+        &mut self,
+        offset: usize,
+        lower: f64,
+        upper: f64,
+        len: f64,
+        cand_count: usize,
+    ) {
+        for ci in 0..cand_count {
+            let note = self.notes[self.cand_buf[ci]];
+            self.trigger_single_note_at(offset, note, lower, upper, false, len);
+        }
+    }
+
+    /// Collect indices of active-pattern notes whose swung beat modulo `len`
+    /// can intersect `[lo_local, hi_local]` (padded by `1e-9` around `EPS = 1e-12`)
+    /// into `self.cand_buf`. Returns `0..=MAX_CANDIDATES` on success, or
+    /// `MAX_CANDIDATES + 1` on overflow.
+    fn collect_segment_candidates(&mut self, lo_local: f64, hi_local: f64, len: f64) -> usize {
+        let (first, count) = if self.quantum > 0.0 {
+            (
+                self.active_pattern * self.slot_capacity,
+                self.pattern_counts[self.active_pattern],
+            )
+        } else {
+            (0, self.note_count)
+        };
+        if count == 0 {
+            return 0;
+        }
+        const PREFILTER_EPS: f64 = 1e-9;
+        let d_total = (hi_local - lo_local).max(0.0);
+        let wraps_full =
+            !lo_local.is_finite() || !hi_local.is_finite() || d_total + 2.0 * PREFILTER_EPS >= len;
+        let lo_m = if wraps_full {
+            0.0
+        } else {
+            lo_local.rem_euclid(len)
+        };
+        let hi_m = if wraps_full {
+            len
+        } else {
+            hi_local.rem_euclid(len)
+        };
+        let lo_pad = lo_m - PREFILTER_EPS;
+        let hi_pad = hi_m + PREFILTER_EPS;
+        let wrapped_mod = !wraps_full && hi_m < lo_m;
+        let has_swing = self.swing != 0.0;
+
+        let mut found = 0usize;
+        for index in first..first + count {
+            let raw_beat = f64::from(self.notes[index].beat);
+            let pos = if !has_swing && raw_beat >= 0.0 && raw_beat < len {
+                raw_beat
+            } else {
+                self.swung_beat_f64(raw_beat).rem_euclid(len)
+            };
+            let in_window = if wraps_full || !pos.is_finite() {
+                true
+            } else if wrapped_mod {
+                pos >= lo_pad || pos <= hi_pad
+            } else {
+                (pos >= lo_pad && pos <= hi_pad)
+                    || (lo_pad < 0.0 && pos >= len + lo_pad)
+                    || (hi_pad >= len && pos <= hi_pad - len)
+            };
+            if in_window {
+                if found >= MAX_CANDIDATES {
+                    return MAX_CANDIDATES + 1;
                 }
-                let occ = pos + k * len;
-                if (occ - upper).abs() <= EPS {
-                    self.fire_note_at(offset, note);
-                }
-                continue;
-            }
-            if !lower.is_finite() || upper <= lower {
-                continue;
-            }
-            // Use identical shifted half-open bounds `(lower + EPS, upper + EPS]`
-            // across consecutive samples so exact beat boundaries fire once and
-            // never double-fire when floating-point rounding lands just below a beat.
-            let low_bound = lower + EPS;
-            let high_bound = upper + EPS;
-            let kf = ((low_bound - pos) / len).floor();
-            if !kf.is_finite() {
-                continue;
-            }
-            let mut k = kf as i64;
-            let mut occ = pos + k as f64 * len;
-            let mut advance_guard = 0usize;
-            while occ <= low_bound && advance_guard < 4 {
-                k = k.saturating_add(1);
-                occ = pos + k as f64 * len;
-                advance_guard += 1;
-            }
-            let mut guard = 0usize;
-            while occ > low_bound && occ <= high_bound && guard < 64 {
-                self.fire_note_at(offset, note);
-                k = k.saturating_add(1);
-                occ = pos + k as f64 * len;
-                guard += 1;
+                self.cand_buf[found] = index;
+                found += 1;
             }
         }
+        found
+    }
+
+    fn active_expires_within(&self, d_total: f64) -> bool {
+        if self.active_count == 0 {
+            return false;
+        }
+        let threshold = d_total + 1e-9;
+        #[allow(clippy::needless_range_loop)] // Blood-lowered active slot scan
+        for slot_index in 0..MAX_ACTIVE {
+            if self.active[slot_index].active
+                && self.active[slot_index].remaining_beats <= threshold
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn advance_active_bulk(&mut self, d_total: f64) {
+        if self.active_count == 0 || d_total <= 0.0 || !d_total.is_finite() {
+            return;
+        }
+        #[allow(clippy::needless_range_loop)] // Blood-lowered active slot update
+        for slot_index in 0..MAX_ACTIVE {
+            if self.active[slot_index].active {
+                self.active[slot_index].remaining_beats -= d_total;
+            }
+        }
+    }
+
+    fn launch_possible_in_segment(
+        &self,
+        has_prev: bool,
+        is_wrap_start: bool,
+        prev_ppq: f64,
+        first_ppq: f64,
+        last_ppq: f64,
+    ) -> bool {
+        if self.quantum <= 0.0 || self.requested_pattern == self.active_pattern {
+            return false;
+        }
+        const EPS: f64 = 1e-12;
+        if !last_ppq.is_finite() || !first_ppq.is_finite() {
+            return true;
+        }
+        let grid_last = ((last_ppq + EPS) / self.quantum).floor() * self.quantum;
+        if !has_prev || is_wrap_start {
+            (first_ppq - grid_last).abs() <= EPS || grid_last > first_ppq + EPS
+        } else {
+            grid_last > prev_ppq + EPS
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)] // Monotone span segment fast-path avoids O(frames * notes)
+    fn process_span_segment(
+        &mut self,
+        seg_start: usize,
+        seg_end: usize,
+        frames: usize,
+        span: TransportSpan,
+        mut has_prev: bool,
+        mut prev_ppq: f64,
+        is_wrap_start: bool,
+        p: &mut [f32],
+    ) -> (bool, f64) {
+        if seg_start >= seg_end {
+            return (has_prev, prev_ppq);
+        }
+        let raw_first = span.ppq_at_frame(seg_start, frames);
+        let first_ppq = if raw_first.is_finite() {
+            raw_first
+        } else {
+            prev_ppq
+        };
+        let raw_last = span.ppq_at_frame(seg_end - 1, frames);
+        let last_ppq = if raw_last.is_finite() {
+            raw_last
+        } else {
+            first_ppq
+        };
+
+        if self.launch_possible_in_segment(has_prev, is_wrap_start, prev_ppq, first_ppq, last_ppq) {
+            for i in seg_start..seg_end {
+                let is_wrap = is_wrap_start && i == seg_start;
+                let ppq = span.ppq_at_frame(i, frames);
+                let ppq = if ppq.is_finite() { ppq } else { prev_ppq };
+                let phase = self.sample_at(i, prev_ppq, ppq, has_prev, is_wrap);
+                has_prev = true;
+                prev_ppq = ppq;
+                if i < p.len() {
+                    p[i] = phase;
+                }
+            }
+            return (has_prev, prev_ppq);
+        }
+
+        let mut cur_start = seg_start;
+        if !has_prev || is_wrap_start {
+            let phase = self.sample_at(seg_start, prev_ppq, first_ppq, has_prev, is_wrap_start);
+            if seg_start < p.len() {
+                p[seg_start] = phase;
+            }
+            has_prev = true;
+            prev_ppq = first_ppq;
+            cur_start = seg_start + 1;
+            if cur_start >= seg_end {
+                return (has_prev, prev_ppq);
+            }
+        }
+
+        let len = self.cycle_length();
+        let lo_local = prev_ppq - self.origin;
+        let hi_local = last_ppq - self.origin;
+        if !lo_local.is_finite() || !hi_local.is_finite() || hi_local + 1e-12 < lo_local {
+            for i in cur_start..seg_end {
+                let ppq = span.ppq_at_frame(i, frames);
+                let ppq = if ppq.is_finite() { ppq } else { prev_ppq };
+                let phase = self.sample_at(i, prev_ppq, ppq, has_prev, false);
+                has_prev = true;
+                prev_ppq = ppq;
+                if i < p.len() {
+                    p[i] = phase;
+                }
+            }
+            return (has_prev, prev_ppq);
+        }
+
+        let d_total = (hi_local - lo_local).max(0.0);
+        let cand_count = self.collect_segment_candidates(lo_local, hi_local, len);
+
+        if cand_count == 0 && !self.active_expires_within(d_total) {
+            self.advance_active_bulk(d_total);
+            let fill_end = seg_end.min(p.len());
+            if cur_start < fill_end {
+                let inv_len = 1.0 / len;
+                if span.tempo_segment_count == 0 {
+                    let start_ppq_seg = span.ppq_at_frame(cur_start, frames);
+                    let start_ppq_seg = if start_ppq_seg.is_finite() {
+                        start_ppq_seg
+                    } else {
+                        prev_ppq
+                    };
+                    let step = if seg_end > cur_start + 1 {
+                        (last_ppq - start_ppq_seg) / ((seg_end - 1 - cur_start) as f64)
+                    } else {
+                        0.0
+                    };
+                    let d_phase = step * inv_len;
+                    #[allow(clippy::manual_range_contains)] // Blood-lowered scalar check
+                    if d_phase >= 0.0 && d_phase < 0.5 && d_phase.is_finite() {
+                        let mut ph = (start_ppq_seg - self.origin).rem_euclid(len) * inv_len;
+                        if !ph.is_finite() {
+                            ph = 0.0;
+                        }
+                        #[allow(clippy::needless_range_loop)] // Blood-lowered phase fill
+                        for i in cur_start..fill_end {
+                            p[i] = ph as f32;
+                            ph += d_phase;
+                            if ph >= 1.0 {
+                                ph -= 1.0;
+                            }
+                        }
+                    } else {
+                        #[allow(clippy::needless_range_loop)] // Blood-lowered phase fill
+                        for i in cur_start..fill_end {
+                            let ppq = span.ppq_at_frame(i, frames);
+                            let phase = ((ppq - self.origin).rem_euclid(len) * inv_len) as f32;
+                            p[i] = if phase.is_finite() { phase } else { 0.0 };
+                        }
+                    }
+                } else {
+                    #[allow(clippy::needless_range_loop)] // Blood-lowered phase fill
+                    for i in cur_start..fill_end {
+                        let ppq = span.ppq_at_frame(i, frames);
+                        let phase = ((ppq - self.origin).rem_euclid(len) * inv_len) as f32;
+                        p[i] = if phase.is_finite() { phase } else { 0.0 };
+                    }
+                }
+            }
+            return (true, last_ppq);
+        }
+
+        if cand_count <= MAX_CANDIDATES {
+            let inv_len = 1.0 / len;
+            for i in cur_start..seg_end {
+                let raw_ppq = span.ppq_at_frame(i, frames);
+                let ppq = if raw_ppq.is_finite() {
+                    raw_ppq
+                } else {
+                    prev_ppq
+                };
+                let prev_local = prev_ppq - self.origin;
+                let local = ppq - self.origin;
+                let dppq = (local - prev_local).max(0.0);
+                self.tick_active_notes_at(i, dppq);
+                if cand_count > 0 {
+                    self.trigger_onsets_from_candidates_at(i, prev_local, local, len, cand_count);
+                }
+                prev_ppq = ppq;
+                if i < p.len() {
+                    let phase = (local.rem_euclid(len) * inv_len) as f32;
+                    p[i] = if phase.is_finite() { phase } else { 0.0 };
+                }
+            }
+            return (true, prev_ppq);
+        }
+
+        for i in cur_start..seg_end {
+            let raw_ppq = span.ppq_at_frame(i, frames);
+            let ppq = if raw_ppq.is_finite() {
+                raw_ppq
+            } else {
+                prev_ppq
+            };
+            let phase = self.sample_at(i, prev_ppq, ppq, true, false);
+            prev_ppq = ppq;
+            if i < p.len() {
+                p[i] = phase;
+            }
+        }
+        (true, prev_ppq)
+    }
+
+    fn process_span_segments(
+        &mut self,
+        frames: usize,
+        wrap: usize,
+        span: TransportSpan,
+        has_prev: bool,
+        prev_ppq: f64,
+        p: &mut [f32],
+    ) -> f64 {
+        if wrap == usize::MAX || wrap >= frames {
+            let (_, last_ppq) =
+                self.process_span_segment(0, frames, frames, span, has_prev, prev_ppq, false, p);
+            last_ppq
+        } else if wrap == 0 {
+            let (_, last_ppq) =
+                self.process_span_segment(0, frames, frames, span, has_prev, prev_ppq, true, p);
+            last_ppq
+        } else {
+            let (hp, mid_ppq) =
+                self.process_span_segment(0, wrap, frames, span, has_prev, prev_ppq, false, p);
+            let (_, last_ppq) =
+                self.process_span_segment(wrap, frames, frames, span, hp, mid_ppq, true, p);
+            last_ppq
+        }
+    }
+
+    fn process_linear_midi(
+        &mut self,
+        frames: usize,
+        start: f64,
+        step: f64,
+        mut has_prev: bool,
+        mut prev: f64,
+    ) -> f64 {
+        let last_ppq = start + step * ((frames - 1) as f64);
+        let mut cur_start = 0usize;
+        if !has_prev {
+            self.sample_at(0, prev, start, false, false);
+            has_prev = true;
+            prev = start;
+            cur_start = 1;
+        }
+        if cur_start >= frames {
+            return prev;
+        }
+
+        let cur_len = self.cycle_length();
+        let lo_local = prev - self.origin;
+        let hi_local = last_ppq - self.origin;
+        let d_total = (hi_local - lo_local).max(0.0);
+        let cand_count =
+            if lo_local.is_finite() && hi_local.is_finite() && hi_local + 1e-12 >= lo_local {
+                self.collect_segment_candidates(lo_local, hi_local, cur_len)
+            } else {
+                MAX_CANDIDATES + 1
+            };
+
+        if cand_count == 0 && !self.active_expires_within(d_total) {
+            self.advance_active_bulk(d_total);
+            return last_ppq;
+        }
+
+        if cand_count <= MAX_CANDIDATES {
+            for i in cur_start..frames {
+                let ppq = start + step * (i as f64);
+                let prev_local = prev - self.origin;
+                let local = ppq - self.origin;
+                let dppq = (local - prev_local).max(0.0);
+                self.tick_active_notes_at(i, dppq);
+                if cand_count > 0 {
+                    self.trigger_onsets_from_candidates_at(
+                        i, prev_local, local, cur_len, cand_count,
+                    );
+                }
+                prev = ppq;
+            }
+            return prev;
+        }
+
+        for i in cur_start..frames {
+            let ppq = start + step * (i as f64);
+            self.sample_at(i, prev, ppq, has_prev, false);
+            prev = ppq;
+        }
+        prev
     }
 
     /// Span-driven block processing: evaluates sub-block PPQ per sample, splits
@@ -578,7 +990,7 @@ impl MidiClip {
         &mut self,
         frames: usize,
         span: TransportSpan,
-        mut phase_out: Option<&mut [f32]>,
+        phase_out: Option<&mut [f32]>,
     ) {
         if frames == 0 {
             return;
@@ -638,20 +1050,13 @@ impl MidiClip {
         }
         self.was_playing = true;
 
-        for i in 0..frames {
-            let is_wrap = wrap != usize::MAX && i == wrap;
-            let ppq = span.ppq_at_frame(i, frames);
-            let ppq = if ppq.is_finite() { ppq } else { prev_ppq };
-            let phase = self.sample_at(i, prev_ppq, ppq, has_prev, is_wrap);
-            has_prev = true;
-            prev_ppq = ppq;
-            if let Some(p) = phase_out.as_deref_mut()
-                && i < p.len()
-            {
-                p[i] = phase;
-            }
-        }
-        self.span_last_ppq = prev_ppq;
+        let last_ppq = if let Some(p) = phase_out {
+            self.process_span_segments(frames, wrap, span, has_prev, prev_ppq, p)
+        } else {
+            let mut empty = [0.0f32; 0];
+            self.process_span_segments(frames, wrap, span, has_prev, prev_ppq, &mut empty)
+        };
+        self.span_last_ppq = last_ppq;
         self.span_end_ppq = if span.end_ppq.is_finite() {
             span.end_ppq
         } else {
@@ -708,25 +1113,12 @@ impl MidiClip {
 
     fn advance_at(&mut self, i: usize, prev_ppq: f64, ppq: f64, len: f64) {
         let dppq = (ppq - prev_ppq).max(0.0);
-        if dppq > 0.0 {
-            for slot_index in 0..MAX_ACTIVE {
-                if self.active[slot_index].active {
-                    self.active[slot_index].remaining_beats -= dppq;
-                    // Use the same beat tolerance as the onset comparison.
-                    if self.active[slot_index].remaining_beats <= 1e-12 {
-                        let note = self.active[slot_index].note;
-                        if self.push_event_at(i, EventKind::NoteOff { channel: 0, note }) {
-                            self.active[slot_index].active = false;
-                        }
-                    }
-                }
-            }
-        }
+        self.tick_active_notes_at(i, dppq);
         self.trigger_onsets_at(i, prev_ppq, ppq, false, len);
     }
 
     fn tick_active_notes_at(&mut self, offset: usize, dbeat: f64) {
-        if dbeat <= 0.0 || !dbeat.is_finite() {
+        if self.active_count == 0 || dbeat <= 0.0 || !dbeat.is_finite() {
             return;
         }
         for slot_index in 0..MAX_ACTIVE {
@@ -736,6 +1128,7 @@ impl MidiClip {
                     let note = self.active[slot_index].note;
                     if self.push_event_at(offset, EventKind::NoteOff { channel: 0, note }) {
                         self.active[slot_index].active = false;
+                        self.active_count = self.active_count.saturating_sub(1);
                     }
                 }
             }
@@ -880,23 +1273,55 @@ impl MidiClip {
             has_prev = false;
         }
         let mut prev = self.span_last_ppq;
+        let last_ppq = start + step * ((frames - 1) as f64);
         // Blood lowers direct optional output slices. A short or absent
         // phase buffer must never shorten MIDI processing.
-        let mut rendered = 0;
-        if let Some(p) = phase_out {
-            for (i, sample) in p.iter_mut().enumerate().take(frames) {
+        if self.launch_possible_in_segment(has_prev, false, prev, start, last_ppq) {
+            let mut rendered = 0;
+            if let Some(p) = phase_out {
+                for (i, sample) in p.iter_mut().enumerate().take(frames) {
+                    let ppq = start + step * (i as f64);
+                    *sample = self.sample_at(i, prev, ppq, has_prev, false);
+                    has_prev = true;
+                    prev = ppq;
+                    rendered = i + 1;
+                }
+            }
+            for i in rendered..frames {
                 let ppq = start + step * (i as f64);
-                *sample = self.sample_at(i, prev, ppq, has_prev, false);
+                self.sample_at(i, prev, ppq, has_prev, false);
                 has_prev = true;
                 prev = ppq;
-                rendered = i + 1;
             }
-        }
-        for i in rendered..frames {
-            let ppq = start + step * (i as f64);
-            self.sample_at(i, prev, ppq, has_prev, false);
-            has_prev = true;
-            prev = ppq;
+        } else {
+            prev = self.process_linear_midi(frames, start, step, has_prev, prev);
+            if let Some(p) = phase_out {
+                let cur_len = self.cycle_length();
+                let inv_len = 1.0 / cur_len;
+                let d_phase = step * inv_len;
+                #[allow(clippy::manual_range_contains)] // Blood-lowered scalar check
+                if d_phase >= 0.0 && d_phase < 0.5 && d_phase.is_finite() {
+                    let mut ph = (start - self.origin).rem_euclid(cur_len) * inv_len;
+                    if !ph.is_finite() {
+                        ph = 0.0;
+                    }
+                    let n = frames.min(p.len());
+                    #[allow(clippy::needless_range_loop)] // Blood-lowered phase fill
+                    for i in 0..n {
+                        p[i] = ph as f32;
+                        ph += d_phase;
+                        if ph >= 1.0 {
+                            ph -= 1.0;
+                        }
+                    }
+                } else {
+                    for (i, sample) in p.iter_mut().enumerate().take(frames) {
+                        let ppq = start + step * (i as f64);
+                        let phase = ((ppq - self.origin).rem_euclid(cur_len) * inv_len) as f32;
+                        *sample = if phase.is_finite() { phase } else { 0.0 };
+                    }
+                }
+            }
         }
         self.span_last_ppq = prev;
         self.span_end_ppq = start + step * (frames as f64);
@@ -1161,5 +1586,119 @@ mod tests {
         assert_eq!(bar1_notes, vec![67]);
         assert_eq!(clip.pattern_status(), Some((3, false)));
         assert_eq!(clip.pending_pattern_slot(), None);
+    }
+
+    /// Reference sample-by-sample span processor matching the pre-RIVET-39 behavior.
+    fn run_reference_span_block(
+        clip: &mut MidiClip,
+        frames: usize,
+        span: TransportSpan,
+        phase_out: &mut [f32],
+    ) {
+        let wrap = if span.loop_wrap_sample >= 0 {
+            (span.loop_wrap_sample as usize).min(frames)
+        } else {
+            usize::MAX
+        };
+        let start_ppq = span.start_ppq;
+        let mut has_prev = clip.span_has_last && clip.was_playing;
+        let mut prev_ppq = if has_prev {
+            clip.span_last_ppq
+        } else {
+            start_ppq
+        };
+        if has_prev && (start_ppq + 1e-9 < prev_ppq || (start_ppq - clip.span_end_ppq) > 1e-5) {
+            clip.release_all_active_at(0);
+            has_prev = false;
+            prev_ppq = start_ppq;
+        }
+        clip.was_playing = true;
+        for (i, slot) in phase_out.iter_mut().enumerate().take(frames) {
+            let is_wrap = wrap != usize::MAX && i == wrap;
+            let ppq = span.ppq_at_frame(i, frames);
+            let phase = clip.sample_at(i, prev_ppq, ppq, has_prev, is_wrap);
+            has_prev = true;
+            prev_ppq = ppq;
+            *slot = phase;
+        }
+        clip.span_last_ppq = prev_ppq;
+        clip.span_end_ppq = span.end_ppq;
+        clip.span_has_last = true;
+    }
+
+    #[test]
+    fn segment_fast_path_is_bit_exact_against_per_sample_oracle_on_dense_clip() {
+        use manifold_node::TempoMap;
+
+        let sr = 48_000.0;
+        let map = TempoMap::constant(165.81, 4, 4).unwrap();
+        let make_dense_clip = || {
+            let mut clip = MidiClip::new(sr as f32);
+            assert!(clip.set_parameter(PARAM_LENGTH_BEATS, 32.0));
+            assert!(clip.set_parameter(PARAM_SWING, 0.22));
+            assert!(clip.set_parameter(PARAM_SWING_GRID, 1.0));
+            assert!(clip.set_parameter(PARAM_GATE_SCALE, 1.06));
+            // 512 dense drum/bass notes with chords, varied durations, and prob < 1.
+            let mut args = Vec::with_capacity(512 * 5);
+            for i in 0..512 {
+                let beat = ((i as f32) * 0.0625) % 32.0;
+                let dur = if i % 5 == 0 { 0.25 } else { 0.08 };
+                let note = (36 + (i % 24)) as f32;
+                let vel = (70 + (i % 50)) as f32;
+                let prob = if i % 7 == 0 { 0.8 } else { 1.0 };
+                args.extend_from_slice(&[beat, dur, note, vel, prob]);
+            }
+            assert!(clip.apply_command(CMD_SET_NOTES, &args));
+            clip
+        };
+
+        let mut fast = make_dense_clip();
+        let mut oracle = make_dense_clip();
+        let mut fast_buf = [(0usize, EventKind::AllNotesOff); 256];
+        let mut oracle_buf = [(0usize, EventKind::AllNotesOff); 256];
+        let mut fast_phase = [0.0f32; 128];
+        let mut oracle_phase = [0.0f32; 128];
+
+        // Run 4000 blocks (~10.67 s, > 29 beats + loop wrap at 16 beats)
+        let mut total_events = 0usize;
+        let mut max_phase_err = 0.0f32;
+        for blk in 0..4_000u64 {
+            let start_sample = blk * 128;
+            let span = map.span_for_block(start_sample, 128, sr, Some((0.0, 16.0)));
+            fast.process_block_with_span(128, span, Some(&mut fast_phase));
+            run_reference_span_block(&mut oracle, 128, span, &mut oracle_phase);
+
+            let fn_count = fast.drain_midi_output_with_offsets(&mut fast_buf);
+            let on_count = oracle.drain_midi_output_with_offsets(&mut oracle_buf);
+            assert_eq!(
+                fn_count, on_count,
+                "event count diverged at block {blk} (start_sample={start_sample})"
+            );
+            assert_eq!(
+                &fast_buf[..fn_count],
+                &oracle_buf[..on_count],
+                "events/offsets diverged at block {blk}"
+            );
+            assert_eq!(
+                fast.active_count,
+                fast.active.iter().filter(|s| s.active).count(),
+                "active_count drift at block {blk}"
+            );
+            total_events += fn_count;
+            for i in 0..128 {
+                let err = (fast_phase[i] - oracle_phase[i]).abs();
+                if err > max_phase_err {
+                    max_phase_err = err;
+                }
+            }
+        }
+        assert!(
+            total_events > 800,
+            "expected dense event traffic, got {total_events}"
+        );
+        assert!(
+            max_phase_err < 1e-5,
+            "phase_out diverged from oracle: max_phase_err={max_phase_err}"
+        );
     }
 }
