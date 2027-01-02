@@ -937,7 +937,7 @@ export const NODE_METERS = Object.freeze({
     '3: latencySamples',
   ]),
   'neural-mlp': Object.freeze(['0: y0', '1: y1', '2: y2', '3: y3']),
-  'ddsp-voice': Object.freeze(['0: f0Hz', '1: loudness (0..1)', '2: voicedGate (0|1)']),
+  'ddsp-voice': Object.freeze(['0: f0Hz', '1: loudness (0..1)', '2: clarity (0..1)']),
   'neural-classifier': Object.freeze([
     '0: classId (0=None,1=Kick,2=Snare,3=ClosedHat,4=OpenHat)',
     '1: confidence (0..1)',

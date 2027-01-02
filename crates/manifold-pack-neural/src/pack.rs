@@ -277,7 +277,16 @@ pub fn neural_mlp_factory() -> NeuralMlpFactory {
             "ms",
             false,
         ),
-        (PARAM_PRESET, "preset", "Preset", 0.0, 2.0, 0.0, "", true),
+        (
+            PARAM_PRESET,
+            "preset",
+            "Preset",
+            0.0,
+            (crate::starter_weights::MlpStarter::COUNT - 1) as f32,
+            0.0,
+            "",
+            true,
+        ),
     ];
     NeuralMlpFactory(CustomNodeSpec {
         type_id: "manifold/neural-mlp".into(),

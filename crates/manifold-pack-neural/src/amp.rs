@@ -32,7 +32,7 @@ pub const PARAM_STEREO_MODE: u32 = 8;
 
 /// Command opcode 1: reset and re-prewarm model internal state.
 pub const CMD_REPREWARM: u32 = 1;
-/// Command opcode 2: select built-in MIT starter model (`0..=2`).
+/// Command opcode 2: select built-in MIT starter model (`0..=7`).
 pub const CMD_SELECT_STARTER: u32 = 2;
 
 const AMP_CHUNK: usize = 64;
@@ -754,7 +754,10 @@ impl NeuralAmp {
                 let Some(&raw_idx) = args.first() else {
                     return false;
                 };
-                if !raw_idx.is_finite() || raw_idx < -0.5 || raw_idx > 2.5 {
+                if !raw_idx.is_finite()
+                    || raw_idx < -0.5
+                    || raw_idx > (AmpStarter::COUNT as f32 - 0.5)
+                {
                     return false;
                 }
                 let Some(starter) = AmpStarter::from_index(raw_idx.round() as u32) else {

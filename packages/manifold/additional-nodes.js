@@ -1664,7 +1664,18 @@ export const ADDITIONAL_NODES = {
       { id: 1, label: 'Drive' },
       { id: 2, label: 'Mix' },
       { id: 3, label: 'Slew', unit: 'ms' },
-      { id: 4, label: 'Preset', choices: ['SmoothMacroMap', 'SirenWavefolder', 'HarmonicShaper'] },
+      {
+        id: 4,
+        label: 'Preset',
+        choices: [
+          'SmoothMacroMap',
+          'SirenWavefolder',
+          'HarmonicShaper',
+          'SubHarmonicFold',
+          'ChebyBrassFold',
+          'ChaosAttractorMap',
+        ],
+      },
     ],
   },
   'ddsp-voice': {
@@ -1676,7 +1687,20 @@ export const ADDITIONAL_NODES = {
       { id: 3, label: 'Noise gain' },
       { id: 4, label: 'Timbre bias' },
       { id: 5, label: 'Clarity gate' },
-      { id: 6, label: 'Preset', choices: ['BowedString', 'BreathyFlute', 'BrassHorn'] },
+      {
+        id: 6,
+        label: 'Preset',
+        choices: [
+          'BowedString',
+          'BreathyFlute',
+          'BrassHorn',
+          'VelvetCello',
+          'VocalChoir',
+          'GlassMarimba',
+          'ReedClarinet',
+          'MetallicBell',
+        ],
+      },
     ],
   },
   'neural-classifier': {

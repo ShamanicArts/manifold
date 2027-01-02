@@ -371,10 +371,13 @@ impl DdspModel {
         )
     }
 
-    /// Build one of the 3 100%-original MIT analytically constructed starter DDSP presets:
-    /// `0 = BowedString`, `1 = BreathyFlute`, `2 = BrassHorn`.
+    /// Build one of the 8 100%-original MIT analytically constructed starter DDSP presets:
+    /// `0 = BowedString`, `1 = BreathyFlute`, `2 = BrassHorn`, `3 = VelvetCello`,
+    /// `4 = VocalChoir`, `5 = GlassMarimba`, `6 = ReedClarinet`, `7 = MetallicBell`.
+    pub const BUILTIN_COUNT: usize = 8;
+
     pub fn builtin_preset(preset_idx: usize) -> Self {
-        let idx = preset_idx.min(2);
+        let idx = preset_idx.min(Self::BUILTIN_COUNT - 1);
         let (
             name,
             harm_slope,
@@ -411,7 +414,7 @@ impl DdspModel {
                 4.3_f32, // stronger breath turbulence than bowed string
                 1.1_f32,
             ),
-            _ => (
+            2 => (
                 "BrassHorn (MIT Starter)",
                 0.95_f32, // strong upper harmonics when blown loud
                 -0.15_f32,
@@ -422,6 +425,66 @@ impl DdspModel {
                 9.0_f32,
                 2.6_f32,
                 3.4_f32, // strong brass dynamic brightness bloom
+            ),
+            3 => (
+                "VelvetCello (MIT Starter)",
+                1.45_f32, // warm dark low-register bowed cello rolloff
+                -0.10_f32,
+                2.6_f32, // low wood chest formant
+                1.8_f32,
+                1.05_f32,
+                18.0_f32, // warm low rosin body
+                10.0_f32,
+                2.9_f32,
+                1.7_f32,
+            ),
+            4 => (
+                "VocalChoir (MIT Starter)",
+                1.65_f32, // smooth vocal harmonic envelope
+                0.05_f32,
+                3.4_f32, // resonant vocal vowel peak
+                1.5_f32,
+                1.35_f32,
+                36.0_f32, // silky breath air halo
+                16.0_f32,
+                3.5_f32,
+                1.4_f32,
+            ),
+            5 => (
+                "GlassMarimba (MIT Starter)",
+                2.85_f32, // steep woody/glass fundamental clarity
+                0.25_f32,
+                1.8_f32,
+                1.1_f32,
+                0.65_f32,
+                42.0_f32, // crisp mallet transient air
+                12.0_f32,
+                2.1_f32,
+                0.8_f32,
+            ),
+            6 => (
+                "ReedClarinet (MIT Starter)",
+                1.35_f32, // cylindrical bore harmonic body
+                1.45_f32, // pronounced odd-harmonic clarinet character
+                5.0_f32,
+                2.2_f32,
+                0.90_f32,
+                22.0_f32, // woody reed throat turbulence
+                11.0_f32,
+                2.7_f32,
+                1.9_f32,
+            ),
+            _ => (
+                "MetallicBell (MIT Starter)",
+                0.72_f32, // bright upper-partial crystalline sustain
+                -0.25_f32,
+                9.5_f32, // shimmering upper bell cluster
+                4.5_f32,
+                1.25_f32,
+                48.0_f32, // high metallic friction shimmer
+                14.0_f32,
+                3.0_f32,
+                2.5_f32,
             ),
         };
 
@@ -1191,8 +1254,8 @@ pub struct DdspVoiceNode {
     timbre_bias: f32,
     clarity_gate: f32,
     preset: usize,
-    // Models (3 pre-built MIT starter presets + wait-free hot-swappable custom slot)
-    builtins: [DdspModel; 3],
+    // Models (8 pre-built MIT starter presets + wait-free hot-swappable custom slot)
+    builtins: [DdspModel; DdspModel::BUILTIN_COUNT],
     custom_model: Option<Box<DdspModel>>,
     model_slot: ModelSlot<DdspModel>,
     use_custom: bool,
@@ -1238,11 +1301,7 @@ impl DdspVoiceNode {
     pub fn new(sample_rate: f32, max_frames: usize) -> Self {
         let sr = sample_rate.max(8_000.0);
         let mf = max_frames.max(64);
-        let builtins = [
-            DdspModel::builtin_preset(0),
-            DdspModel::builtin_preset(1),
-            DdspModel::builtin_preset(2),
-        ];
+        let builtins = std::array::from_fn(DdspModel::builtin_preset);
         let hop_samples = ((sr * builtins[0].hop_ms * 0.001).round() as usize).max(64);
         Self {
             sample_rate: sr,
@@ -1295,7 +1354,7 @@ impl DdspVoiceNode {
         {
             return m.as_mut();
         }
-        &mut self.builtins[self.preset.min(2)]
+        &mut self.builtins[self.preset.min(DdspModel::BUILTIN_COUNT - 1)]
     }
 
     #[inline]
@@ -1305,7 +1364,7 @@ impl DdspVoiceNode {
         {
             return m.as_ref();
         }
-        &self.builtins[self.preset.min(2)]
+        &self.builtins[self.preset.min(DdspModel::BUILTIN_COUNT - 1)]
     }
 
     fn update_hop_samples(&mut self) {
@@ -1633,7 +1692,8 @@ impl CustomNode for DdspVoiceNode {
                 true
             }
             PARAM_PRESET => {
-                let next = (value.round() as i32).clamp(0, 2) as usize;
+                let next =
+                    (value.round() as i32).clamp(0, (DdspModel::BUILTIN_COUNT - 1) as i32) as usize;
                 if next != self.preset || self.use_custom {
                     self.preset = next;
                     self.use_custom = false;
@@ -1739,7 +1799,7 @@ impl CustomNode for DdspVoiceNode {
         let bytes: &[u8] = if let Some(ref custom) = self.custom_bytes {
             custom.as_slice()
         } else {
-            owned = self.builtins[self.preset.min(2)].to_mfnn_bytes();
+            owned = self.builtins[self.preset.min(DdspModel::BUILTIN_COUNT - 1)].to_mfnn_bytes();
             owned.as_slice()
         };
 
@@ -1869,7 +1929,16 @@ pub fn ddsp_voice_factory() -> DdspVoiceFactory {
                 "",
                 false,
             ),
-            ddsp_param(PARAM_PRESET, "preset", "Preset", 0.0, 2.0, 0.0, "", true),
+            ddsp_param(
+                PARAM_PRESET,
+                "preset",
+                "Preset",
+                0.0,
+                (DdspModel::BUILTIN_COUNT - 1) as f32,
+                0.0,
+                "",
+                true,
+            ),
         ],
     })
 }
