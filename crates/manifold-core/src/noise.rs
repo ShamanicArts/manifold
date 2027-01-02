@@ -4,9 +4,12 @@ pub struct NoiseGenerator {
     sample_rate: f32,
     target_level: f32,
     target_color: f32,
+    target_stereo_spread: f32,
     level: f32,
     color: f32,
+    stereo_spread: f32,
     smooth: f32,
+    started: bool,
     rng: [u32; 2],
     lowpass: [f32; 2],
 }
@@ -18,9 +21,12 @@ impl NoiseGenerator {
             sample_rate,
             target_level: level.clamp(0.0, 1.0),
             target_color: color.clamp(0.0, 1.0),
+            target_stereo_spread: 1.0,
             level: level.clamp(0.0, 1.0),
             color: color.clamp(0.0, 1.0),
+            stereo_spread: 1.0,
             smooth: smooth.clamp(0.0001, 1.0),
+            started: false,
             rng: [0x1234_5678, 0x8765_4321],
             lowpass: [0.0; 2],
         }
@@ -33,6 +39,8 @@ impl NoiseGenerator {
         }
         self.level = old.level;
         self.color = old.color;
+        self.stereo_spread = old.stereo_spread;
+        self.started = old.started;
         self.rng = old.rng;
         self.lowpass = old.lowpass;
         true
@@ -42,6 +50,7 @@ impl NoiseGenerator {
         match id {
             0 => Some(self.target_level),
             1 => Some(self.target_color),
+            2 => Some(self.target_stereo_spread),
             _ => None,
         }
     }
@@ -53,6 +62,13 @@ impl NoiseGenerator {
         match id {
             0 => self.target_level = value.clamp(0.0, 1.0),
             1 => self.target_color = value.clamp(0.0, 1.0),
+            2 => {
+                let v = value.clamp(0.0, 1.0);
+                self.target_stereo_spread = v;
+                if !self.started {
+                    self.stereo_spread = v;
+                }
+            }
             _ => return false,
         }
         true
@@ -61,13 +77,17 @@ impl NoiseGenerator {
     pub fn reset(&mut self) {
         self.level = self.target_level;
         self.color = self.target_color;
+        self.stereo_spread = self.target_stereo_spread;
+        self.started = false;
         self.rng = [0x1234_5678, 0x8765_4321];
         self.lowpass = [0.0; 2];
     }
 
     pub fn process_sample(&mut self) -> [f32; 2] {
+        self.started = true;
         self.level += (self.target_level - self.level) * self.smooth;
         self.color += (self.target_color - self.color) * self.smooth;
+        self.stereo_spread += (self.target_stereo_spread - self.stereo_spread) * self.smooth;
         let cutoff = 16_000.0 + self.color * (600.0 - 16_000.0);
         let two_pi_cutoff = 2.0 * std::f32::consts::PI * cutoff;
         let a = (two_pi_cutoff / (two_pi_cutoff + self.sample_rate)).clamp(0.0001, 1.0);
@@ -82,7 +102,14 @@ impl NoiseGenerator {
             self.lowpass[channel] += a * (n - self.lowpass[channel]);
             *item = self.lowpass[channel] * self.level;
         }
-        output
+        if self.stereo_spread >= 1.0 - 1e-6 {
+            output
+        } else if self.stereo_spread <= 1e-6 {
+            [output[0], output[0]]
+        } else {
+            let angle = self.stereo_spread * std::f32::consts::FRAC_PI_2;
+            [output[0], output[0] * angle.cos() + output[1] * angle.sin()]
+        }
     }
 }
 
@@ -114,5 +141,22 @@ mod tests {
             assert_eq!(first, b.process_sample());
             assert_ne!(first[0], first[1]);
         }
+    }
+
+    #[test]
+    fn stereo_spread_zero_produces_bit_exact_mono_noise() {
+        let mut mono = NoiseGenerator::new(48_000.0, 0.5, 0.25);
+        assert!(mono.set_parameter(2, 0.0));
+        assert_eq!(mono.target_parameter(2), Some(0.0));
+        mono.reset();
+        let mut saw_nonzero = false;
+        for _ in 0..1024 {
+            let frame = mono.process_sample();
+            assert_eq!(frame[0], frame[1], "stereoSpread=0 must produce exact L==R");
+            if frame[0].abs() > 0.01 {
+                saw_nonzero = true;
+            }
+        }
+        assert!(saw_nonzero, "mono noise should emit audible signal");
     }
 }

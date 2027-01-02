@@ -39,8 +39,8 @@ export interface NamedParameters {
   'extended-oscillator': 'waveform' | 'frequency' | 'level' | 'syncEnabled' | 'pulseWidth' | 'drive' | 'driveShape' | 'driveBias' | 'driveMix' | 'retriggerOnLevelRise' | 'unisonVoices' | 'detuneCents' | 'stereoSpread' | 'renderMode' | 'additivePartials' | 'additiveTilt' | 'additiveDrift';
   /** frequency [20..16000, def 220], level [0..1, def 0.4], pulseWidth [0.01..0.99, def 0.25] */
   'pulse-oscillator': 'frequency' | 'level' | 'pulseWidth';
-  /** level [0..1, def 0.08], color [0..1, def 0.5] */
-  'noise': 'level' | 'color';
+  /** level [0..1, def 0.08], color [0..1, def 0.5], stereoSpread [0..1, def 1] */
+  'noise': 'level' | 'color' | 'stereoSpread';
   /** waveform [int 0..5, def 0], rate [0.05..20, def 2], sync [int 0..1, def 0], division [int 0..8, def 4], tempo [20..300, def 120], reset [int 0..1, def 0], phaseOffset [0..1, def 0] */
   'lfo': 'waveform' | 'rate' | 'sync' | 'division' | 'tempo' | 'reset' | 'phaseOffset';
   /** base [0..2, def 0.5], depth [-2..2, def 0.4] */

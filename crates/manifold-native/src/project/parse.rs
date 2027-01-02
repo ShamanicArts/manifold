@@ -866,6 +866,7 @@ impl NativeProject {
                     && !(kind == "attenuverter-bias" && id == 2)
                     && !(kind == "cv-mix" && id == 5)
                     && !(kind == "voice-allocator" && id == 4)
+                    && !(kind == "noise" && id == 2)
                     && !(kind == "membrane-drum" && (10..=11).contains(&id))
             }) {
                 return Err(ProjectError::Invalid("missing parameter"));

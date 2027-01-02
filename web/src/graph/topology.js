@@ -272,12 +272,22 @@ export function validateTopology(signal) {
         !(node.type === 'midi-scale-quantizer' && parameter.id >= 3 && parameter.id <= 4) &&
         !(node.type === 'cv-quantizer' && parameter.id >= 3 && parameter.id <= 4) &&
         !(node.type === 'granulator' && parameter.id === 11) &&
-        !(node.type === 'stutter' && parameter.id >= 8 && parameter.id <= 9) &&
+        !(node.type === 'stutter' && parameter.id >= 8 && parameter.id <= 14) &&
+        !(node.type === 'reverse-delay' && parameter.id >= 4 && parameter.id <= 6) &&
+        !(node.type === 'reverb' && parameter.id === 5) &&
+        !(node.type === 'shimmer' && parameter.id === 6) &&
+        !(node.type === 'formant-filter' && parameter.id === 5) &&
         !(node.type === 'chorus' && parameter.id >= 7 && parameter.id <= 8) &&
         !(node.type === 'phaser' && parameter.id >= 5 && parameter.id <= 6) &&
         !(node.type === 'harmonic-fm-shifter' && parameter.id === 4) &&
         !(node.type === 'phase-vocoder' && parameter.id === 5) &&
         !(node.type === 'sample-instrument' && parameter.id === 14) &&
+        !((node.type === 'slew-control' || node.type === 'slew-audio') && parameter.id === 2) &&
+        !(node.type === 'attenuverter-bias' && parameter.id === 2) &&
+        !(node.type === 'cv-mix' && parameter.id === 5) &&
+        !(node.type === 'voice-allocator' && parameter.id === 4) &&
+        !(node.type === 'noise' && parameter.id === 2) &&
+        !(node.type === 'membrane-drum' && parameter.id >= 10 && parameter.id <= 11) &&
         !(
           node.type === 'compressor' &&
           (parameter.id === 2 || parameter.id === 3 || parameter.id === 11)

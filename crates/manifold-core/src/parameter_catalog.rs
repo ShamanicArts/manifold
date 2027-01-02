@@ -150,7 +150,11 @@ const PULSE_OSCILLATOR: [ParameterSpec; 3] = [
     p(4, 0.01, 0.99, 0.25, false),
 ];
 
-const NOISE: [ParameterSpec; 2] = [p(0, 0.0, 1.0, 0.08, false), p(1, 0.0, 1.0, 0.5, false)];
+const NOISE: [ParameterSpec; 3] = [
+    p(0, 0.0, 1.0, 0.08, false),
+    p(1, 0.0, 1.0, 0.5, false),
+    p(2, 0.0, 1.0, 1.0, false),
+];
 const LFO: [ParameterSpec; 7] = [
     p(0, 0.0, 5.0, 0.0, true),
     p(1, 0.05, 20.0, 2.0, false),

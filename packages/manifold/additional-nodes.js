@@ -133,7 +133,11 @@ export const ADDITIONAL_NODES = {
       { id: 0, label: 'Room size' },
       { id: 1, label: 'Damping' },
       { id: 2, label: 'Wet' },
-      { id: 3, label: 'Dry' },
+      {
+        id: 3,
+        label: 'Dry',
+        description: '0.50 = 0 dB unity (internal gain is 2.0 * dry; 1.0 = +6.02 dB).',
+      },
       { id: 4, label: 'Wet width' },
       { id: 5, label: 'Freeze', choices: ['Off', 'On'], discrete: true },
     ],

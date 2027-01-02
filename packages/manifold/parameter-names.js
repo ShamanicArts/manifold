@@ -235,6 +235,7 @@ export const PARAMETER_NAMES = {
   noise: {
     0: 'level',
     1: 'color',
+    2: 'stereoSpread',
   },
   lfo: {
     0: 'waveform',
