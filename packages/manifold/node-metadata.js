@@ -832,6 +832,26 @@ export const NODE_METADATA = {
     description:
       'Phase-coherent 512-point 4x Hann COLA STFT spectral freezer and bin-persistence smear with brightness tilt and latency-compensated dry/wet mix.',
   },
+  'neural-amp': {
+    category: 'Neural Audio',
+    description:
+      'Zero-allocation real-time neural amp & nonlinear saturator supporting NAM v0.5-v0.7 WaveNet/LSTM, AIDA-X GRU, GuitarML Proteus, and compact MFNN binary hot-swap with automatic sample-rate adaptation and built-in MIT starter models.',
+  },
+  'neural-mlp': {
+    category: 'Neural Audio',
+    description:
+      'Zero-allocation 4x4 control regressor and audio-rate SIREN/MLP waveshaper with lock-free MFNN hot-swap and built-in starter presets.',
+  },
+  'ddsp-voice': {
+    category: 'Neural Audio',
+    description:
+      'Causal neural DDSP control decoder emitting block-interpolated SignalKind::Partials (up to 32 anti-aliased harmonics) alongside synchronized 65-band overlap-add filtered noise, driven by MIDI, CV, or causal MPM audio tracking.',
+  },
+  'neural-classifier': {
+    category: 'Neural Audio',
+    description:
+      'Ultra-low-latency (<10 ms) decoupled AmpSlice onset gate + 28-feature causal DS-MicroTCN classifier emitting percussion MIDI triggers, 4-shot live cosine prototype calibration, and 1-Euro-filtered continuous MorphBank (x, y) timbre coordinates.',
+  },
 };
 
 /** Verified `meter(band)` telemetry contracts across core and official pack nodes. */
@@ -901,6 +921,22 @@ export const NODE_METERS = Object.freeze({
   ]),
   'stream-player': Object.freeze(['0: peak', '1: playheadNorm (0..1)', '2: underruns']),
   'stream-recorder': Object.freeze(['0: peak', '1: recording (0|1)', '2: overruns']),
+  'neural-amp': Object.freeze([
+    '0: outputRmsDb',
+    '1: modelActive (0|1)',
+    '2: modelSampleRateHz',
+    '3: latencySamples',
+  ]),
+  'neural-mlp': Object.freeze(['0: y0', '1: y1', '2: y2', '3: y3']),
+  'ddsp-voice': Object.freeze(['0: f0Hz', '1: loudness (0..1)', '2: voicedGate (0|1)']),
+  'neural-classifier': Object.freeze([
+    '0: classId (0=None,1=Kick,2=Snare,3=ClosedHat,4=OpenHat)',
+    '1: confidence (0..1)',
+    '2: morphX (-1..+1)',
+    '3: morphY (-1..+1)',
+    '4: onsetEnvelopeDb',
+    '5: calibratedCount',
+  ]),
 });
 
 /**

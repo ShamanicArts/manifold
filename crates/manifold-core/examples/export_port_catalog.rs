@@ -21,6 +21,7 @@ fn official_registry() -> NodeRegistry {
     manifold_pack_sampler::pack::register_all(&mut registry).expect("sampler pack");
     manifold_pack_looper::pack::register_all(&mut registry).expect("looper pack");
     manifold_pack_main::register_all(&mut registry).expect("main pack");
+    manifold_pack_neural::pack::register_all(&mut registry).expect("neural pack");
     registry
 }
 

@@ -55,6 +55,7 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 | `crates/manifold-pack-sampler` | Sample playback pack (`sample-region`, `sample-instrument`, sample analysis) — dynamic `runtime/packs/manifold-sampler.wasm`, or linked as an `rlib` by native hosts (`manifold-native`) and registered as `manifold/*` custom nodes. |
 | `crates/manifold-pack-looper` | Looping & retrospective capture pack (10 nodes: `loop-capture`, `retrospective-capture`, `loop-layer`, `playback-gate`, `transport-state`, `record-state`, `record-mode-policy`, `musical-quantizer`, `tempo-inference`, `forward-commit-scheduler`) — dynamic `runtime/packs/manifold-looper.wasm`, or linked as an `rlib` by native hosts (`manifold-native`) and registered as `manifold/*` custom nodes. |
 | `crates/manifold-pack-tape` | M-201 varispeed tape deck + Beat Shuffle (`tape_deck`, `manifold/tape-deck`, and standalone `manifold_tape_*` Wasm ABI) — dynamic `runtime/packs/manifold-tape.wasm`, or linked as an `rlib` by native hosts (`manifold-native`) and registered as `manifold/*` custom nodes. |
+| `crates/manifold-pack-neural` | Real-time neural audio DSP pack (4 nodes: `neural-amp`, `neural-mlp`, `ddsp-voice`, `neural-classifier`) powered by `manifold-neural-rt` — dynamic `runtime/packs/manifold-neural.wasm` or optional `rlib`. |
 | `crates/manifold-pack-analysis` | Standalone off-thread sample/pitch/spectral analysis worker Wasm module (`runtime/packs/manifold-analysis.wasm`). |
 | `crates/manifold-core` | Pure MIT, real-time-safe graph compiler, `ExecutionPlan` (single-core and lock-free multi-core `AudioWorkerPool` parallel DAG), `TempoMap`/`TransportSpan`, timed custom MIDI sub-block dispatch, 55 core DSP/MIDI/CV primitives, and portable graph execution (`native` + `wasm32-unknown-unknown`). Builds with zero packs under `--no-default-features`. |
 | `crates/manifold-web` | Thin `wasm32` ABI for browser `AudioWorklet` (`manifold.wasm` 41 generic function exports + memory, `manifold-prepared.wasm`), both loading dynamic `manifold-node-v1` packs & user custom `.wasm` nodes on demand. |
@@ -94,7 +95,7 @@ Before pushing or opening a PR, run the checks matching what you changed:
 RUST_PACKAGES="-p manifold-node -p manifold-neural-rt -p manifold-neural-gen -p manifold-drumform -p manifold-faust -p manifold-ydsp -p manifold-core -p manifold-native-gui \
   -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-synth \
   -p manifold-pack-spatial -p manifold-pack-daw -p manifold-pack-compose -p manifold-pack-looper \
-  -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral -p manifold-pack-tape \
+  -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral -p manifold-pack-tape -p manifold-pack-neural \
   -p manifold-stream -p manifold-io -p manifold-host-clap -p manifold-audio \
   -p manifold-web -p manifold-native -p manifold-project-js -p manifold-services \
   -p manifold-plugin-host -p manifold-clap -p manifold-vst3 -p manifold-auv3"

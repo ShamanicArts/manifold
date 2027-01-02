@@ -2522,18 +2522,22 @@ dependencies = [
  "manifold-auv3",
  "manifold-clap",
  "manifold-core",
+ "manifold-drumform",
  "manifold-editor",
  "manifold-faust",
  "manifold-host-clap",
  "manifold-io",
  "manifold-native",
  "manifold-native-gui",
+ "manifold-neural-gen",
+ "manifold-neural-rt",
  "manifold-node",
  "manifold-pack-compose",
  "manifold-pack-daw",
  "manifold-pack-fx",
  "manifold-pack-looper",
  "manifold-pack-main",
+ "manifold-pack-neural",
  "manifold-pack-sampler",
  "manifold-pack-spatial",
  "manifold-pack-spectral",
@@ -2607,6 +2611,7 @@ dependencies = [
  "manifold-pack-fx",
  "manifold-pack-looper",
  "manifold-pack-main",
+ "manifold-pack-neural",
  "manifold-pack-sampler",
  "manifold-pack-spatial",
  "manifold-pack-spectral",
@@ -2706,6 +2711,7 @@ dependencies = [
  "manifold-pack-fx",
  "manifold-pack-looper",
  "manifold-pack-main",
+ "manifold-pack-neural",
  "manifold-pack-sampler",
  "manifold-pack-spatial",
  "manifold-pack-spectral",
@@ -2803,6 +2809,14 @@ dependencies = [
  "manifold-node",
  "manifold-pack-sampler",
  "manifold-pack-spectral",
+]
+
+[[package]]
+name = "manifold-pack-neural"
+version = "0.2.70"
+dependencies = [
+ "manifold-neural-rt",
+ "manifold-node",
 ]
 
 [[package]]

@@ -1600,4 +1600,53 @@ export const ADDITIONAL_NODES = {
       { id: 3, label: 'Mix' },
     ],
   },
+  'neural-amp': {
+    label: 'Neural amp',
+    parameters: [
+      { id: 0, label: 'Input', unit: 'dB' },
+      { id: 1, label: 'Output', unit: 'dB' },
+      { id: 2, label: 'Mix' },
+      { id: 3, label: 'Cond 1' },
+      { id: 4, label: 'Cond 2' },
+      { id: 5, label: 'Cond 3' },
+      { id: 6, label: 'Calibrate', choices: ['Off', 'On'] },
+      { id: 7, label: 'DC block', choices: ['Off', 'On'] },
+      { id: 8, label: 'Stereo mode', choices: ['MonoSumToStereo', 'DualMono'] },
+    ],
+  },
+  'neural-mlp': {
+    label: 'Neural MLP',
+    parameters: [
+      { id: 0, label: 'Mode', choices: ['ControlMap', 'AudioShaper'] },
+      { id: 1, label: 'Drive' },
+      { id: 2, label: 'Mix' },
+      { id: 3, label: 'Slew', unit: 'ms' },
+      { id: 4, label: 'Preset', choices: ['SmoothMacroMap', 'SirenWavefolder', 'HarmonicShaper'] },
+    ],
+  },
+  'ddsp-voice': {
+    label: 'DDSP voice',
+    parameters: [
+      { id: 0, label: 'Input mode', choices: ['MidiOrControl', 'AudioTrack', 'Hybrid'] },
+      { id: 1, label: 'Pitch shift', unit: 'st' },
+      { id: 2, label: 'Harmonic gain' },
+      { id: 3, label: 'Noise gain' },
+      { id: 4, label: 'Timbre bias' },
+      { id: 5, label: 'Clarity gate' },
+      { id: 6, label: 'Preset', choices: ['BowedString', 'BreathyFlute', 'BrassHorn'] },
+    ],
+  },
+  'neural-classifier': {
+    label: 'Neural classifier',
+    parameters: [
+      { id: 0, label: 'On threshold', unit: 'dB' },
+      { id: 1, label: 'Off threshold', unit: 'dB' },
+      { id: 2, label: 'Noise floor', unit: 'dB' },
+      { id: 3, label: 'Refractory', unit: 'ms' },
+      { id: 4, label: 'Min confidence' },
+      { id: 5, label: '1€ min cutoff', unit: 'Hz' },
+      { id: 6, label: '1€ beta' },
+      { id: 7, label: 'Calibration mode', choices: ['BuiltinWeights', 'PrototypeHead'] },
+    ],
+  },
 };
