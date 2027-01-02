@@ -21,7 +21,7 @@ manifold-neural-rt = { version = "0.2.70", path = "../manifold-neural-rt", defau
 manifold-neural-rt = { version = "0.2.70", path = "../manifold-neural-rt", default-features = false, features = ["json"] }
 
 [features]
-default = ["module"]
+default = ["module", "json"]
 # Export the manifold-node-v1 module ABI (manifold-neural.wasm). Crates that link
 # this pack as an rlib turn default features off so symbols never collide.
 module = []
