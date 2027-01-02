@@ -2394,8 +2394,18 @@ export const PORT_CATALOG = {
         "signal": "control"
       },
       {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
         "name": "parameter:5",
         "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:9",
+        "parameter": 9,
         "signal": "control"
       },
       {
@@ -2406,6 +2416,11 @@ export const PORT_CATALOG = {
       {
         "name": "parameter:11",
         "parameter": 11,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:12",
+        "parameter": 12,
         "signal": "control"
       }
     ],
@@ -2447,9 +2462,23 @@ export const PORT_CATALOG = {
       {
         "default": 0.0,
         "discrete": false,
+        "id": 4,
+        "max": 20.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
         "id": 5,
         "max": 40.0,
         "min": 0.0
+      },
+      {
+        "default": 20.0,
+        "discrete": false,
+        "id": 9,
+        "max": 1000.0,
+        "min": 20.0
       },
       {
         "default": 1.0,
@@ -2464,6 +2493,13 @@ export const PORT_CATALOG = {
         "id": 11,
         "max": 1.0,
         "min": 0.0
+      },
+      {
+        "default": 20000.0,
+        "discrete": false,
+        "id": 12,
+        "max": 20000.0,
+        "min": 60.0
       }
     ]
   },
@@ -9294,9 +9330,18 @@ export const PORT_CATALOG = {
     ]
   },
   "midi-clip": {
-    "args": {},
+    "args": {
+      "a": 2.0
+    },
     "code": 144,
-    "configuration": {},
+    "configuration": {
+      "slots": {
+        "argument": "a",
+        "default": 2.0,
+        "max": 16.0,
+        "min": 2.0
+      }
+    },
     "inputs": [
       {
         "name": "phase",
@@ -9423,7 +9468,7 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": true,
         "id": 8,
-        "max": 1.0,
+        "max": 15.0,
         "min": 0.0
       }
     ]

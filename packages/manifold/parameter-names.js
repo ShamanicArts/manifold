@@ -575,9 +575,12 @@ export const PARAMETER_NAMES = {
     1: 'ratio',
     2: 'attackMs',
     3: 'releaseMs',
+    4: 'kneeDb',
     5: 'makeupDb',
+    9: 'sidechainHpfHz',
     10: 'mix',
     11: 'sidechain',
+    12: 'sidechainLpfHz',
   },
   limiter: {
     0: 'thresholdDb',

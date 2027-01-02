@@ -540,10 +540,20 @@ impl CustomNode for MidiClipNode {
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         // Keep overlays in separate resource slots. A host that persists
         // uploads by (node, slot) must retain the initial bank on reopen.
-        let valid_slot = matches!(
-            (slot, meta),
-            (0, [1.0, ..]) | (1, [2.0, 0.0, ..]) | (2, [2.0, 1.0, ..])
-        );
+        let valid_slot = match (slot, meta) {
+            (0, [1.0 | 3.0, ..]) => true,
+            (s, [2.0, target, ..])
+                if s >= 1
+                    && target.is_finite()
+                    && target.fract() == 0.0
+                    && *target >= 0.0
+                    && *target < self.0.slot_count() as f32
+                    && (*target as u32) + 1 == s =>
+            {
+                true
+            }
+            _ => false,
+        };
         valid_slot && kind == resource::OPAQUE_STATE && self.0.receive_patterns(meta, data)
     }
     fn meter(&self, band: usize) -> Option<f32> {
@@ -551,10 +561,18 @@ impl CustomNode for MidiClipNode {
         match band {
             0 => Some(slot as f32),
             1 => Some(f32::from(pending)),
+            2 => Some(
+                self.0
+                    .pending_pattern_slot()
+                    .map_or(-1.0, |target| target as f32),
+            ),
             _ => None,
         }
     }
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        if opcode == crate::midi_clip::CMD_LOAD_PATTERN_SLOT {
+            return self.0.load_pattern_slot_command(args);
+        }
         self.0.apply_command(opcode, args)
     }
     fn reset(&mut self) {
@@ -639,7 +657,7 @@ pub fn midi_clip_factory() -> MidiClipFactory {
                 "patternSlot",
                 "Launch",
                 0.0,
-                1.0,
+                15.0,
                 0.0,
                 "",
                 true,
@@ -653,13 +671,17 @@ impl CustomNodeFactory for MidiClipFactory {
     }
     fn prepare(
         &self,
-        _config: &CustomNodeConfig,
+        config: &CustomNodeConfig,
         sample_rate: f32,
         _max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(MidiClipNode(crate::midi_clip::MidiClip::new(
-            sample_rate,
-        ))))
+        let slots = config
+            .get_f32("slots")
+            .map(|v| v.round() as usize)
+            .unwrap_or(crate::midi_clip::DEFAULT_PATTERN_SLOTS);
+        Ok(Box::new(MidiClipNode(
+            crate::midi_clip::MidiClip::with_slots(sample_rate, slots),
+        )))
     }
 }
 

@@ -21,10 +21,13 @@ pub const PARAM_VEL_SCALE: u32 = 5;
 pub const PARAM_GATE_SCALE: u32 = 6;
 pub const PARAM_PRESET: u32 = 7; // 0=Custom, 1=BassGroove, 2=ChordStabs, 3=AcidArp, 4=PolyRhythm
 
-/// A/B request for a prepared pattern bank. A request matching the playing slot cancels.
+/// Multi-slot quantized pattern bank selector (`0..slots-1`, default 2 slots A/B, up to 16).
 pub const PARAM_PATTERN_SLOT: u32 = 8;
 
 pub const CMD_SET_NOTES: u32 = 1;
+pub const CMD_LOAD_PATTERN_SLOT: u32 = 2;
+pub const DEFAULT_PATTERN_SLOTS: usize = 2;
+pub const MAX_PATTERN_SLOTS: usize = 16;
 const MAX_NOTES: usize = 1024;
 const MAX_ACTIVE: usize = 128;
 const MAX_QUEUE: usize = 1024;
@@ -60,8 +63,10 @@ pub struct MidiClip {
     note_count: usize,
     // A zero quantum selects the original single-clip path.
     quantum: f64,
-    pattern_lengths: [f64; 2],
-    pattern_counts: [usize; 2],
+    slot_count: usize,
+    slot_capacity: usize,
+    pattern_lengths: [f64; MAX_PATTERN_SLOTS],
+    pattern_counts: [usize; MAX_PATTERN_SLOTS],
     active_pattern: usize,
     requested_pattern: usize,
     origin: f64,
@@ -82,6 +87,12 @@ pub struct MidiClip {
 
 impl MidiClip {
     pub fn new(sample_rate: f32) -> Self {
+        Self::with_slots(sample_rate, DEFAULT_PATTERN_SLOTS)
+    }
+
+    pub fn with_slots(sample_rate: f32, slots: usize) -> Self {
+        let slot_count = slots.clamp(DEFAULT_PATTERN_SLOTS, MAX_PATTERN_SLOTS);
+        let slot_capacity = MAX_NOTES / slot_count;
         let mut s = Self {
             sample_rate: sample_rate.max(8_000.0),
             play: true,
@@ -95,8 +106,10 @@ impl MidiClip {
             notes: [ClipNote::default(); MAX_NOTES],
             note_count: 0,
             quantum: 0.0,
-            pattern_lengths: [0.0; 2],
-            pattern_counts: [0; 2],
+            slot_count,
+            slot_capacity,
+            pattern_lengths: [0.0; MAX_PATTERN_SLOTS],
+            pattern_counts: [0; MAX_PATTERN_SLOTS],
             active_pattern: 0,
             requested_pattern: 0,
             origin: 0.0,
@@ -234,6 +247,10 @@ impl MidiClip {
         }
     }
 
+    pub fn slot_count(&self) -> usize {
+        self.slot_count
+    }
+
     pub fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
         if opcode != CMD_SET_NOTES || !args.len().is_multiple_of(5) {
             return false;
@@ -279,7 +296,10 @@ impl MidiClip {
         }
         match id {
             PARAM_PLAY => self.play = value >= 0.5,
-            PARAM_PATTERN_SLOT => self.requested_pattern = (value >= 0.5) as usize,
+            PARAM_PATTERN_SLOT => {
+                let max_slot = self.slot_count.saturating_sub(1) as f32;
+                self.requested_pattern = value.round().clamp(0.0, max_slot) as usize;
+            }
             PARAM_LENGTH_BEATS => self.length_beats = value.clamp(0.5, 1024.0),
             PARAM_TEMPO => self.tempo_bpm = value.clamp(40.0, 240.0),
             PARAM_SWING => self.swing = value.clamp(0.0, 0.75),
@@ -480,7 +500,7 @@ impl MidiClip {
         const EPS: f64 = 1e-12;
         let (first, count) = if self.quantum > 0.0 {
             (
-                self.active_pattern * bank::SLOT_CAPACITY,
+                self.active_pattern * self.slot_capacity,
                 self.pattern_counts[self.active_pattern],
             )
         } else {
@@ -1009,5 +1029,58 @@ mod tests {
             attacks[0].0 < attacks[1].0,
             "earlier note (0.549) must trigger before later note (0.551): {attacks:?}"
         );
+    }
+
+    #[test]
+    fn multi_slot_bank_launches_eight_scenes_quantized_and_reports_pending_slot() {
+        let sr = 48_000.0;
+        let mut clip = MidiClip::with_slots(sr, 8);
+        assert_eq!(clip.slot_count(), 8);
+
+        // Preload 4 distinct scenes (slots 0..3) via CMD_LOAD_PATTERN_SLOT with 4-beat quantum.
+        for (slot, note) in [(0, 48.0), (1, 55.0), (2, 60.0), (3, 67.0)] {
+            assert!(clip.load_pattern_slot_command(&[
+                slot as f32,
+                4.0,
+                4.0,
+                0.0,
+                0.25,
+                note,
+                100.0,
+                1.0
+            ],));
+        }
+        assert!(clip.set_parameter(PARAM_PATTERN_SLOT, 0.0));
+
+        let map = manifold_node::TempoMap::constant(120.0, 4, 4).unwrap();
+        let mut buf = [(0usize, EventKind::AllNotesOff); 64];
+        let mut bar0_notes = Vec::new();
+        let mut bar1_notes = Vec::new();
+        // 1 bar at 120 BPM = 2.0s = 96,000 samples = 750 blocks of 128 frames.
+        for block in 0..1_500u64 {
+            if block == 200 {
+                // Mid-bar 0: request slot 3 (note 67). Must remain pending until bar 1!
+                assert!(clip.set_parameter(PARAM_PATTERN_SLOT, 3.0));
+                assert_eq!(clip.pattern_status(), Some((0, true)));
+                assert_eq!(clip.pending_pattern_slot(), Some(3));
+            }
+            let start = block * 128;
+            let span = map.span_for_block(start, 128, f64::from(sr), None);
+            clip.process_block_with_span(128, span, None);
+            let n = clip.drain_midi_output_with_offsets(&mut buf);
+            for &(_, ev) in &buf[..n] {
+                if let EventKind::NoteOn { note, .. } = ev {
+                    if block < 749 {
+                        bar0_notes.push(note);
+                    } else {
+                        bar1_notes.push(note);
+                    }
+                }
+            }
+        }
+        assert_eq!(bar0_notes, vec![48]);
+        assert_eq!(bar1_notes, vec![67]);
+        assert_eq!(clip.pattern_status(), Some((3, false)));
+        assert_eq!(clip.pending_pattern_slot(), None);
     }
 }

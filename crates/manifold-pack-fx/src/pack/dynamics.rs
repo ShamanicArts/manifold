@@ -67,9 +67,19 @@ pub fn compressor_factory() -> CompressorFactory {
             param(1, "ratio", 1.0_f32, 100.0_f32, 4.0_f32, false),
             param(2, "attackMs", 0.01_f32, 500.0_f32, 10.0_f32, false),
             param(3, "releaseMs", 1.0_f32, 5000.0_f32, 100.0_f32, false),
+            param(4, "kneeDb", 0.0_f32, 20.0_f32, 0.0_f32, false),
             param(5, "makeupDb", 0.0_f32, 40.0_f32, 0.0_f32, false),
+            param(9, "sidechainHpfHz", 20.0_f32, 1000.0_f32, 20.0_f32, false),
             param(10, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
             param(11, "sidechain", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(
+                12,
+                "sidechainLpfHz",
+                60.0_f32,
+                20_000.0_f32,
+                20_000.0_f32,
+                false,
+            ),
         ],
     })
 }
