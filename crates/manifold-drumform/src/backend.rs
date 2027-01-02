@@ -308,9 +308,10 @@ impl NativeDrumformBackend {
     pub fn new(config: DrumformConfig) -> Result<Self, GeneratorError> {
         // SAFETY: pure C version query with no preconditions.
         let api_version = unsafe { ffi::drumform_api_version() };
-        if api_version != ffi::DRUMFORM_API_VERSION {
+        if !(ffi::DRUMFORM_API_VERSION_MIN..=ffi::DRUMFORM_API_VERSION).contains(&api_version) {
             return Err(GeneratorError::Backend(format!(
-                "drumform ABI mismatch: expected {}, got {api_version}",
+                "drumform ABI mismatch: expected {}..={}, got {api_version}",
+                ffi::DRUMFORM_API_VERSION_MIN,
                 ffi::DRUMFORM_API_VERSION
             )));
         }
@@ -606,5 +607,13 @@ pub fn register_official_from_env(registry: &mut NodeRegistry) -> Result<(), Gra
         threads,
         ..DrumformConfig::default()
     };
-    register_official(registry, config)
+    match register_official(registry, config) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            eprintln!(
+                "[manifold-drumform] native backend unavailable ({err:?}); falling back to model-free neural-sampler"
+            );
+            registry.register_or_match(NeuralSamplerFactory::model_free())
+        }
+    }
 }

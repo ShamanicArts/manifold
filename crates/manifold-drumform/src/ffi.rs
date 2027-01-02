@@ -4,7 +4,8 @@
 
 use std::ffi::{c_char, c_double, c_float, c_int, c_void};
 
-pub const DRUMFORM_API_VERSION: c_int = 2;
+pub const DRUMFORM_API_VERSION_MIN: c_int = 2;
+pub const DRUMFORM_API_VERSION: c_int = 3;
 pub const DRUMFORM_RATE: c_int = 44_100;
 pub const DRUMFORM_PREROLL: c_int = 256;
 pub const DRUMFORM_CONTROLS: usize = 12;
@@ -146,6 +147,13 @@ unsafe extern "C" {
         request: *const drumform_request,
         cancel: drumform_cancel,
         user: *mut c_void,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> *mut drumform_hit;
+
+    pub fn drumform_plan(
+        engine: *mut drumform_engine,
+        request: *const drumform_request,
         error: *mut c_char,
         error_size: usize,
     ) -> *mut drumform_hit;
