@@ -43,6 +43,8 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 | `crates/manifold-neural-rt` | Pure-Rust `#![no_std]`+`alloc` zero-allocation real-time neural audio inference engine (`PackedMatrix` 4×8 GEMM & 1×8 GEMV with `wasm32 simd128`, contiguous rewind Conv1D, NAM v0.5–v0.7 WaveNet/LSTM, AIDA-X GRU, GuitarML Proteus, MLP/SIREN, `MFNN` v1 binary codec, wait-free `ModelSlot`, and `BlockResampler`). |
 | `crates/manifold-faust` | Pure-MIT opt-in adapter bridging Faust-compiled Rust DSP (`faust -lang rust`) into `CustomNode` / `CustomNodeFactory` (zero GPL/LGPL dependencies; never linked by `manifold-core` or `manifold-native`). |
 | `crates/manifold-ydsp` | Pure-MIT opt-in live-JIT adapter bridging YUP YDSP (`yup_dsp_jit`, ISC-licensed, behind `features = ["native-jit"]` + `YDSP_SOURCE_DIR`) into `CustomNode` / `CustomNodeFactory` with lock-free hot-swapping, deferred retired-graph drops, and persistent state handoff. |
+| `crates/manifold-neural-gen` | Pure-MIT neural audio generation port (`NeuralAudioGenerator`), RIFF 24-bit WAV + `DFRM` recipe chunk codec, `Weak`-shared idle-unloading `SharedGenWorker`, SHA-256 `ModelAssetStore`, and 12-voice zero-alloc `manifold/neural-sampler` (`CustomNode`) with 8-take lookahead round-robin and model-free DAW recall. |
+| `crates/manifold-drumform` | Pure-MIT opt-in adapter bridging Drumform (`drumform.cpp` + static hidden-symbol `ggml`, behind `features = ["native-ggml"]` + `DRUMFORM_CPP_DIR`) into `manifold-neural-gen` and `manifold-node-v1`. |
 | `crates/manifold-pack-fx` | Modular FX DSP pack (32 effects: reverb, shimmer, FDN tank, diffuser, early reflections, convolver, OTT multiband dynamics, delays, chorus, phaser, analog filter, wavefolder, modal bank, dynamics, saturation) — dynamic `runtime/packs/manifold-fx.wasm` or optional `rlib`. |
 | `crates/manifold-pack-synth` | Synthesis & physical modeling pack (7 nodes: `wavetable-osc`, `fm-operator`, `plucked-string`, `mseg`, `bowed-string`, `membrane-drum`, `chaos-osc`) — dynamic `runtime/packs/manifold-synth.wasm` or optional `rlib`. |
 | `crates/manifold-pack-spatial` | First-Order Ambisonics (ACN/SN3D) & 3D spatialization pack (7 nodes: `foa-encoder`, `foa-rotator`, `foa-binaural`, `foa-decoder`, `foa-mixer`, `foa-reverb`, `spatial-panner`) — dynamic `runtime/packs/manifold-spatial.wasm` or optional `rlib`. |
@@ -89,7 +91,7 @@ Before pushing or opening a PR, run the checks matching what you changed:
 ```sh
 # Rust formatting, lints, and tests (every crate except the GUI clients
 # manifold-editor and manifold-ui, which need GTK/WebKit dev headers)
-RUST_PACKAGES="-p manifold-node -p manifold-neural-rt -p manifold-faust -p manifold-ydsp -p manifold-core -p manifold-native-gui \
+RUST_PACKAGES="-p manifold-node -p manifold-neural-rt -p manifold-neural-gen -p manifold-drumform -p manifold-faust -p manifold-ydsp -p manifold-core -p manifold-native-gui \
   -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-synth \
   -p manifold-pack-spatial -p manifold-pack-daw -p manifold-pack-compose -p manifold-pack-looper \
   -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral -p manifold-pack-tape \

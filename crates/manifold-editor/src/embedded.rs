@@ -49,6 +49,8 @@ struct Embedded {
     receiver: Rc<RefCell<crate::inbox::Inbox>>,
     #[cfg(target_os = "windows")]
     _ole: OleSession,
+    #[cfg(target_os = "windows")]
+    _drag_dispatcher: Rc<crate::file_drag::windows::WindowsDragDispatcher>,
     agent: Option<AgentBridge>,
     #[cfg(target_os = "windows")]
     _profile: BrowserProfile,
@@ -89,6 +91,15 @@ impl Drop for BrowserProfile {
     }
 }
 thread_local! { static VIEWS: RefCell<HashMap<usize,Embedded>> = RefCell::new(HashMap::new()); static NEXT: RefCell<usize> = const { RefCell::new(0) }; }
+
+fn emit_host_drag_ended(view_id: usize, result: crate::file_drag::DragEndResult) {
+    let script = crate::file_drag::host_drag_ended_script(&result);
+    VIEWS.with(|views| {
+        if let Some(view) = views.borrow().get(&view_id) {
+            let _ = view.webview.evaluate_script(&script);
+        }
+    });
+}
 /// Sendable token; actual WebView remains in UI-thread local storage.
 pub struct NativeView {
     id: usize,
@@ -140,12 +151,21 @@ impl NativeView {
             eprintln!("Manifold creator agent endpoint: {}", agent.address);
             agent.pending.clone()
         });
+        let id = NEXT.with(|next| {
+            let mut next = next.borrow_mut();
+            *next += 1;
+            *next
+        });
         let receiver = Rc::new(RefCell::new(crate::inbox::Inbox::default()));
         let sender = Rc::clone(&receiver);
         #[cfg(target_os = "windows")]
         let ole = OleSession(unsafe {
             windows_sys::Win32::System::Ole::OleInitialize(std::ptr::null()) >= 0
         });
+        #[cfg(target_os = "windows")]
+        let drag_dispatcher = Rc::new(crate::file_drag::windows::WindowsDragDispatcher::new()?);
+        #[cfg(target_os = "windows")]
+        let drag_dispatcher_ipc = Rc::clone(&drag_dispatcher);
         #[cfg(target_os = "macos")]
         let url = "manifold://editor/index.html?editor=1";
         #[cfg(target_os = "windows")]
@@ -181,8 +201,46 @@ impl NativeView {
             wry::http::Response::builder().status(status).header("Content-Type",mime).body(Cow::Owned(body)).unwrap()
           })
           .with_ipc_handler(move |request| {
-            if request.body().len()>1024*1024 {return;}
-            if let Ok(message)=serde_json::from_str::<serde_json::Value>(request.body()) {
+            let body = request.body();
+            let is_drag = crate::file_drag::looks_like_start_file_drag_body(body);
+            let max_len = if is_drag {
+              crate::file_drag::MAX_DRAG_IPC_BODY_BYTES
+            } else {
+              1024 * 1024
+            };
+            if body.len() > max_len {return;}
+            if let Ok(message)=serde_json::from_str::<serde_json::Value>(body) {
+              if crate::file_drag::is_start_file_drag_message(&message) {
+                match crate::file_drag::parse_start_file_drag_message(&message) {
+                  Ok(req) => match crate::file_drag::DragStageDir::default_dir()
+                    .stage_bytes(&req.filename, &req.bytes)
+                  {
+                    Ok(staged) => {
+                      #[cfg(target_os = "windows")]
+                      drag_dispatcher_ipc.start_drag_deferred(staged, req.request_id, move |res| {
+                        emit_host_drag_ended(id, res);
+                      });
+                      #[cfg(target_os = "macos")]
+                      crate::file_drag::macos::start_drag_deferred(parent, staged, req.request_id, move |res| {
+                        emit_host_drag_ended(id, res);
+                      });
+                    }
+                    Err(err) => {
+                      emit_host_drag_ended(
+                        id,
+                        crate::file_drag::DragEndResult::failure(None, req.request_id, err.to_string()),
+                      );
+                    }
+                  },
+                  Err(err) => {
+                    emit_host_drag_ended(
+                      id,
+                      crate::file_drag::DragEndResult::failure(None, None, err.to_string()),
+                    );
+                  }
+                }
+                return;
+              }
               if message["kind"]=="agent-result" {if let Some(pending) = &pending { AgentBridge::reply(pending,&message); }return;}
               if message["kind"]=="editor-error" {
                 let loc = message["filename"].as_str().filter(|s| !s.is_empty()).map(|f| format!(" ({f}:{}:{})", message["lineno"].as_u64().unwrap_or(0), message["colno"].as_u64().unwrap_or(0))).unwrap_or_default();
@@ -190,16 +248,11 @@ impl NativeView {
                 return;
               }
               let chunk = matches!(message["kind"].as_str(), Some("resource-chunk" | "resource-meta-chunk" | "import-chunk"));
-              sender.borrow_mut().push(request.body(), chunk);
+              sender.borrow_mut().push(body, chunk);
             }
           })
           .with_bounds(wry::Rect{position:wry::dpi::LogicalPosition::new(0,0).into(),size:wry::dpi::LogicalSize::new(width,height).into()})
           .build_as_child(&Parent(parent))?;
-        let id = NEXT.with(|next| {
-            let mut next = next.borrow_mut();
-            *next += 1;
-            *next
-        });
         VIEWS.with(|views| {
             views.borrow_mut().insert(
                 id,
@@ -208,6 +261,8 @@ impl NativeView {
                     receiver,
                     #[cfg(target_os = "windows")]
                     _ole: ole,
+                    #[cfg(target_os = "windows")]
+                    _drag_dispatcher: drag_dispatcher,
                     agent,
                     #[cfg(target_os = "windows")]
                     _profile: profile,

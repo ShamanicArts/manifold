@@ -2615,6 +2615,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-drumform"
+version = "0.2.70"
+dependencies = [
+ "manifold-neural-gen",
+ "manifold-node",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "manifold-editor"
 version = "0.2.70"
 dependencies = [
@@ -2720,6 +2730,17 @@ dependencies = [
  "serde_json",
  "windows-sys 0.61.2",
  "x11rb",
+]
+
+[[package]]
+name = "manifold-neural-gen"
+version = "0.2.70"
+dependencies = [
+ "crossbeam-queue",
+ "manifold-node",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
