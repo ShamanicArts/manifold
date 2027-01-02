@@ -5,6 +5,7 @@ import {
   bjorklund,
   cat,
   clip,
+  events,
   note,
   parseMini,
   parseNoteToken,
@@ -12,6 +13,7 @@ import {
   stack,
   toAutomationLaneAB,
   toMidiClipAB,
+  toMidiClipBankV3,
   transition,
 } from '../../packages/manifold/pattern.js';
 import { createMorphPhysics, createVoronoiField } from '../../packages/manifold/voronoi-morph.js';
@@ -294,4 +296,85 @@ test('parseNoteToken accepts Tidal-style s sharp aliases (cs2, fs4, gs3)', () =>
   assert.equal(parseNoteToken('fs4'), parseNoteToken('f#4'));
   assert.equal(parseNoteToken('gs3'), parseNoteToken('g#3'));
   assert.equal(parseNoteToken('FS4'), 66);
+});
+
+test('vel mini-notation uses half-open boundaries (no off-by-one shift) and aligns with .slow(N)', () => {
+  const four = note('c3 d3 e3 f3').vel('0.2 0.5 0.8 1.0').toTimedEvents({ cycles: 1 });
+  assert.equal(four.length, 4);
+  assert.deepEqual(
+    four.map((e) => e.velocity),
+    [25, 64, 102, 127],
+  );
+
+  // 16-step grid: step k must NOT match step k-1 end boundary.
+  const sixteenExpected = [
+    1.0, 0.4, 0.7, 0.3, 0.9, 0.4, 0.6, 0.2, 0.95, 0.4, 0.7, 0.3, 0.85, 0.4, 0.6, 0.5,
+  ].map((v) => Math.round(v * 127));
+  const sixteen = note('c3 '.repeat(16).trim())
+    .vel('1.0 0.4 0.7 0.3 0.9 0.4 0.6 0.2 0.95 0.4 0.7 0.3 0.85 0.4 0.6 0.5')
+    .toTimedEvents({ cycles: 1 });
+  assert.equal(sixteen.length, 16);
+  assert.deepEqual(
+    sixteen.map((e) => e.velocity),
+    sixteenExpected,
+  );
+
+  // .slow(2).vel('...') stretches velocity mini-string across both slowed cycles.
+  const slowed = note('c3 d3 e3 f3')
+    .bars(2)
+    .slow(2)
+    .vel('0.2 0.5 0.8 1.0')
+    .toTimedEvents({ cycles: 2 });
+  assert.equal(slowed.length, 4);
+  assert.deepEqual(
+    slowed.map((e) => e.velocity),
+    [25, 64, 102, 127],
+  );
+});
+
+test('gate mini-notation scales per-step note duration ratios cleanly', () => {
+  const evs = note('c3 d3 e3 f3').gate('0.5 1.0 1.25 0.25').toTimedEvents({ cycles: 1 });
+  assert.equal(evs.length, 4);
+  const durs = evs.map((e) => Number(e.durationBeats.toFixed(2)));
+  assert.deepEqual(durs, [0.5, 1.0, 1.25, 0.25]);
+});
+
+test('events() and toMidiClipBankV3() encode arbitrary floating-point notes across multi-slot banks', () => {
+  const p0 = events(
+    [
+      { beat: 0.0, duration: 0.35, note: 'c2', velocity: 112, prob: 1.0 },
+      { beat: 0.75, duration: 0.5, note: 43, velocity: 0.6, prob: 0.85 },
+    ],
+    { lengthBeats: 2 },
+  );
+  const p1 = note('e3 g3 b3 d4').bars(1);
+  const p2 = events([{ beat: 1.25, duration: 0.25, note: 'fs4', velocity: 96 }], { lengthBeats: 4 });
+
+  const bank = toMidiClipBankV3([p0, p1, p2], { quantum: 4 });
+  assert.equal(bank.slot, 0);
+  assert.equal(bank.meta[0], 3); // v3 magic
+  assert.equal(bank.meta[1], 4); // quantum
+  assert.equal(bank.meta[2], 3); // slot count
+  assert.equal(bank.meta[3], 2); // slot 0 lengthBeats
+  assert.equal(bank.meta[4], 2); // slot 0 noteCount
+  assert.equal(bank.meta[5], 4); // slot 1 lengthBeats
+  assert.equal(bank.meta[6], 4); // slot 1 noteCount
+  assert.equal(bank.meta[7], 4); // slot 2 lengthBeats
+  assert.equal(bank.meta[8], 1); // slot 2 noteCount
+
+  // Verify slot 0 5-float tuples in bank.data.
+  assert.equal(bank.data[0], 0.0);
+  assert.ok(Math.abs(bank.data[1] - 0.35) < 1e-6);
+  assert.equal(bank.data[2], 36); // c2
+  assert.equal(bank.data[3], 112);
+  assert.equal(bank.data[4], 1.0);
+  assert.equal(bank.data[5], 0.75);
+  assert.equal(bank.data[7], 43);
+  assert.equal(bank.data[8], Math.round(0.6 * 127));
+  assert.ok(Math.abs(bank.data[9] - 0.85) < 1e-6);
+
+  // Also ensure events() supports chaining (.transpose / .vel).
+  const transposed = p0.transpose(12).toTimedEvents({ cycles: 1 });
+  assert.equal(transposed[0].note, 48);
+  assert.equal(transposed[1].note, 55);
 });

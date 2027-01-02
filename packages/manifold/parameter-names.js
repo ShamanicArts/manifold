@@ -1106,6 +1106,7 @@ export const PARAMETER_NAMES = {
     6: 'gateScale',
     7: 'preset',
     8: 'patternSlot',
+    9: 'swingGrid',
   },
   'automation-lane': {
     0: 'lengthBeats',

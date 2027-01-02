@@ -559,9 +559,9 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 182] = [
     WorkspaceType {
         id: "compressor",
         code: 24,
-        a: -12.0,
-        b: 4.0,
-        arg_count: 2,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 1,
     },
     WorkspaceType {
         id: "limiter",
@@ -1305,6 +1305,7 @@ pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
     match id {
         "allpass" | "comb" | "delay-tap" | "mod-delay" => &["maxDelayMs"],
         "analog-filter" | "distortion" | "wave-shaper" | "wavefolder" => &["oversample"],
+        "compressor" => &["lookaheadMs"],
         "granulator" => &["resetSeed", "immediateFirstGrain"],
         "limiter" => &["lookaheadMs", "truePeak"],
         "loop-capture" => &["capacitySeconds", "mix"],
@@ -1488,6 +1489,12 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
                 max: Some(1.0),
             },
         ],
+        "compressor" => &[ConstructorField {
+            name: "lookaheadMs",
+            argument: 0,
+            min: 0.0,
+            max: Some(10.0),
+        }],
         "limiter" => &[
             ConstructorField {
                 name: "lookaheadMs",

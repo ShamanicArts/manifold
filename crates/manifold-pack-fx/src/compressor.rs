@@ -39,6 +39,8 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
 
 use manifold_node::dsp_math::{fast_db_to_lin, fast_lin_to_db};
 
+pub const MAX_LOOKAHEAD_MS: f32 = 10.0;
+
 pub struct Compressor {
     sample_rate: f32,
     params: [f32; PARAM_COUNT],
@@ -56,6 +58,11 @@ pub struct Compressor {
     sc_hpf_prev_in: [f32; 2],
     sc_hpf_prev_out: [f32; 2],
     sc_lpf_state: [f32; 2],
+    lookahead_ms: f32,
+    delay_samples: usize,
+    delay_l: Vec<f32>,
+    delay_r: Vec<f32>,
+    delay_pos: usize,
 }
 
 impl Compressor {
@@ -105,11 +112,21 @@ impl Compressor {
     }
 
     pub fn new(sample_rate: f32, values: [f32; PARAM_COUNT]) -> Self {
+        Self::with_lookahead(sample_rate, values, 0.0)
+    }
+
+    pub fn with_lookahead(sample_rate: f32, values: [f32; PARAM_COUNT], lookahead_ms: f32) -> Self {
         let mut params = defaults();
         for (id, value) in values.into_iter().enumerate() {
             assert!(set_value(&mut params, id as u32, value));
         }
         let sr = sample_rate.max(1.0);
+        let lookahead = if lookahead_ms.is_finite() {
+            lookahead_ms.clamp(0.0, MAX_LOOKAHEAD_MS)
+        } else {
+            0.0
+        };
+        let delay_samples = ((lookahead * 0.001) * sr).round() as usize;
         let makeup_lin = 10.0_f32.powf(params[5] * 0.05);
         Self {
             sample_rate: sr,
@@ -126,9 +143,18 @@ impl Compressor {
             sc_hpf_prev_in: [0.0; 2],
             sc_hpf_prev_out: [0.0; 2],
             sc_lpf_state: [0.0; 2],
+            lookahead_ms: lookahead,
+            delay_samples,
+            delay_l: vec![0.0; delay_samples],
+            delay_r: vec![0.0; delay_samples],
+            delay_pos: 0,
             params,
             envelope: 0.0,
         }
+    }
+
+    pub fn latency_samples(&self) -> usize {
+        self.delay_samples
     }
 
     pub fn reprepare(&mut self, sample_rate: f32) {
@@ -138,6 +164,13 @@ impl Compressor {
         self.makeup_alpha = Self::timing_alpha(self.sample_rate, 5.0) as f32;
         self.sc_hpf_alpha = Self::one_pole_hpf_alpha(self.sample_rate, self.params[9]);
         self.sc_lpf_alpha = Self::one_pole_lpf_alpha(self.sample_rate, self.params[12]);
+        let delay_samples = ((self.lookahead_ms * 0.001) * self.sample_rate).round() as usize;
+        if delay_samples != self.delay_samples {
+            self.delay_samples = delay_samples;
+            self.delay_l = vec![0.0; delay_samples];
+            self.delay_r = vec![0.0; delay_samples];
+            self.delay_pos = 0;
+        }
     }
 
     pub fn reset(&mut self) {
@@ -146,6 +179,9 @@ impl Compressor {
         self.sc_hpf_prev_in = [0.0; 2];
         self.sc_hpf_prev_out = [0.0; 2];
         self.sc_lpf_state = [0.0; 2];
+        self.delay_l.fill(0.0);
+        self.delay_r.fill(0.0);
+        self.delay_pos = 0;
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -206,7 +242,7 @@ impl Compressor {
                 in_peak = p;
             }
         }
-        if in_peak < 1e-7 {
+        if in_peak < 1e-7 && self.delay_samples == 0 {
             out_left[..frames].fill(0.0);
             out_right[..frames].fill(0.0);
             if !use_sidechain && self.envelope < 1e-5 {
@@ -267,7 +303,7 @@ impl Compressor {
             y
         }
 
-        if in_peak < 1e-7 {
+        if in_peak < 1e-7 && self.delay_samples == 0 {
             // Audio input is silent (e.g. idle sidechain ducker): keep detector envelope accurate
             // without running output gain math.
             for frame in 0..frames {
@@ -357,8 +393,23 @@ impl Compressor {
                 fast_db_to_lin(-(env as f32)) * makeup_lin
             };
             let gain = dry_mix + gain * mix;
-            out_left[frame] = left[frame] * gain;
-            out_right[frame] = right[frame] * gain;
+            let (dl, dr) = if self.delay_samples > 0 {
+                let idx = self.delay_pos;
+                let out_l = self.delay_l[idx];
+                let out_r = self.delay_r[idx];
+                self.delay_l[idx] = left[frame];
+                self.delay_r[idx] = right[frame];
+                self.delay_pos = if idx + 1 == self.delay_samples {
+                    0
+                } else {
+                    idx + 1
+                };
+                (out_l, out_r)
+            } else {
+                (left[frame], right[frame])
+            };
+            out_left[frame] = dl * gain;
+            out_right[frame] = dr * gain;
         }
         self.envelope = env;
         self.makeup_current = makeup_lin;
@@ -574,6 +625,47 @@ mod tests {
         assert!(
             bright_gr < sub_gr - 6.0,
             "500 Hz sidechain HPF must reject 60 Hz sub ({sub_gr:.2} dB) vs 8 kHz hat ({bright_gr:.2} dB)"
+        );
+    }
+
+    #[test]
+    fn lookahead_reports_latency_and_ducks_transient_without_peak_leak() {
+        let sr = 48_000.0;
+        let frames = 512;
+        // Sudden loud burst starting at sample 64.
+        let mut sig = vec![0.0_f32; frames];
+        for s in &mut sig[64..256] {
+            *s = 1.0;
+        }
+
+        let mut no_la = Compressor::with_lookahead(sr, defaults(), 0.0);
+        let mut with_la = Compressor::with_lookahead(sr, defaults(), 3.0);
+        assert_eq!(no_la.latency_samples(), 0);
+        assert_eq!(with_la.latency_samples(), 144); // 3 ms @ 48 kHz
+
+        for c in [&mut no_la, &mut with_la] {
+            c.set_parameter(0, -24.0); // threshold -24 dB
+            c.set_parameter(1, 20.0); // heavy ratio
+            c.set_parameter(2, 1.5); // 1.5 ms attack
+            c.set_parameter(3, 50.0);
+            c.set_parameter(4, 0.0); // hard knee
+            c.set_parameter(5, 0.0); // 0 dB makeup
+        }
+
+        let (mut ol0, mut or0) = (vec![0.0; frames], vec![0.0; frames]);
+        let (mut ol1, mut or1) = (vec![0.0; frames], vec![0.0; frames]);
+        no_la.process_planar([&sig, &sig], [&mut ol0, &mut or0]);
+        with_la.process_planar([&sig, &sig], [&mut ol1, &mut or1]);
+
+        let peak_no_la = ol0.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+        let peak_with_la = ol1.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+        assert!(
+            peak_no_la > 0.9,
+            "without lookahead, 1.5 ms attack lets initial transient leak: {peak_no_la}"
+        );
+        assert!(
+            peak_with_la < 0.25,
+            "3 ms lookahead must duck the delayed transient before it arrives: {peak_with_la}"
         );
     }
 }

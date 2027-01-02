@@ -26,6 +26,9 @@ impl CustomNode for CompressorNode {
     fn parameter_target(&self, id: u32) -> Option<f32> {
         self.0.target_parameter(id)
     }
+    fn latency_samples(&self) -> usize {
+        self.0.latency_samples()
+    }
     fn reset(&mut self) {
         self.0.reset();
     }
@@ -45,9 +48,14 @@ impl CustomNodeFactory for CompressorFactory {
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        let _ = (config, max_frames);
+        let _ = max_frames;
+        let lookahead_ms = config.get_f32("lookaheadMs").unwrap_or(0.0);
         Ok(Box::new(CompressorNode(
-            crate::compressor::Compressor::new(sr, crate::compressor::defaults()),
+            crate::compressor::Compressor::with_lookahead(
+                sr,
+                crate::compressor::defaults(),
+                lookahead_ms,
+            ),
         )))
     }
 }

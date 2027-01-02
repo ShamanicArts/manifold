@@ -15,6 +15,7 @@ export const PACK_CONSTRUCTOR_ARGS = Object.freeze({
   allpass: Object.freeze(['maxDelayMs']),
   'analog-filter': Object.freeze(['oversample']),
   comb: Object.freeze(['maxDelayMs']),
+  compressor: Object.freeze(['lookaheadMs']),
   'delay-tap': Object.freeze(['maxDelayMs']),
   distortion: Object.freeze(['oversample']),
   granulator: Object.freeze(['resetSeed', 'immediateFirstGrain']),
