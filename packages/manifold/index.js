@@ -13,3 +13,4 @@ export {
   createMorphCompileContextFromSnapshot,
   resolveMorphSiteIndex,
 } from './morph-compiler.js';
+export { CMD_CLEAR_TAIL, FX_CMD } from './wasm-bridge.js';

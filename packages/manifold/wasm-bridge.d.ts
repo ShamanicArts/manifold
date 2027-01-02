@@ -69,6 +69,14 @@ export const GRAPH_CMD: Readonly<{
   TRANSFER_STEREO_PCM_SLICE: 20;
 }>;
 
+/** Canonical `manifold-pack-fx` opcode for click-free ~3 ms wet fade + O(1) tail clear. */
+export const CMD_CLEAR_TAIL: 1;
+
+/** Canonical `manifold-pack-fx` node command opcodes (`crates/manifold-pack-fx/src/tail.rs`). */
+export const FX_CMD: Readonly<{
+  CLEAR_TAIL: 1;
+}>;
+
 export const MORPH_MODE: Readonly<{
   '1d': 0;
   oned: 0;
