@@ -268,11 +268,12 @@ pub(crate) fn compute_static_voice_owners(
         if ineligible_kind {
             continue;
         }
-        if let NodeKind::Custom { spec, .. } = kind {
+        if let NodeKind::Custom { spec, config } = kind {
             let always_active = registry
                 .get(&spec.type_id)
                 .or_else(|| official.get(&spec.type_id))
-                .is_some_and(|f| f.always_active());
+                .is_some_and(|f| f.always_active())
+                || config.get_f32("keepHistoryWarm").is_some_and(|v| v >= 0.5);
             if always_active {
                 continue;
             }

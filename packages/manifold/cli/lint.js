@@ -204,6 +204,48 @@ export function lintDevice(deviceOrProject, options = {}) {
           'Consolidate redundant per-voice modulation routes or use shared bus modulators to stay <= 256 routes.',
       });
     }
+
+    // 3b. Look-back ring-buffer FX behind a zero-level send under idleSleep: true
+    if (graph.idleSleep === true) {
+      const initParams = graph.initialParameters ?? [];
+      const initParamValue = (nodeId, paramId) =>
+        initParams.find((p) => p.nodeId === nodeId && p.id === paramId)?.value;
+      const nodeById = new Map(nodes.map((n) => [n.id, n]));
+      for (const node of nodes) {
+        if (!['reverse-delay', 'stutter', 'micro-looper'].includes(node.type)) continue;
+        const warm =
+          Boolean(node.config?.keepHistoryWarm) ||
+          (node.type === 'micro-looper' ? Number(node.b ?? 0) >= 0.5 : Number(node.a ?? 0) >= 0.5);
+        if (warm) continue;
+        const outConns = conns.filter((c) => c.from === node.id);
+        const gatedConsumer = outConns.find((c) => {
+          const dst = nodeById.get(c.to);
+          if (!dst) return false;
+          const inPort = c.inputPort ?? c.toPort ?? 0;
+          if (dst.type === 'gain') return (initParamValue(dst.id, 0) ?? dst.a ?? 1) === 0;
+          if (dst.type === 'fixed-gain') return (dst.a ?? 1) === 0;
+          if (dst.type === 'linear-blend') {
+            const mix = initParamValue(dst.id, 0) ?? 0.5;
+            return (inPort === 1 && mix === 0) || (inPort === 0 && mix === 1);
+          }
+          if (dst.type === 'mixer') {
+            const gainId = inPort < 32 ? inPort + 1 : 67 + (inPort - 32) * 2;
+            return (initParamValue(dst.id, gainId) ?? 1) === 0;
+          }
+          return false;
+        });
+        if (gatedConsumer) {
+          diagnostics.push({
+            code: 'dsp.lookback-fx-gated-idle-sleep',
+            severity: 'warning',
+            line: 1,
+            column: 1,
+            message: `Look-back FX "${node.type}" #${node.id} feeds a zero-level send under idleSleep: true without keepHistoryWarm — its ring buffer will sleep empty until the send opens`,
+            suggestion: `Pass { config: { keepHistoryWarm: true } } on "${node.type}" so its input history stays warm behind muted parallel sends.`,
+          });
+        }
+      }
+    }
   }
 
   // 4. Source-level UI interaction & performance traps

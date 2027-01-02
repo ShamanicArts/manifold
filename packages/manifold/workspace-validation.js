@@ -175,7 +175,9 @@ export const configuredNode = (type, node, config) => {
       fail('invalid-configuration', error.message);
     }
   }
-  const result = type === 'granulator' ? { ...PORT_CATALOG[type].args, ...node } : { ...node };
+  const result = ['granulator', 'reverse-delay', 'stutter', 'micro-looper'].includes(type)
+    ? { ...PORT_CATALOG[type].args, ...node }
+    : { ...node };
   for (const [name, rawValue] of Object.entries(config)) {
     const field = PORT_CATALOG[type].configuration[name];
     const value =

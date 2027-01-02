@@ -8914,7 +8914,8 @@ export const PORT_CATALOG = {
   },
   "micro-looper": {
     "args": {
-      "a": 0.6
+      "a": 0.6,
+      "b": 0.0
     },
     "capabilities": {
       "supportsStereoParams": true,
@@ -8922,6 +8923,12 @@ export const PORT_CATALOG = {
     },
     "code": 178,
     "configuration": {
+      "keepHistoryWarm": {
+        "argument": "b",
+        "default": 0.0,
+        "max": 1.0,
+        "min": 0.0
+      },
       "maxLoopSeconds": {
         "argument": "a",
         "default": 0.6,
@@ -15452,9 +15459,18 @@ export const PORT_CATALOG = {
     ]
   },
   "reverse-delay": {
-    "args": {},
+    "args": {
+      "a": 0.0
+    },
     "code": 47,
-    "configuration": {},
+    "configuration": {
+      "keepHistoryWarm": {
+        "argument": "a",
+        "default": 0.0,
+        "max": 1.0,
+        "min": 0.0
+      }
+    },
     "inputs": [
       {
         "name": "audio",
@@ -18157,9 +18173,18 @@ export const PORT_CATALOG = {
     ]
   },
   "stutter": {
-    "args": {},
+    "args": {
+      "a": 0.0
+    },
     "code": 48,
-    "configuration": {},
+    "configuration": {
+      "keepHistoryWarm": {
+        "argument": "a",
+        "default": 0.0,
+        "max": 1.0,
+        "min": 0.0
+      }
+    },
     "inputs": [
       {
         "name": "audio",

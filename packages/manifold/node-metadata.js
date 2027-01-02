@@ -411,12 +411,13 @@ export const NODE_METADATA = {
   },
   'reverse-delay': {
     category: 'Time & spectral',
-    description: 'Replays overlapping sections of audio backwards, with feedback and wet mix.',
+    description:
+      'Replays overlapping sections of audio backwards, with feedback, tempo sync, stereo spread, and wet mix. Pass { config: { keepHistoryWarm: true } } when placing behind a gated/muted parallel send under idleSleep: true.',
   },
   stutter: {
     category: 'Time & spectral',
     description:
-      'Repeats short rhythmic fragments using a gate, probability and eight-step pattern.',
+      'Repeats short rhythmic fragments using a gate, probability and eight-step pattern. Pass { config: { keepHistoryWarm: true } } when placing behind a gated/muted parallel send under idleSleep: true.',
   },
   'pitch-shifter': {
     category: 'Time & spectral',
@@ -810,7 +811,7 @@ export const NODE_METADATA = {
   'micro-looper': {
     category: 'Time & Space',
     description:
-      'Zero-crossing-anchored dual-head stereo micro-looper with continuous signed speed (forward/reverse), Hann overlap crossfade, stereo modulation, and freeze hold.',
+      'Zero-crossing-anchored dual-head stereo micro-looper with continuous signed speed (forward/reverse), Hann overlap crossfade, stereo modulation, freeze hold, and optional config.keepHistoryWarm for muted sends under idleSleep.',
   },
   'spectral-features': {
     category: 'Routing & Analysis',
