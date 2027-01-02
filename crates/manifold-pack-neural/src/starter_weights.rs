@@ -20,14 +20,26 @@ pub enum AmpStarter {
     WarmTubeGru = 0,
     CrunchWaveNet = 1,
     CleanPreampMlp = 2,
+    HighGain5150WaveNet = 3,
+    BritishPlexiWaveNet = 4,
+    BassSvtGru = 5,
+    FuzzOctaveMlp = 6,
+    TapeConsoleGru = 7,
 }
 
 impl AmpStarter {
+    pub const COUNT: u32 = 8;
+
     pub fn from_index(index: u32) -> Option<Self> {
         match index {
             0 => Some(Self::WarmTubeGru),
             1 => Some(Self::CrunchWaveNet),
             2 => Some(Self::CleanPreampMlp),
+            3 => Some(Self::HighGain5150WaveNet),
+            4 => Some(Self::BritishPlexiWaveNet),
+            5 => Some(Self::BassSvtGru),
+            6 => Some(Self::FuzzOctaveMlp),
+            7 => Some(Self::TapeConsoleGru),
             _ => None,
         }
     }
@@ -37,6 +49,11 @@ impl AmpStarter {
             Self::WarmTubeGru => warm_tube_gru(),
             Self::CrunchWaveNet => crunch_wavenet(),
             Self::CleanPreampMlp => clean_preamp_mlp(),
+            Self::HighGain5150WaveNet => high_gain_5150_wavenet(),
+            Self::BritishPlexiWaveNet => british_plexi_wavenet(),
+            Self::BassSvtGru => bass_svt_gru(),
+            Self::FuzzOctaveMlp => fuzz_octave_mlp(),
+            Self::TapeConsoleGru => tape_console_gru(),
         }
     }
 }
@@ -48,14 +65,22 @@ pub enum MlpStarter {
     SmoothMacroMap = 0,
     SirenWavefolder = 1,
     HarmonicShaper = 2,
+    SubHarmonicFold = 3,
+    ChebyBrassFold = 4,
+    ChaosAttractorMap = 5,
 }
 
 impl MlpStarter {
+    pub const COUNT: usize = 6;
+
     pub fn from_index(index: u32) -> Option<Self> {
         match index {
             0 => Some(Self::SmoothMacroMap),
             1 => Some(Self::SirenWavefolder),
             2 => Some(Self::HarmonicShaper),
+            3 => Some(Self::SubHarmonicFold),
+            4 => Some(Self::ChebyBrassFold),
+            5 => Some(Self::ChaosAttractorMap),
             _ => None,
         }
     }
@@ -65,6 +90,9 @@ impl MlpStarter {
             Self::SmoothMacroMap => smooth_macro_map(),
             Self::SirenWavefolder => siren_wavefolder(),
             Self::HarmonicShaper => harmonic_shaper(),
+            Self::SubHarmonicFold => sub_harmonic_fold(),
+            Self::ChebyBrassFold => cheby_brass_fold(),
+            Self::ChaosAttractorMap => chaos_attractor_map(),
         }
     }
 }
@@ -673,4 +701,327 @@ static HARMONIC_SPEC: ThreeLayerMlpSpec = ThreeLayerMlpSpec {
 /// asymmetric harmonic waveshaper (`5 -> 8 (Tanh) -> 8 (SiLU) -> 4 (Tanh)`).
 pub fn harmonic_shaper() -> MlpModel {
     build_calibrated_3layer_mlp(&HARMONIC_SPEC)
+}
+
+// ============================================================================
+// Additional built-in MIT neural amp & MLP/SIREN models (zero extra bloat)
+// ============================================================================
+
+fn build_voiced_gru_amp(
+    name: &'static str,
+    gear_type: &'static str,
+    z_shift: f32,
+    input_drive: f32,
+    asym_scale: f32,
+    recur_scale: f32,
+    head_scale: f32,
+) -> NeuralEffectModel {
+    let mut w_ih = [0.0_f32; 3 * GRU_H * GRU_IN];
+    let mut w_hh = [0.0_f32; 3 * GRU_H * GRU_H];
+    let mut b_ih = [0.0_f32; 3 * GRU_H];
+    let mut b_hh = [0.0_f32; 3 * GRU_H];
+
+    for j in 0..GRU_H {
+        b_ih[j] = GRU_Z_BIAS[j] + z_shift;
+        b_ih[GRU_H + j] = GRU_R_BIAS[j];
+        b_ih[2 * GRU_H + j] = GRU_N_BIAS[j] * asym_scale;
+    }
+    for &(gate, row, col, val) in GRU_SPARSE_IH {
+        w_ih[(gate as usize * GRU_H + row as usize) * GRU_IN + col as usize] = val;
+    }
+    for (j, row) in GRU_N_IH.iter().enumerate() {
+        let base = (2 * GRU_H + j) * GRU_IN;
+        w_ih[base] = row[0] * input_drive;
+        w_ih[base + 1] = row[1] * input_drive;
+        w_ih[base + 2] = row[2];
+        w_ih[base + 3] = row[3];
+    }
+    for &(row, col, val) in GRU_SPARSE_HH {
+        w_hh[(2 * GRU_H + row as usize) * GRU_H + col as usize] = val * recur_scale;
+    }
+    b_hh[2 * GRU_H + 4] = 0.10 * asym_scale;
+
+    let mut h_steady = [0.0_f32; GRU_H];
+    for _ in 0..256 {
+        let mut h_next = [0.0_f32; GRU_H];
+        for j in 0..GRU_H {
+            let mut hh_n = b_hh[2 * GRU_H + j];
+            let row_base = (2 * GRU_H + j) * GRU_H;
+            for (k, &hk) in h_steady.iter().enumerate() {
+                hh_n += w_hh[row_base + k] * hk;
+            }
+            let z_t = fast_sigmoid_f32(b_ih[j]);
+            let r_t = fast_sigmoid_f32(b_ih[GRU_H + j]);
+            let n_t = fast_tanh_f32(b_ih[2 * GRU_H + j] + r_t * hh_n);
+            h_next[j] = flush_subnormal_f32((1.0 - z_t) * n_t + z_t * h_steady[j]);
+        }
+        h_steady = h_next;
+    }
+
+    let head_w: [f32; GRU_H] = std::array::from_fn(|i| GRU_HEAD_W[i] * head_scale);
+    let dc: f32 = head_w.iter().zip(&h_steady).map(|(w, h)| w * h).sum();
+    let meta = ModelMetadata {
+        name: Some(name.into()),
+        gear_type: Some(gear_type.into()),
+        architecture: "GRU".into(),
+        sample_rate: Some(48_000.0),
+        ..ModelMetadata::default()
+    };
+    let layer = GruLayer::new(
+        GRU_IN,
+        GRU_H,
+        &w_ih,
+        &w_hh,
+        b_ih.to_vec(),
+        b_hh.to_vec(),
+        h_steady.to_vec(),
+    )
+    .unwrap();
+    NeuralEffectModel::Gru(Box::new(
+        GruModel::new(vec![layer], &head_w, vec![-dc], false, meta).unwrap(),
+    ))
+}
+
+fn build_voiced_wavenet_amp(
+    name: &'static str,
+    rechannel_gain: f32,
+    conv_drive: f32,
+    mixin_drive: f32,
+    bias_scale: f32,
+    head_scale: f32,
+    dil1: usize,
+) -> NeuralEffectModel {
+    let build = |head_bias: f32| -> NeuralEffectModel {
+        let gating = GatingMode::Gated {
+            input_act: Activation::Tanh,
+            gate_act: Activation::Sigmoid,
+        };
+        let rech_w: [f32; 4] = std::array::from_fn(|i| WN_RECHANNEL_W[i] * rechannel_gain);
+        let rechannel = Conv1x1::from_pytorch_weights(1, 4, 1, &rech_w, None).unwrap();
+
+        let scale_conv = |taps: &[(u8, u8, [f32; 3])], bias: &[f32; 8], dil: usize| {
+            let mut w = [0.0_f32; 8 * 4 * 3];
+            for &(o, i, k) in taps {
+                let base = (o as usize * 4 + i as usize) * 3;
+                w[base] = k[0] * conv_drive;
+                w[base + 1] = k[1] * conv_drive;
+                w[base + 2] = k[2] * conv_drive;
+            }
+            let b: Vec<f32> = bias.iter().map(|&v| v * bias_scale).collect();
+            CausalConv1d::from_pytorch_weights(4, 8, 3, dil, 1, &w, Some(b), DEFAULT_MAX_BLOCK)
+                .unwrap()
+        };
+        let mix0: [f32; 32] = std::array::from_fn(|i| WN_MIXIN0_W[i] * mixin_drive);
+        let mix1: [f32; 32] = std::array::from_fn(|i| WN_MIXIN1_W[i] * mixin_drive);
+
+        let layer0 = WaveNetLayer {
+            channels: 4,
+            bottleneck: 4,
+            condition_size: 4,
+            conv: scale_conv(WN_CONV0_TAPS, &WN_CONV0_B, 1),
+            input_mixin: Conv1x1::from_pytorch_weights(4, 8, 1, &mix0, None).unwrap(),
+            layer1x1: Some(
+                Conv1x1::from_pytorch_weights(4, 4, 1, &WN_L1X1_0_W, Some(WN_L1X1_0_B.to_vec()))
+                    .unwrap(),
+            ),
+            head1x1: None,
+            activation: Activation::Tanh,
+            gating_mode: gating.clone(),
+            films: WaveNetLayerFilms::default(),
+        };
+        let layer1 = WaveNetLayer {
+            channels: 4,
+            bottleneck: 4,
+            condition_size: 4,
+            conv: scale_conv(WN_CONV1_TAPS, &WN_CONV1_B, dil1),
+            input_mixin: Conv1x1::from_pytorch_weights(4, 8, 1, &mix1, None).unwrap(),
+            layer1x1: None,
+            head1x1: None,
+            activation: Activation::Tanh,
+            gating_mode: gating,
+            films: WaveNetLayerFilms::default(),
+        };
+        let head_rechannel =
+            Conv1x1::from_pytorch_weights(4, 1, 1, &WN_HEAD_W, Some(vec![head_bias])).unwrap();
+        let arr = WaveNetLayerArray::new(
+            1,
+            4,
+            1,
+            4,
+            4,
+            true,
+            rechannel,
+            vec![layer0, layer1],
+            head_rechannel,
+            DEFAULT_MAX_BLOCK,
+        )
+        .unwrap();
+        let meta = ModelMetadata {
+            name: Some(name.into()),
+            gear_type: Some("amp".into()),
+            architecture: "WaveNet".into(),
+            sample_rate: Some(48_000.0),
+            ..ModelMetadata::default()
+        };
+        NeuralEffectModel::WaveNet(Box::new(
+            WaveNetModel::new(vec![arr], None, head_scale, None, DEFAULT_MAX_BLOCK, meta).unwrap(),
+        ))
+    };
+
+    let mut probe = build(0.0);
+    let silence = [0.0_f32; 48];
+    let mut out = [0.0_f32; 48];
+    probe.process_block(&silence, &[], &mut out);
+    build(-out[47] / head_scale)
+}
+
+/// `HighGain5150WaveNet` (starter 3): tight modern high-gain metal/lead WaveNet.
+pub fn high_gain_5150_wavenet() -> NeuralEffectModel {
+    build_voiced_wavenet_amp("High-Gain 5150 WaveNet", 1.75, 1.45, 1.65, 1.35, 0.78, 4)
+}
+
+/// `BritishPlexiWaveNet` (starter 4): dynamic mid-forward EL34 British Plexi WaveNet.
+pub fn british_plexi_wavenet() -> NeuralEffectModel {
+    build_voiced_wavenet_amp("British Plexi WaveNet", 1.18, 1.12, 1.20, 0.85, 0.76, 2)
+}
+
+/// `BassSvtGru` (starter 5): thick 8x10 sub-preserving tube bass GRU with warm even bloom.
+pub fn bass_svt_gru() -> NeuralEffectModel {
+    build_voiced_gru_amp(
+        "Bass SVT Tube GRU",
+        "bass-amp",
+        0.55,
+        0.85,
+        1.35,
+        0.85,
+        1.12,
+    )
+}
+
+/// `TapeConsoleGru` (starter 7): smooth magnetic tape & studio console GRU saturator.
+pub fn tape_console_gru() -> NeuralEffectModel {
+    build_voiced_gru_amp("Tape Console GRU", "preamp", 0.85, 0.62, 0.65, 0.55, 1.24)
+}
+
+fn act_siren_16() -> Activation {
+    Activation::Siren(1.6)
+}
+fn act_siren_42() -> Activation {
+    Activation::Siren(4.2)
+}
+fn act_siren_22() -> Activation {
+    Activation::Siren(2.2)
+}
+fn act_siren_19() -> Activation {
+    Activation::Siren(1.9)
+}
+
+#[rustfmt::skip]
+static FUZZ_W0: [f32; 8 * 4] = [
+    4.20,  1.20,  0.60,  0.25,
+   -4.20,  1.20, -0.60,  0.25,
+    5.60,  1.50,  0.40, -0.35,
+   -5.40, -1.40,  0.50,  0.30,
+    3.10,  0.80, -0.75,  0.55,
+   -3.30,  0.85,  0.75, -0.50,
+    6.40,  1.80,  0.30,  0.40,
+   -6.10,  1.70, -0.35, -0.40,
+];
+static FUZZ_B0: [f32; 8] = [0.22, 0.22, -0.38, 0.34, 0.55, -0.50, -0.18, 0.18];
+static FUZZ_W2: [f32; 8] = [0.34, 0.30, 0.28, -0.26, 0.22, -0.20, 0.26, -0.24];
+
+static FUZZ_OCTAVE_SPEC: ThreeLayerMlpSpec = ThreeLayerMlpSpec {
+    in_dim: 4,
+    h1: 8,
+    h2: 8,
+    out_dim: 1,
+    w0: &FUZZ_W0,
+    b0: &FUZZ_B0,
+    act0: act_silu,
+    w1: &CLEAN_W1,
+    b1: &CLEAN_B1,
+    act1: act_fast_tanh,
+    w2: &FUZZ_W2,
+    act2: act_tanh,
+    name: "Fuzz Octave MLP",
+    gear_type: Some("pedal"),
+    arch: "MLP",
+    sample_rate: Some(48_000.0),
+};
+
+/// `FuzzOctaveMlp` (starter 6): full-wave octave-up neural fuzz pedal MLP.
+pub fn fuzz_octave_mlp() -> NeuralEffectModel {
+    NeuralEffectModel::Mlp(Box::new(build_calibrated_3layer_mlp(&FUZZ_OCTAVE_SPEC)))
+}
+
+static SUB_FOLD_SPEC: ThreeLayerMlpSpec = ThreeLayerMlpSpec {
+    in_dim: 5,
+    h1: 10,
+    h2: 10,
+    out_dim: 4,
+    w0: &SIREN_W0,
+    b0: &SIREN_B0,
+    act0: act_siren_16,
+    w1: &SIREN_W1,
+    b1: &SIREN_B1,
+    act1: act_tanh,
+    w2: &SIREN_W2,
+    act2: act_tanh,
+    name: "Sub-Harmonic Fold",
+    gear_type: None,
+    arch: "SIREN",
+    sample_rate: None,
+};
+
+/// `SubHarmonicFold` (`manifold/neural-mlp` preset 3): warm low-order SIREN wavefolder.
+pub fn sub_harmonic_fold() -> MlpModel {
+    build_calibrated_3layer_mlp(&SUB_FOLD_SPEC)
+}
+
+static CHEBY_BRASS_SPEC: ThreeLayerMlpSpec = ThreeLayerMlpSpec {
+    in_dim: 5,
+    h1: 10,
+    h2: 10,
+    out_dim: 4,
+    w0: &SIREN_W0,
+    b0: &SIREN_B0,
+    act0: act_siren_42,
+    w1: &SIREN_W1,
+    b1: &SIREN_B1,
+    act1: act_siren_22,
+    w2: &SIREN_W2,
+    act2: act_tanh,
+    name: "Cheby Brass Fold",
+    gear_type: None,
+    arch: "SIREN",
+    sample_rate: None,
+};
+
+/// `ChebyBrassFold` (`manifold/neural-mlp` preset 4): high-order Chebyshev-style SIREN folder.
+pub fn cheby_brass_fold() -> MlpModel {
+    build_calibrated_3layer_mlp(&CHEBY_BRASS_SPEC)
+}
+
+static CHAOS_MACRO_SPEC: ThreeLayerMlpSpec = ThreeLayerMlpSpec {
+    in_dim: 4,
+    h1: 8,
+    h2: 8,
+    out_dim: 4,
+    w0: &MACRO_W0,
+    b0: &MACRO_B0,
+    act0: act_siren_19,
+    w1: &MACRO_W1,
+    b1: &MACRO_B1,
+    act1: act_tanh,
+    w2: &MACRO_W2,
+    act2: act_tanh,
+    name: "Chaos Attractor Map",
+    gear_type: None,
+    arch: "SIREN",
+    sample_rate: None,
+};
+
+/// `ChaosAttractorMap` (`manifold/neural-mlp` preset 5): expressive nonlinear 4D->4D SIREN macro map.
+pub fn chaos_attractor_map() -> MlpModel {
+    build_calibrated_3layer_mlp(&CHAOS_MACRO_SPEC)
 }

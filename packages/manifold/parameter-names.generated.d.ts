@@ -347,9 +347,9 @@ export interface NamedParameters {
   'spectral-freeze': 'freeze' | 'decay' | 'tiltDb' | 'mix';
   /** inputDb [-24..24, def 0], outputDb [-24..24, def 0], mix [0..1, def 1], cond1 [-1..1, def 0], cond2 [-1..1, def 0], cond3 [-1..1, def 0], calibrate [int 0..1, def 1], dcBlock [int 0..1, def 1], stereoMode [int 0..1, def 0] */
   'neural-amp': 'inputDb' | 'outputDb' | 'mix' | 'cond1' | 'cond2' | 'cond3' | 'calibrate' | 'dcBlock' | 'stereoMode';
-  /** mode [int 0..1, def 0], drive [0.1..12, def 1], mix [0..1, def 1], slewMs [0..200, def 5], preset [int 0..2, def 0] */
+  /** mode [int 0..1, def 0], drive [0.1..12, def 1], mix [0..1, def 1], slewMs [0..200, def 5], preset [int 0..5, def 0] */
   'neural-mlp': 'mode' | 'drive' | 'mix' | 'slewMs' | 'preset';
-  /** inputMode [int 0..2, def 0], pitchShift [-24..24, def 0], harmonicGain [0..2, def 1], noiseGain [0..2, def 0.35], timbreBias [-1..1, def 0], clarityGate [0..1, def 0.45], preset [int 0..2, def 0] */
+  /** inputMode [int 0..2, def 0], pitchShift [-24..24, def 0], harmonicGain [0..2, def 1], noiseGain [0..2, def 0.35], timbreBias [-1..1, def 0], clarityGate [0..1, def 0.45], preset [int 0..7, def 0] */
   'ddsp-voice': 'inputMode' | 'pitchShift' | 'harmonicGain' | 'noiseGain' | 'timbreBias' | 'clarityGate' | 'preset';
   /** onThresholdDb [2..24, def 9], offThresholdDb [0.5..12, def 3], noiseFloorDb [-80..-15, def -50], refractoryMs [15..150, def 45], minConfidence [0.3..0.95, def 0.6], oneEuroMinCutoff [0.2..10, def 1.2], oneEuroBeta [0..0.5, def 0.08], calibrationMode [int 0..1, def 0] */
   'neural-classifier': 'onThresholdDb' | 'offThresholdDb' | 'noiseFloorDb' | 'refractoryMs' | 'minConfidence' | 'oneEuroMinCutoff' | 'oneEuroBeta' | 'calibrationMode';

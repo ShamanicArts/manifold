@@ -182,8 +182,8 @@ pub struct NeuralMlp {
     preset: usize,
 
     // Pre-built starter presets + pre-encoded canonical MFNN snapshots (off-audio)
-    builtins: [PreparedMlpModel; 3],
-    builtin_exported: [Vec<u8>; 3],
+    builtins: [PreparedMlpModel; MlpStarter::COUNT],
+    builtin_exported: [Vec<u8>; MlpStarter::COUNT],
 
     // Hot-swappable custom MLP slot + off-audio export buffer
     custom: Option<Box<PreparedMlpModel>>,
@@ -216,12 +216,18 @@ impl NeuralMlp {
         let (m0, b0) = encode_mlp_bytes(MlpStarter::SmoothMacroMap.build());
         let (m1, b1) = encode_mlp_bytes(MlpStarter::SirenWavefolder.build());
         let (m2, b2) = encode_mlp_bytes(MlpStarter::HarmonicShaper.build());
+        let (m3, b3) = encode_mlp_bytes(MlpStarter::SubHarmonicFold.build());
+        let (m4, b4) = encode_mlp_bytes(MlpStarter::ChebyBrassFold.build());
+        let (m5, b5) = encode_mlp_bytes(MlpStarter::ChaosAttractorMap.build());
 
-        let builtin_exported = [b0, b1, b2];
+        let builtin_exported = [b0, b1, b2, b3, b4, b5];
         let builtins = [
             PreparedMlpModel::new(m0),
             PreparedMlpModel::new(m1),
             PreparedMlpModel::new(m2),
+            PreparedMlpModel::new(m3),
+            PreparedMlpModel::new(m4),
+            PreparedMlpModel::new(m5),
         ];
 
         Self {
@@ -283,7 +289,8 @@ impl NeuralMlp {
                 self.slew_ms = value.clamp(0.0, 200.0);
             }
             PARAM_PRESET => {
-                self.preset = value.round().clamp(0.0, 2.0) as usize;
+                let max_idx = (MlpStarter::COUNT - 1) as f32;
+                self.preset = value.round().clamp(0.0, max_idx) as usize;
                 self.use_custom = false;
             }
             _ => return false,

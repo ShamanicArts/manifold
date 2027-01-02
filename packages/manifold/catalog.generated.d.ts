@@ -354,7 +354,7 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean; readonly name?: string; readonly label?: string; readonly unit?: string; readonly description?: string; readonly choices?: readonly string[]; readonly choiceValues?: readonly number[] }[];
   };
-  /** Causal neural DDSP control decoder emitting block-interpolated SignalKind::Partials (up to 32 anti-aliased harmonics) alongside synchronized 65-band overlap-add filtered noise, driven by MIDI, CV, or causal MPM audio tracking. (Pack: manifold-neural · Category: Neural Audio · Meters: 0: f0Hz, 1: loudness (0..1), 2: voicedGate (0|1)) */
+  /** Causal neural DDSP control decoder emitting block-interpolated SignalKind::Partials (up to 32 anti-aliased harmonics) alongside synchronized 65-band overlap-add filtered noise, driven by MIDI, CV, or causal MPM audio tracking. (Pack: manifold-neural · Category: Neural Audio · Meters: 0: f0Hz, 1: loudness (0..1), 2: clarity (0..1)) */
   readonly "ddsp-voice": {
     readonly code: 199;
     readonly args: {  };
